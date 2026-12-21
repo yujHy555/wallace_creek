@@ -8,6 +8,7 @@ import {
   DefaultRenderingPipeline,
   DirectionalLight,
   DynamicTexture,
+  Effect,
   Engine,
   FreeCamera,
   HDRCubeTexture,
@@ -25,12 +26,12 @@ import {
   Ray,
   Scene,
   SceneLoader,
+  ShaderMaterial,
   ShadowGenerator,
   StandardMaterial,
   Texture,
   TransformNode,
   Vector3,
-  VertexBuffer,
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
@@ -54,6 +55,16 @@ import {
 } from './golfPhysics';
 import { GreenBreakGrid } from './greenGrid';
 import { createStylizedWater, type StylizedWaterRig } from './stylizedWater';
+import {
+  createParametricGreenMaterial,
+  createRealisticFringeMaterial,
+  DEFAULT_FRINGE_TURF,
+  DEFAULT_GREEN_TURF,
+  type FringeTurfSettings,
+  type GreenTurfSettings,
+  type ParametricGreenRig,
+  type RealisticFringeRig,
+} from './turfMaterials';
 
 export type GamePhase =
   | 'loading'
@@ -70,7 +81,7 @@ export type GamePhase =
   | 'settling'
   | 'holed';
 
-export type CameraMode = 'address' | 'scout' | 'putting';
+export type CameraMode = 'address' | 'scout' | 'putting' | 'green_inspect';
 
 export type HdriPresetId = 'morning' | 'puresky_2k' | 'golden' | 'sunset' | 'anime_sky';
 
@@ -203,9 +214,12 @@ export interface ShotResultBanner {
 export interface PostProcessSettings {
   fogEnabled: boolean;
   fogDensity: number;
+  fogTintHex: string;
+  fogUseAutoColor: boolean;
   bloomEnabled: boolean;
   bloomWeight: number;
   bloomThreshold: number;
+  bloomKernel: number;
   lensFlareEnabled: boolean;
   lensFlareIntensity: number;
   vignetteEnabled: boolean;
@@ -220,20 +234,23 @@ export interface PostProcessSettings {
 
 export const DEFAULT_POST_PROCESS: PostProcessSettings = {
   fogEnabled: false,
-  fogDensity: 0.001,
+  fogDensity: 0.0042,
+  fogTintHex: '#c4d9eb',
+  fogUseAutoColor: true,
   bloomEnabled: false,
-  bloomWeight: 0.28,
-  bloomThreshold: 0.85,
+  bloomWeight: 0.55,
+  bloomThreshold: 0.48,
+  bloomKernel: 72,
   lensFlareEnabled: false,
-  lensFlareIntensity: 0.85,
+  lensFlareIntensity: 1.0,
   vignetteEnabled: false,
-  vignetteWeight: 1.8,
+  vignetteWeight: 3.8,
   chromaticEnabled: false,
-  chromaticAmount: 14,
+  chromaticAmount: 65,
   grainEnabled: false,
-  grainIntensity: 10,
+  grainIntensity: 22,
   sharpenEnabled: false,
-  sharpenAmount: 0.35,
+  sharpenAmount: 0.65,
 };
 
 export interface GameHudSnapshot {
@@ -282,6 +299,8 @@ export interface GameHudSnapshot {
   muted: boolean;
   lighting: LightingSettings;
   postProcess: PostProcessSettings;
+  greenTurf: GreenTurfSettings;
+  fringeTurf: FringeTurfSettings;
   minimap: MinimapData | null;
   ballXZ: { x: number; z: number };
   aimDirXZ: { x: number; z: number };
@@ -336,12 +355,20 @@ export class WallaceCreekEngine {
   private hdrReadyPromise: Promise<void> = Promise.resolve();
   private skybox: Mesh | null = null;
   private skyDomeTex: RawTexture | null = null;
-  private skyDomeMat: StandardMaterial | null = null;
+  private skyDomeMat: ShaderMaterial | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
   private sunFlareEmitter: PointLight | null = null;
+  private sunCoronaMesh: Mesh | null = null;
+  private sunCoronaMat: StandardMaterial | null = null;
   private lensFlareSystem: LensFlareSystem | null = null;
   private lensFlareTex: DynamicTexture | null = null;
   private lensRingTex: DynamicTexture | null = null;
+  private lensStreakTex: DynamicTexture | null = null;
+  private cloudMeshes: AbstractMesh[] = [];
+  private greenTurfRig: ParametricGreenRig | null = null;
+  private fringeTurfRig: RealisticFringeRig | null = null;
+  private greenTurf: GreenTurfSettings = { ...DEFAULT_GREEN_TURF };
+  private fringeTurf: FringeTurfSettings = { ...DEFAULT_FRINGE_TURF };
   private lighting: LightingSettings = { ...TIME_OF_DAY_PRESETS[1].settings };
   private postProcess: PostProcessSettings = { ...DEFAULT_POST_PROCESS };
 
@@ -580,16 +607,18 @@ export class WallaceCreekEngine {
 
     try {
       // Clean AAA 2048px 3-cascade PCF shadow map:
-      // lambda = 0.62 ensures Cascade 0 covers the ENTIRE tee box (0..28m) with ZERO cascade seam across the golfer!
+      // autoCalcDepthBounds + depthClamp + balanced bias eliminates low-angle grazing shadow-acne stripes!
       const csm = new CascadedShadowGenerator(2048, this.sunLight);
       csm.numCascades = 3;
-      csm.shadowMaxZ = 165;
-      csm.lambda = 0.62;
-      csm.cascadeBlendPercentage = 0.1;
+      csm.shadowMaxZ = 160;
+      csm.lambda = 0.56;
+      csm.cascadeBlendPercentage = 0.14;
       csm.stabilizeCascades = true;
-      csm.bias = 0.0005;
-      csm.normalBias = 0.01;
-      csm.darkness = 0.22;
+      csm.autoCalcDepthBounds = true;
+      csm.depthClamp = true;
+      csm.bias = 0.0014;
+      csm.normalBias = 0.025;
+      csm.darkness = 0.24;
       csm.usePercentageCloserFiltering = true;
       csm.filteringQuality = ShadowGenerator.QUALITY_HIGH;
       this.shadowGen = csm;
@@ -634,23 +663,23 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Builds a procedural Babylon LensFlareSystem linked to the live Sun direction (OFF by default).
+   * Builds a procedural Babylon LensFlareSystem + Solar Corona Disc linked to the live Sun direction
+   * (OFF by default, synced in real time with Fog & Bloom!).
    */
   private setupSunLensFlare(): void {
     try {
-      // Zero-intensity PointLight acts as a clean 3D world-space anchor for Babylon's LensFlareSystem
       const emitter = new PointLight('sunFlareAnchor', new Vector3(0, 200, -400), this.scene);
       emitter.intensity = 0;
       emitter.setEnabled(false);
       this.sunFlareEmitter = emitter;
 
-      // Procedural soft sunburst glow texture
+      // Procedural soft radiant solar glow texture
       const glowTex = new DynamicTexture('lensGlowTex', 256, this.scene, true);
       const gCtx = glowTex.getContext();
       const grad = gCtx.createRadialGradient(128, 128, 2, 128, 128, 124);
-      grad.addColorStop(0, 'rgba(255,255,245,1)');
-      grad.addColorStop(0.18, 'rgba(255,240,190,0.85)');
-      grad.addColorStop(0.5, 'rgba(255,200,120,0.22)');
+      grad.addColorStop(0, 'rgba(255,255,248,1)');
+      grad.addColorStop(0.14, 'rgba(255,244,205,0.92)');
+      grad.addColorStop(0.42, 'rgba(255,212,135,0.34)');
       grad.addColorStop(1, 'rgba(255,180,90,0)');
       gCtx.fillStyle = grad;
       gCtx.fillRect(0, 0, 256, 256);
@@ -658,13 +687,13 @@ export class WallaceCreekEngine {
       glowTex.update();
       this.lensFlareTex = glowTex;
 
-      // Procedural crisp cinematic rainbow bokeh ring texture
+      // Procedural cinematic rainbow optical bokeh ring
       const ringTex = new DynamicTexture('lensRingTex', 256, this.scene, true);
       const rCtx = ringTex.getContext();
-      const rGrad = rCtx.createRadialGradient(128, 128, 76, 128, 128, 122);
+      const rGrad = rCtx.createRadialGradient(128, 128, 68, 128, 128, 122);
       rGrad.addColorStop(0, 'rgba(140,220,255,0)');
-      rGrad.addColorStop(0.55, 'rgba(130,220,255,0.26)');
-      rGrad.addColorStop(0.8, 'rgba(255,215,150,0.34)');
+      rGrad.addColorStop(0.5, 'rgba(130,220,255,0.34)');
+      rGrad.addColorStop(0.78, 'rgba(255,215,150,0.44)');
       rGrad.addColorStop(1, 'rgba(255,180,140,0)');
       rCtx.fillStyle = rGrad;
       rCtx.fillRect(0, 0, 256, 256);
@@ -672,17 +701,77 @@ export class WallaceCreekEngine {
       ringTex.update();
       this.lensRingTex = ringTex;
 
+      // Procedural warm golden anamorphic horizontal streak
+      const streakTex = new DynamicTexture('lensStreakTex', 256, this.scene, true);
+      const sCtx = streakTex.getContext();
+      const sGrad = sCtx.createRadialGradient(128, 128, 2, 128, 128, 124);
+      sGrad.addColorStop(0, 'rgba(255,250,220,0.95)');
+      sGrad.addColorStop(0.35, 'rgba(255,220,145,0.48)');
+      sGrad.addColorStop(1, 'rgba(255,185,95,0)');
+      sCtx.save();
+      sCtx.translate(128, 128);
+      sCtx.scale(1.0, 0.14);
+      sCtx.translate(-128, -128);
+      sCtx.fillStyle = sGrad;
+      sCtx.fillRect(0, 0, 256, 256);
+      sCtx.restore();
+      streakTex.hasAlpha = true;
+      streakTex.update();
+      this.lensStreakTex = streakTex;
+
+      // Additive atmospheric solar corona disc in the sky (naturally triggers Bloom + softens smoothly in Fog!)
+      const corona = MeshBuilder.CreatePlane('sunSolarCorona', { size: 115 }, this.scene);
+      corona.billboardMode = Mesh.BILLBOARDMODE_ALL;
+      corona.isPickable = false;
+      corona.applyFog = false;
+      corona.renderingGroupId = 0;
+      const coronaMat = new StandardMaterial('sunSolarCoronaMat', this.scene);
+      coronaMat.emissiveTexture = glowTex;
+      coronaMat.opacityTexture = glowTex;
+      coronaMat.diffuseColor = Color3.Black();
+      coronaMat.specularColor = Color3.Black();
+      coronaMat.disableLighting = true;
+      coronaMat.alphaMode = Engine.ALPHA_ADD;
+      coronaMat.disableDepthWrite = true;
+      coronaMat.backFaceCulling = false;
+      corona.material = coronaMat;
+      corona.setEnabled(false);
+      this.sunCoronaMesh = corona;
+      this.sunCoronaMat = coronaMat;
+
       const lfs = new LensFlareSystem('wallaceSunLensFlare', emitter, this.scene);
       lfs.isEnabled = false;
-      const f1 = new LensFlare(0.32, 0.0, new Color3(1.0, 0.96, 0.86), '', lfs);
+      lfs.borderLimit = 0.25;
+      // Only solid opaque terrain/trees/mountains occlude the sun — NEVER sky dome, clouds, UI arrows, or grids!
+      lfs.meshesSelectionPredicate = (m) => {
+        if (!m.isVisible || !m.isEnabled() || m.visibility < 0.5) return false;
+        if (m === this.skybox || m === this.sunCoronaMesh) return false;
+        const n = m.name.toLowerCase();
+        if (
+          n.includes('sky') ||
+          n.includes('cloud') ||
+          n.includes('aaa') ||
+          n.includes('tracer') ||
+          n.includes('grid') ||
+          n.includes('ring') ||
+          n.includes('corona')
+        ) {
+          return false;
+        }
+        return true;
+      };
+
+      const f1 = new LensFlare(0.42, 0.0, new Color3(1.0, 0.97, 0.88), '', lfs);
       f1.texture = glowTex;
-      const f2 = new LensFlare(0.16, 0.35, new Color3(1.0, 0.85, 0.55), '', lfs);
+      const fStreak = new LensFlare(0.62, 0.0, new Color3(1.0, 0.9, 0.72), '', lfs);
+      fStreak.texture = streakTex;
+      const f2 = new LensFlare(0.22, 0.34, new Color3(1.0, 0.86, 0.58), '', lfs);
       f2.texture = glowTex;
-      const f3 = new LensFlare(0.24, 0.65, new Color3(0.65, 0.88, 1.0), '', lfs);
+      const f3 = new LensFlare(0.32, 0.62, new Color3(0.68, 0.9, 1.0), '', lfs);
       f3.texture = ringTex;
-      const f4 = new LensFlare(0.11, 1.05, new Color3(1.0, 0.72, 0.55), '', lfs);
+      const f4 = new LensFlare(0.15, 0.98, new Color3(1.0, 0.76, 0.56), '', lfs);
       f4.texture = glowTex;
-      const f5 = new LensFlare(0.18, 1.35, new Color3(0.75, 0.95, 1.0), '', lfs);
+      const f5 = new LensFlare(0.24, 1.32, new Color3(0.78, 0.96, 1.0), '', lfs);
       f5.texture = ringTex;
       this.lensFlareSystem = lfs;
     } catch {
@@ -696,22 +785,84 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  public updateGreenTurf(partial: Partial<GreenTurfSettings>): void {
+    this.greenTurf = { ...this.greenTurf, ...partial };
+    this.greenTurfRig?.update(this.greenTurf);
+    this.pushHudSnapshot(true);
+  }
+
+  public updateFringeTurf(partial: Partial<FringeTurfSettings>): void {
+    this.fringeTurf = { ...this.fringeTurf, ...partial };
+    this.fringeTurfRig?.update(this.fringeTurf);
+    this.pushHudSnapshot(true);
+  }
+
+  public toggleGreenInspect(): void {
+    if (this.phase === 'menu' || this.phase === 'loading') return;
+    if (this.cameraMode === 'green_inspect') {
+      this.cameraMode = this.ballState.surface === 'green' ? 'putting' : 'address';
+    } else {
+      this.cameraMode = 'green_inspect';
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  private computeAutoFogColor(): Color3 {
+    const presetCfg = TIME_OF_DAY_PRESETS.find((p) => p.id === this.lighting.hdriPreset);
+    const lowSunT = Math.max(0, Math.min(1, 1 - (this.lighting.sunElevationDeg - 7) / 26));
+    // Soft atmospheric alpine mist colors harmonized with each HDRI horizon (never harsh neon cyan!)
+    const middayMist = Color3.FromHexString('#c2d8ea');
+    const morningMist = Color3.FromHexString('#c9dae8');
+    const goldenMist = Color3.FromHexString('#e8c49c');
+    const sunsetMist = Color3.FromHexString('#d8a08c');
+    const basePresetMist =
+      presetCfg?.id === 'morning'
+        ? morningMist
+        : presetCfg?.id === 'golden'
+          ? goldenMist
+          : presetCfg?.id === 'sunset'
+            ? sunsetMist
+            : middayMist;
+    const lowTarget = this.lighting.timeOfDayHour < 11 ? morningMist : sunsetMist;
+    return Color3.Lerp(basePresetMist, lowTarget, lowSunT * 0.55);
+  }
+
   private applyPostProcessSettings(): void {
     const pp = this.postProcess;
-    // 1. Atmospheric Fog
-    this.scene.fogMode = pp.fogEnabled ? Scene.FOGMODE_EXP2 : Scene.FOGMODE_NONE;
-    this.scene.fogDensity = pp.fogEnabled ? pp.fogDensity : 0;
+    const fogColor = pp.fogUseAutoColor ? this.computeAutoFogColor() : Color3.FromHexString(pp.fogTintHex);
+    const activeFogDensity = pp.fogEnabled ? pp.fogDensity : 0;
 
-    // 2. Babylon DefaultRenderingPipeline FX
+    // 1. Atmospheric Alpine Fog (synced across Terrain, Clouds, Stylized Water, AND 2K Sky Dome horizon!)
+    this.scene.fogColor = fogColor;
+    this.scene.fogMode = pp.fogEnabled ? Scene.FOGMODE_EXP2 : Scene.FOGMODE_NONE;
+    this.scene.fogDensity = activeFogDensity;
+
+    for (const c of this.cloudMeshes) {
+      c.applyFog = pp.fogEnabled;
+      if (c.material && 'fogEnabled' in c.material) {
+        (c.material as StandardMaterial).fogEnabled = pp.fogEnabled;
+      }
+    }
+
+    if (this.skyDomeMat) {
+      this.skyDomeMat.setColor3('uFogColor', fogColor);
+      this.skyDomeMat.setFloat('uFogStrength', pp.fogEnabled ? Math.min(1, pp.fogDensity / 0.0085) : 0);
+    }
+
+    // 2. Babylon DefaultRenderingPipeline FX (with Fog + Bloom atmospheric scatter harmony!)
     if (this.pipeline) {
+      // Gentle atmospheric light scatter boost when BOTH Fog and Bloom are active!
+      const fogBloomScatter = pp.fogEnabled ? Math.min(0.28, pp.fogDensity * 22) : 0;
       this.pipeline.bloomEnabled = pp.bloomEnabled;
-      this.pipeline.bloomWeight = pp.bloomWeight;
-      this.pipeline.bloomThreshold = pp.bloomThreshold;
+      this.pipeline.bloomWeight = pp.bloomWeight + fogBloomScatter;
+      this.pipeline.bloomThreshold = Math.max(0.08, pp.bloomThreshold - fogBloomScatter * 0.25);
+      this.pipeline.bloomKernel = Math.round(pp.bloomKernel);
+      this.pipeline.bloomScale = 0.55;
 
       this.pipeline.chromaticAberrationEnabled = pp.chromaticEnabled;
       if (this.pipeline.chromaticAberration) {
         this.pipeline.chromaticAberration.aberrationAmount = pp.chromaticAmount;
-        this.pipeline.chromaticAberration.radialIntensity = 0.85;
+        this.pipeline.chromaticAberration.radialIntensity = 1.0;
       }
 
       this.pipeline.grainEnabled = pp.grainEnabled;
@@ -723,24 +874,37 @@ export class WallaceCreekEngine {
       this.pipeline.sharpenEnabled = pp.sharpenEnabled;
       if (this.pipeline.sharpen) {
         this.pipeline.sharpen.edgeAmount = pp.sharpenAmount;
+        this.pipeline.sharpen.colorAmount = 1.0;
       }
 
       if (this.pipeline.imageProcessing) {
         this.pipeline.imageProcessing.vignetteEnabled = pp.vignetteEnabled;
         this.pipeline.imageProcessing.vignetteWeight = pp.vignetteWeight;
-        this.pipeline.imageProcessing.vignetteStretch = 0.5;
-        this.pipeline.imageProcessing.vignetteColor = new Color4(0.04, 0.08, 0.16, 1.0);
+        this.pipeline.imageProcessing.vignetteStretch = 0.45;
+        this.pipeline.imageProcessing.vignetteBlendMode = ImageProcessingConfiguration.VIGNETTEMODE_MULTIPLY;
+        this.pipeline.imageProcessing.vignetteColor = new Color4(0.03, 0.06, 0.14, 1.0);
       }
     }
 
-    // 3. Sun Lens Flare
+    // 3. Sun Lens Flare + Solar Corona (physically harmonized with Fog density & Sun hue!)
+    const fogFlareAtten = pp.fogEnabled ? 1 / (1 + pp.fogDensity * 85) : 1.0;
+    if (this.sunCoronaMesh && this.sunCoronaMat) {
+      this.sunCoronaMesh.setEnabled(pp.lensFlareEnabled);
+      const coronaScale = (0.75 + pp.lensFlareIntensity * 0.65) * (pp.fogEnabled ? 1.28 : 1.0);
+      this.sunCoronaMesh.scaling.setAll(coronaScale);
+      this.sunCoronaMat.alpha = Math.min(1.0, 0.62 * pp.lensFlareIntensity * (0.45 + 0.55 * fogFlareAtten));
+      this.sunCoronaMat.emissiveColor.copyFrom(this.sunLight.diffuse);
+    }
+
     if (this.lensFlareSystem && this.sunFlareEmitter) {
       this.sunFlareEmitter.setEnabled(pp.lensFlareEnabled);
       this.lensFlareSystem.isEnabled = pp.lensFlareEnabled;
       const flares = this.lensFlareSystem.lensFlares;
-      const baseSizes = [0.32, 0.16, 0.24, 0.11, 0.18];
+      const baseSizes = [0.42, 0.62, 0.22, 0.32, 0.15, 0.24];
       for (let i = 0; i < flares.length; i++) {
-        flares[i].size = (baseSizes[i] ?? 0.15) * pp.lensFlareIntensity;
+        const isCore = i <= 1;
+        const atten = isCore ? 0.55 + 0.45 * fogFlareAtten : fogFlareAtten;
+        flares[i].size = (baseSizes[i] ?? 0.18) * pp.lensFlareIntensity * atten;
       }
     }
   }
@@ -1045,12 +1209,60 @@ export class WallaceCreekEngine {
         tex.anisotropicFilteringLevel = 8;
         this.skyDomeTex = tex;
 
-        const mat = new StandardMaterial('wallaceCrispSkyDomeMat', this.scene);
-        mat.emissiveTexture = tex;
-        mat.diffuseColor = Color3.Black();
-        mat.specularColor = Color3.Black();
-        mat.disableLighting = true;
-        mat.fogEnabled = false;
+        // Custom Horizon-Mist-Aware 2K/4K Sky Dome Shader:
+        // Pure lossless HDRI when Fog is OFF; seamless atmospheric horizon mist blend when Fog is ON!
+        if (!Effect.ShadersStore['wallaceSkyDomeVertexShader']) {
+          Effect.ShadersStore['wallaceSkyDomeVertexShader'] = `
+            precision highp float;
+            attribute vec3 position;
+            attribute vec2 uv;
+            uniform mat4 worldViewProjection;
+            varying vec2 vUv;
+            varying vec3 vLocalDir;
+            void main() {
+              vUv = uv;
+              vLocalDir = normalize(position);
+              gl_Position = worldViewProjection * vec4(position, 1.0);
+            }
+          `;
+          Effect.ShadersStore['wallaceSkyDomeFragmentShader'] = `
+            precision highp float;
+            uniform sampler2D uSkyTex;
+            uniform vec3 uFogColor;
+            uniform float uFogStrength;
+            varying vec2 vUv;
+            varying vec3 vLocalDir;
+            void main() {
+              vec3 sky = texture2D(uSkyTex, vUv).rgb;
+              if (uFogStrength > 0.001) {
+                float elev = vLocalDir.y;
+                // Smooth realistic atmospheric horizon mist band (strongest near horizon, clears toward zenith)
+                float horizonBand = 1.0 - smoothstep(-0.04, 0.34 + uFogStrength * 0.28, elev);
+                float zenithVeil = uFogStrength * 0.16;
+                float blend = clamp(horizonBand * (0.45 + 0.55 * uFogStrength) + zenithVeil, 0.0, 0.94);
+                sky = mix(sky, uFogColor, blend);
+              }
+              gl_FragColor = vec4(sky, 1.0);
+            }
+          `;
+        }
+
+        const mat = new ShaderMaterial(
+          'wallaceCrispSkyDomeMat',
+          this.scene,
+          { vertex: 'wallaceSkyDome', fragment: 'wallaceSkyDome' },
+          {
+            attributes: ['position', 'uv'],
+            uniforms: ['worldViewProjection', 'uFogColor', 'uFogStrength'],
+            samplers: ['uSkyTex'],
+          },
+        );
+        mat.setTexture('uSkyTex', tex);
+        mat.setColor3('uFogColor', this.scene.fogColor);
+        mat.setFloat(
+          'uFogStrength',
+          this.postProcess.fogEnabled ? Math.min(1, this.postProcess.fogDensity / 0.0085) : 0,
+        );
         mat.backFaceCulling = false;
         this.skyDomeMat = mat;
 
@@ -1136,22 +1348,9 @@ export class WallaceCreekEngine {
     this.sunLight.direction.set(dirX, dirY, dirZ).normalize();
     this.sunLight.intensity = this.lighting.sunIntensity;
 
-    // Warm golden/sunset hue & atmospheric horizon color dynamically shift with Sun Elevation!
+    // Warm golden/sunset hue shifts smoothly with Sun Elevation!
     const lowSunT = Math.max(0, Math.min(1, 1 - (this.lighting.sunElevationDeg - 7) / 26));
     this.sunLight.diffuse.set(1.0, 0.97 - lowSunT * 0.28, 0.9 - lowSunT * 0.52);
-
-    const noonFog = Color3.FromHexString('#8bd3fa');
-    const sunsetFog = Color3.FromHexString('#e39c7e');
-    const morningFog = Color3.FromHexString('#c6dff2');
-    const lowTarget = this.lighting.timeOfDayHour < 11 ? morningFog : sunsetFog;
-    this.scene.fogColor = Color3.Lerp(noonFog, lowTarget, lowSunT * 0.92);
-    this.scene.fogMode = this.postProcess.fogEnabled ? Scene.FOGMODE_EXP2 : Scene.FOGMODE_NONE;
-    this.scene.fogDensity = this.postProcess.fogEnabled ? this.postProcess.fogDensity : 0;
-
-    // Keep Sun Lens Flare anchor locked to the exact opposite of sunLight.direction in world space
-    if (this.sunFlareEmitter) {
-      this.sunFlareEmitter.position.copyFrom(this.sunLight.direction.scale(-650));
-    }
 
     this.scene.environmentIntensity = this.lighting.hdriIntensity;
     if (this.hdrTex) {
@@ -1162,6 +1361,20 @@ export class WallaceCreekEngine {
     }
     if (this.pipeline?.imageProcessing) {
       this.pipeline.imageProcessing.exposure = this.lighting.exposure;
+    }
+    // Keep Fog color, Sky Dome horizon mist, Bloom scatter & Sun Lens Flare synced with live Sun!
+    this.applyPostProcessSettings();
+    this.syncSunFlareToCamera();
+  }
+
+  private syncSunFlareToCamera(): void {
+    const camPos = this.camera.position;
+    const toSun = this.sunLight.direction.scale(-1).normalize();
+    if (this.sunFlareEmitter) {
+      this.sunFlareEmitter.position.copyFrom(camPos).addInPlace(toSun.scale(520));
+    }
+    if (this.sunCoronaMesh) {
+      this.sunCoronaMesh.position.copyFrom(camPos).addInPlace(toSun.scale(485));
     }
   }
 
@@ -1204,6 +1417,9 @@ export class WallaceCreekEngine {
 
       this.pickableSurfaces = [];
       this.occludableProps = [];
+      this.cloudMeshes = [];
+      const greenMeshes: AbstractMesh[] = [];
+      const fringeMeshes: AbstractMesh[] = [];
       let teeBallSource: AbstractMesh | null = null;
       let flagMesh: AbstractMesh | null = null;
       let armatureNode: TransformNode | AbstractMesh | null = null;
@@ -1307,19 +1523,21 @@ export class WallaceCreekEngine {
             const isSkyCloud = lowerName.includes('cloud');
             const isDistantMountain = lowerName.includes('mountain');
             if (isSkyCloud) {
-              // Crisp pure emissive white cartoon cloud material (always bright & clean in all lighting!)
+              // Crisp pure emissive white cartoon cloud material (clean in all lighting, softly blends in dense fog!)
               const cloudMat = new StandardMaterial(`wallaceEmissiveCloudMat_${mesh.name}`, this.scene);
               cloudMat.emissiveColor = new Color3(0.98, 0.99, 1.0);
               cloudMat.diffuseColor = Color3.White();
               cloudMat.specularColor = Color3.Black();
               cloudMat.disableLighting = true;
-              cloudMat.fogEnabled = false;
+              cloudMat.fogEnabled = this.postProcess.fogEnabled;
               mesh.material = cloudMat;
               mesh.receiveShadows = false;
-              mesh.applyFog = false;
+              mesh.applyFog = this.postProcess.fogEnabled;
+              this.cloudMeshes.push(mesh);
             }
-            // Exclude distant mountains & clouds from shadow casters so shadow depth precision stays razor-clean!
-            if (this.shadowGen && !isSkyCloud && !isDistantMountain) {
+            const isHiddenTeeHelper = lowerName === 'circle' || lowerName.startsWith('circle.');
+            // Exclude distant mountains, clouds & buried tee helper from shadow casters so shadow depth precision stays razor-clean!
+            if (this.shadowGen && !isSkyCloud && !isDistantMountain && !isHiddenTeeHelper) {
               this.shadowGen.addShadowCaster(mesh, false);
             }
             // Make every boulder & rock a real super-bouncy 'rock' physics collider!
@@ -1349,8 +1567,15 @@ export class WallaceCreekEngine {
               }
             }
           } else {
-            // Restore exact Blender Toon BSDF colors; replace static water plane with custom animated stylized water!
-            this.upgradeProceduralCourseMaterial(mesh, matName);
+            // Collect green & fringe for Parametric Mown Green + Realistic CC0 1K Fringe PBR; restore Blender palette on other terrain!
+            const lowerMat = matName.toLowerCase();
+            if (lowerMat === 'green') {
+              greenMeshes.push(mesh);
+            } else if (lowerMat === 'fringe') {
+              fringeMeshes.push(mesh);
+            } else {
+              this.upgradeProceduralCourseMaterial(mesh, matName);
+            }
             const surface = classifyMaterialToSurface(matName, mesh.name);
             mesh.isPickable = true;
             mesh.freezeWorldMatrix();
@@ -1403,6 +1628,23 @@ export class WallaceCreekEngine {
           }
         }
       }
+
+      // Build Parametric Mown Putting Green PBR & Realistic CC0 1K Fine Grass Fringe PBR!
+      if (greenMeshes.length > 0) {
+        this.greenTurfRig?.dispose();
+        this.greenTurfRig = createParametricGreenMaterial(this.scene, greenMeshes, this.greenTurf);
+      }
+      if (fringeMeshes.length > 0) {
+        this.fringeTurfRig?.dispose();
+        this.fringeTurfRig = createRealisticFringeMaterial(this.scene, fringeMeshes, this.fringeTurf);
+      }
+
+      // Expose read-only dev diagnostic handle on window for visual auditing
+      (window as unknown as Record<string, unknown>).__wallaceDebug = {
+        scene: this.scene,
+        shadowGen: this.shadowGen,
+        engine: this,
+      };
 
       // Locate Armature transform node
       for (const tn of result.transformNodes) {
@@ -1530,57 +1772,16 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Projects true World-Space Planar UVs (aligned to the Hole's Tee->Pin mowing axis, 1 unit = 1 metre!)
-   * onto green, fringe, and tee box meshes so PGA Tour mown stripes are 100% laser-straight with ZERO UV warping!
-   */
-  private applyWorldPlanarMowUVs(mesh: AbstractMesh, mowAngleRad: number): void {
-    const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
-    if (!pos || pos.length < 3) return;
-    mesh.computeWorldMatrix(true);
-    const wm = mesh.getWorldMatrix();
-    const cosA = Math.cos(mowAngleRad);
-    const sinA = Math.sin(mowAngleRad);
-    const vertCount = pos.length / 3;
-    const uvs = new Float32Array(vertCount * 2);
-    const tmp = Vector3.Zero();
-
-    for (let i = 0; i < vertCount; i++) {
-      Vector3.TransformCoordinatesFromFloatsToRef(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wm, tmp);
-      // Planar world XZ rotated to align parallel with the hole fairway/green mowing direction
-      const u = tmp.x * cosA - tmp.z * sinA;
-      const v = tmp.x * sinA + tmp.z * cosA;
-      uvs[i * 2] = u;
-      uvs[i * 2 + 1] = v;
-    }
-    mesh.setVerticesData(VertexBuffer.UVKind, uvs, false);
-  }
-
-  /**
-   * Matches Blender's vibrant palette while giving the putting green, PGA Tour collar fringe,
-   * and tee box genuine world-scale straight mown stripes & fine-cut PBR velvet grass micro-grain!
+   * Matches Blender's vibrant palette cleanly on tee box, rough, and creek banks with zero
+   * bump-tangent or planar-UV shading stripe artifacts!
    */
   private upgradeProceduralCourseMaterial(mesh: AbstractMesh, matNameRaw: string): void {
     const m = matNameRaw.toLowerCase();
-    const BLENDER_PALETTE: Record<
-      string,
-      {
-        hexA: string;
-        hexB: string;
-        rough: number;
-        mode: 'pga_green' | 'pga_fringe' | 'tee_mown' | 'fine_turf' | 'solid';
-        /** World metres per full texture repeat */
-        metersPerTile: number;
-      }
-    > = {
-      'banks.001': { hexA: '#d8884e', hexB: '#c97b42', rough: 0.92, mode: 'solid', metersPerTile: 4 },
-      // PGA Tour Putting Green: crisp alternating 1.4m sunlit bentgrass vs velvet emerald stripes (2.8m per light+dark pair!)
-      green: { hexA: '#78cc2b', hexB: '#5eb520', rough: 0.72, mode: 'pga_green', metersPerTile: 2.8 },
-      // PGA Tour Fringe / Collar: distinctly richer, tighter-mown deeper emerald perimeter framing the green cleanly!
-      fringe: { hexA: '#449e26', hexB: '#388a1e', rough: 0.86, mode: 'pga_fringe', metersPerTile: 2.2 },
-      // Manicured Tee Box with clean smooth sunlit turf (zero shadow-like diagonal stripe artifacts!)
-      tee_box_inner: { hexA: '#d9cf32', hexB: '#d1c72c', rough: 0.84, mode: 'fine_turf', metersPerTile: 3.0 },
-      tee_box_outer: { hexA: '#b8dc24', hexB: '#add120', rough: 0.88, mode: 'fine_turf', metersPerTile: 3.0 },
-      rough: { hexA: '#88bb1e', hexB: '#7eb01a', rough: 0.94, mode: 'solid', metersPerTile: 4 },
+    const BLENDER_PALETTE: Record<string, { hex: string; rough: number }> = {
+      'banks.001': { hex: '#d8884e', rough: 0.92 },
+      tee_box_inner: { hex: '#d9cf32', rough: 0.88 },
+      tee_box_outer: { hex: '#b8dc24', rough: 0.9 },
+      rough: { hex: '#88bb1e', rough: 0.94 },
     };
 
     const entry =
@@ -1588,121 +1789,15 @@ export class WallaceCreekEngine {
       (m.includes('banks') ? BLENDER_PALETTE['banks.001'] : undefined);
     if (!entry) return;
 
-    const colA = Color3.FromHexString(entry.hexA);
-    const colB = Color3.FromHexString(entry.hexB);
     const mat = new PBRMaterial(`wallaceBlenderMat_${m}`, this.scene);
+    mat.albedoColor = Color3.FromHexString(entry.hex);
     mat.metallic = 0.0;
     mat.roughness = entry.rough;
     mat.environmentIntensity = 0.44;
-    // Keep standard front-facing culling on grass surfaces for 100% artifact-free shadows (two-sided on banks only!)
+    // Standard front-facing culling on grass surfaces prevents any grazing shadow-acne or backface artifacts (two-sided on banks only!)
     const isBank = m.includes('banks');
     mat.backFaceCulling = !isBank;
     mat.twoSidedLighting = isBank;
-
-    if (entry.mode !== 'solid') {
-      // Project 100% straight World-Space Planar UVs (aligned with Hole 1 tee->pin axis ~23°!)
-      // Eliminates ALL UV swirl/curvature distortion on the green & fringe!
-      const mowAngleRad = 0.4; // ~23° aligned cleanly with Hole 1 approach sightline
-      this.applyWorldPlanarMowUVs(mesh, mowAngleRad);
-
-      const S = 512;
-      const albedoTex = new DynamicTexture(`turfAlbedo_${m}`, S, this.scene, true);
-      const ctx = albedoTex.getContext();
-
-      const aCss = colA.toHexString();
-      const bCss = colB.toHexString();
-
-      if (entry.mode === 'pga_green' || entry.mode === 'tee_mown') {
-        // Bold, unmistakable PGA Tour parallel mown stripes (half light bentgrass, half rich emerald!)
-        ctx.fillStyle = aCss;
-        ctx.fillRect(0, 0, S / 2, S);
-        ctx.fillStyle = bCss;
-        ctx.fillRect(S / 2, 0, S / 2, S);
-
-        // Soft feathered transition edge (6px) like real walk-behind triplex mower overlap
-        const edgeGrad1 = ctx.createLinearGradient(S / 2 - 4, 0, S / 2 + 4, 0);
-        edgeGrad1.addColorStop(0, aCss);
-        edgeGrad1.addColorStop(1, bCss);
-        ctx.fillStyle = edgeGrad1;
-        ctx.fillRect(S / 2 - 4, 0, 8, S);
-
-        // Subtle cross-cut secondary tournament sheen on PGA green
-        if (entry.mode === 'pga_green') {
-          ctx.fillStyle = 'rgba(255,255,220,0.045)';
-          ctx.fillRect(0, 0, S, S / 2);
-          ctx.fillStyle = 'rgba(12,42,6,0.045)';
-          ctx.fillRect(0, S / 2, S, S / 2);
-        }
-      } else if (entry.mode === 'pga_fringe') {
-        // PGA Tour Collar Fringe: tighter double-cut lush dark-emerald collar with subtle fine banding
-        ctx.fillStyle = aCss;
-        ctx.fillRect(0, 0, S, S);
-        ctx.fillStyle = bCss;
-        ctx.fillRect(0, 0, S / 2, S);
-        ctx.fillStyle = 'rgba(20, 62, 12, 0.14)';
-        for (let i = 0; i < 8; i++) {
-          ctx.fillRect(0, i * (S / 8), S, 3);
-        }
-      } else {
-        ctx.fillStyle = aCss;
-        ctx.fillRect(0, 0, S, S);
-      }
-
-      // Fine mowed grass micro-blade texture (crisp PGA velvet bentgrass grain!)
-      const bladeCount = entry.mode === 'pga_green' ? 14000 : entry.mode === 'pga_fringe' ? 11000 : 6500;
-      let seed = m.length * 1993 + 77;
-      const rand = () => {
-        seed = (seed * 1664525 + 1013904223) >>> 0;
-        return seed / 4294967296;
-      };
-      for (let i = 0; i < bladeCount; i++) {
-        const gx = Math.floor(rand() * S);
-        const gy = Math.floor(rand() * S);
-        const bright = rand() > 0.48;
-        const alpha = entry.mode === 'pga_fringe' ? 0.18 : 0.13;
-        ctx.fillStyle = bright ? `rgba(235,255,180,${alpha})` : `rgba(18,52,8,${alpha})`;
-        ctx.fillRect(gx, gy, entry.mode === 'pga_fringe' ? 2 : 1.5, entry.mode === 'pga_fringe' ? 3 : 2);
-      }
-
-      albedoTex.update();
-      const uvScale = 1 / entry.metersPerTile;
-      albedoTex.uScale = uvScale;
-      albedoTex.vScale = uvScale;
-      albedoTex.anisotropicFilteringLevel = 8;
-      mat.albedoTexture = albedoTex;
-
-      // Matching Directional PBR Normal Map (light stripe tilts grass blades slightly away from dark stripe!)
-      const bumpTex = new DynamicTexture(`turfBump_${m}`, 256, this.scene, true);
-      const bCtx = bumpTex.getContext();
-      bCtx.fillStyle = 'rgb(128,128,255)';
-      bCtx.fillRect(0, 0, 256, 256);
-
-      if (entry.mode === 'pga_green' || entry.mode === 'tee_mown') {
-        // Real mower-lay directional normal tilt makes stripes gleam dynamically in the sunlight!
-        bCtx.fillStyle = 'rgb(144,132,248)';
-        bCtx.fillRect(0, 0, 128, 256);
-        bCtx.fillStyle = 'rgb(112,124,248)';
-        bCtx.fillRect(128, 0, 128, 256);
-      }
-      const bumpGrains = entry.mode === 'pga_fringe' ? 6200 : 4800;
-      for (let i = 0; i < bumpGrains; i++) {
-        const bx = Math.floor(rand() * 256);
-        const by = Math.floor(rand() * 256);
-        const spread = entry.mode === 'pga_fringe' ? 44 : 28;
-        const nx = 128 - spread / 2 + Math.floor(rand() * spread);
-        const ny = 128 - spread / 2 + Math.floor(rand() * spread);
-        bCtx.fillStyle = `rgb(${nx},${ny},244)`;
-        bCtx.fillRect(bx, by, 2, 2);
-      }
-      bumpTex.update();
-      bumpTex.uScale = uvScale;
-      bumpTex.vScale = uvScale;
-      bumpTex.level = entry.mode === 'pga_green' ? 0.28 : entry.mode === 'pga_fringe' ? 0.42 : 0.1;
-      bumpTex.anisotropicFilteringLevel = 8;
-      mat.bumpTexture = bumpTex;
-    } else {
-      mat.albedoColor = colA;
-    }
 
     mesh.material = mat;
   }
@@ -2469,7 +2564,7 @@ export class WallaceCreekEngine {
   public toggleCameraScout(): void {
     if (!this.isInSetupPhase()) return;
     golfAudio.playUiClick(520);
-    if (this.cameraMode === 'scout') {
+    if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect') {
       const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
       this.cameraMode = isPutt ? 'putting' : 'address';
     } else {
@@ -2528,6 +2623,7 @@ export class WallaceCreekEngine {
       this.smoothedFps = this.smoothedFps * 0.88 + rawFps * 0.12;
     }
     this.greenGrid.update(dt);
+    this.syncSunFlareToCamera();
     if (this.stylizedWater) {
       this.stylizedWater.update(
         this.elapsedTotal,
@@ -2936,6 +3032,16 @@ export class WallaceCreekEngine {
   private computeIdealCamera(): { pos: Vector3; target: Vector3 } {
     const dir = this.aimDirXZ;
     const right = Vector3.Cross(Vector3.Up(), dir).normalize();
+
+    if (this.cameraMode === 'green_inspect') {
+      // Close-up macro inspection framing the island putting green stripes & fine-cut PBR fringe!
+      const toTee = new Vector3(this.teePos.x - this.pinPos.x, 0, this.teePos.z - this.pinPos.z);
+      const backDir = toTee.lengthSquared() > 1 ? toTee.normalize() : dir.scale(-1);
+      const rightG = Vector3.Cross(Vector3.Up(), backDir).normalize();
+      const focus = this.pinPos.add(backDir.scale(2.8)).add(new Vector3(0, 0.1, 0));
+      const pos = this.pinPos.add(backDir.scale(11.5)).add(rightG.scale(3.6)).add(new Vector3(0, 5.2, 0));
+      return { pos, target: focus };
+    }
 
     if (this.cameraMode === 'scout') {
       // Unobstructed aerial green-side broadcast view overlooking the entire island green, pin & 3D break grid!
@@ -3363,6 +3469,8 @@ export class WallaceCreekEngine {
       muted: golfAudio.muted,
       lighting: { ...this.lighting },
       postProcess: { ...this.postProcess },
+      greenTurf: { ...this.greenTurf },
+      fringeTurf: { ...this.fringeTurf },
       minimap: this.minimapData,
       ballXZ: { x: this.ballState.pos.x, z: this.ballState.pos.z },
       aimDirXZ: { x: this.aimDirXZ.x, z: this.aimDirXZ.z },
@@ -3384,10 +3492,15 @@ export class WallaceCreekEngine {
     window.removeEventListener('pointercancel', this.onPointerUp);
     window.removeEventListener('blur', this.onWindowBlur);
     this.greenGrid.dispose();
+    this.greenTurfRig?.dispose();
+    this.fringeTurfRig?.dispose();
     this.stylizedWater?.dispose();
     this.lensFlareSystem?.dispose();
     this.lensFlareTex?.dispose();
     this.lensRingTex?.dispose();
+    this.lensStreakTex?.dispose();
+    this.sunCoronaMesh?.dispose();
+    this.sunCoronaMat?.dispose();
     this.clearShotTracer();
     this.scene.dispose();
     this.engine.dispose();

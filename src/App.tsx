@@ -3,6 +3,12 @@ import { GameHud } from './components/GameHud';
 import { PGA_TOUR_CLUBS } from './golf/clubs';
 import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
 import {
+  DEFAULT_FRINGE_TURF,
+  DEFAULT_GREEN_TURF,
+  type FringeTurfSettings,
+  type GreenTurfSettings,
+} from './golf/turfMaterials';
+import {
   DEFAULT_POST_PROCESS,
   TIME_OF_DAY_PRESETS,
   WallaceCreekEngine,
@@ -50,6 +56,8 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   muted: false,
   lighting: { ...TIME_OF_DAY_PRESETS[1].settings },
   postProcess: { ...DEFAULT_POST_PROCESS },
+  greenTurf: { ...DEFAULT_GREEN_TURF },
+  fringeTurf: { ...DEFAULT_FRINGE_TURF },
   minimap: null,
   ballXZ: { x: 0, z: 0 },
   aimDirXZ: { x: 0, z: -1 },
@@ -254,6 +262,9 @@ export function App() {
         onApplyPreset={(id: HdriPresetId) => void engineRef.current?.applyTimeOfDayPreset(id)}
         onUpdateLighting={(p: Partial<LightingSettings>) => engineRef.current?.updateLighting(p)}
         onUpdatePostProcess={(p: Partial<PostProcessSettings>) => engineRef.current?.updatePostProcess(p)}
+        onUpdateGreenTurf={(p: Partial<GreenTurfSettings>) => engineRef.current?.updateGreenTurf(p)}
+        onUpdateFringeTurf={(p: Partial<FringeTurfSettings>) => engineRef.current?.updateFringeTurf(p)}
+        onToggleGreenInspect={() => engineRef.current?.toggleGreenInspect()}
         onUpdateWind={(spd, dir) => engineRef.current?.setWind(spd, dir)}
         onRandomizeWind={() => engineRef.current?.randomizeWind(true)}
       />

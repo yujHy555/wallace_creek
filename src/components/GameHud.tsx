@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { SURFACE_PHYSICS, WALLACE_CREEK_COURSE } from '../golf/courseManifest';
+import type { FringeTurfSettings, GreenTurfSettings } from '../golf/turfMaterials';
 import {
   TIME_OF_DAY_PRESETS,
   type GameHudSnapshot,
@@ -62,6 +63,9 @@ interface GameHudProps {
   onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
   onUpdatePostProcess: (partial: Partial<PostProcessSettings>) => void;
+  onUpdateGreenTurf: (partial: Partial<GreenTurfSettings>) => void;
+  onUpdateFringeTurf: (partial: Partial<FringeTurfSettings>) => void;
+  onToggleGreenInspect: () => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
   onRandomizeWind: () => void;
 }
@@ -129,6 +133,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   onApplyPreset,
   onUpdateLighting,
   onUpdatePostProcess,
+  onUpdateGreenTurf,
+  onUpdateFringeTurf,
+  onToggleGreenInspect,
   onUpdateWind,
   onRandomizeWind,
 }) => {
@@ -160,6 +167,8 @@ export const GameHud: React.FC<GameHudProps> = ({
     muted,
     lighting,
     postProcess,
+    greenTurf,
+    fringeTurf,
     windSpeedMs,
     windDirDeg,
     banner,
@@ -246,12 +255,18 @@ export const GameHud: React.FC<GameHudProps> = ({
       <DevZonePanel
         lighting={lighting}
         postProcess={postProcess}
+        greenTurf={greenTurf}
+        fringeTurf={fringeTurf}
+        cameraMode={cameraMode}
         windSpeedMs={windSpeedMs}
         windDirDeg={windDirDeg}
         fps={fps}
         onApplyPreset={onApplyPreset}
         onUpdateLighting={onUpdateLighting}
         onUpdatePostProcess={onUpdatePostProcess}
+        onUpdateGreenTurf={onUpdateGreenTurf}
+        onUpdateFringeTurf={onUpdateFringeTurf}
+        onToggleGreenInspect={onToggleGreenInspect}
         onUpdateWind={onUpdateWind}
       />
 

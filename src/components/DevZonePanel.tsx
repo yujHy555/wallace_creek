@@ -1,8 +1,17 @@
 import React, { useState } from 'react';
-import { Clock, Sliders, Sparkles, Sun, Wind, X } from 'lucide-react';
+import { Clock, Eye, Leaf, Sliders, Sparkles, Sun, Wind, X } from 'lucide-react';
+import {
+  DEFAULT_FRINGE_TURF,
+  DEFAULT_GREEN_TURF,
+  GREEN_TURF_PRESETS,
+  type FringeTurfSettings,
+  type GreenMowPattern,
+  type GreenTurfSettings,
+} from '../golf/turfMaterials';
 import {
   DEFAULT_POST_PROCESS,
   TIME_OF_DAY_PRESETS,
+  type CameraMode,
   type HdriPresetId,
   type LightingSettings,
   type PostProcessSettings,
@@ -11,12 +20,18 @@ import {
 interface DevZonePanelProps {
   lighting: LightingSettings;
   postProcess: PostProcessSettings;
+  greenTurf: GreenTurfSettings;
+  fringeTurf: FringeTurfSettings;
+  cameraMode: CameraMode;
   windSpeedMs: number;
   windDirDeg: number;
   fps: number;
   onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
   onUpdatePostProcess: (partial: Partial<PostProcessSettings>) => void;
+  onUpdateGreenTurf: (partial: Partial<GreenTurfSettings>) => void;
+  onUpdateFringeTurf: (partial: Partial<FringeTurfSettings>) => void;
+  onToggleGreenInspect: () => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
 }
 
@@ -28,19 +43,32 @@ function formatClock(hourDec: number): string {
   return `${hh}:${mm}`;
 }
 
+const MOW_PATTERNS: Array<{ id: GreenMowPattern; label: string }> = [
+  { id: 'stripes', label: 'Stripes' },
+  { id: 'checkerboard', label: 'Checker' },
+  { id: 'diamond', label: 'Diamond' },
+  { id: 'contour', label: 'Contour' },
+];
+
 export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   lighting,
   postProcess,
+  greenTurf,
+  fringeTurf,
+  cameraMode,
   windSpeedMs,
   windDirDeg,
   fps,
   onApplyPreset,
   onUpdateLighting,
   onUpdatePostProcess,
+  onUpdateGreenTurf,
+  onUpdateFringeTurf,
+  onToggleGreenInspect,
   onUpdateWind,
 }) => {
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<'sky' | 'post'>('sky');
+  const [tab, setTab] = useState<'sky' | 'post' | 'turf'>('sky');
 
   const anyPostOn =
     postProcess.fogEnabled ||
@@ -74,7 +102,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
           className={`px-3 py-0.5 rounded-full flex items-center gap-1.5 text-[11px] font-black tracking-wider text-white arcade-text-shadow cursor-pointer transition ${
             open ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
           }`}
-          title="Open Dev Zone — 2K HDRI Time-of-Day & Post-Processing Studio"
+          title="Open Dev Zone — Sky/Sun, Post-FX & Parametric Turf Studio"
         >
           <Sliders className="w-3 h-3" />
           DEV ZONE
@@ -84,7 +112,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
       {/* Collapsible Floating Live Dev Zone Panel */}
       {open && (
         <div
-          className="fixed top-12 left-1/2 -translate-x-1/2 sm:left-4 sm:translate-x-0 z-50 pointer-events-auto w-[min(92vw,356px)] max-h-[80dvh] overflow-y-auto rounded-3xl p-4 text-white shadow-2xl"
+          className="fixed top-12 left-1/2 -translate-x-1/2 sm:left-4 sm:translate-x-0 z-50 pointer-events-auto w-[min(92vw,372px)] max-h-[82dvh] overflow-y-auto rounded-3xl p-4 text-white shadow-2xl"
           style={{
             background: 'linear-gradient(180deg, rgba(24,48,104,0.93) 0%, rgba(13,26,62,0.96) 100%)',
             border: '2.5px solid #9cc8ff',
@@ -108,11 +136,11 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </button>
           </div>
 
-          {/* Clean Tab Switcher: Sky/Sun vs Post-Processing */}
-          <div className="grid grid-cols-2 gap-1.5 mb-3">
+          {/* 3-Tab Switcher: Sky & Sun | Post FX | Turf & Green */}
+          <div className="grid grid-cols-3 gap-1.5 mb-3">
             <button
               onClick={() => setTab('sky')}
-              className={`py-1.5 px-2.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-2 rounded-xl text-[10.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'sky' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
@@ -121,16 +149,25 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </button>
             <button
               onClick={() => setTab('post')}
-              className={`py-1.5 px-2.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-2 rounded-xl text-[10.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'post' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
               POST FX {anyPostOn ? '●' : ''}
             </button>
+            <button
+              onClick={() => setTab('turf')}
+              className={`py-1.5 px-2 rounded-xl text-[10.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+                tab === 'turf' ? 'arcade-btn-green' : 'arcade-pill opacity-85 hover:opacity-100'
+              }`}
+            >
+              <Leaf className="w-3.5 h-3.5" />
+              TURF
+            </button>
           </div>
 
-          {tab === 'sky' ? (
+          {tab === 'sky' && (
             <>
               {/* 2K Sourced HDRI Time-of-Day Presets */}
               <div className="mb-3">
@@ -310,22 +347,46 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 </label>
               </div>
             </>
-          ) : (
-            /* === POST-PROCESSING & ATMOSPHERE CONTROLS (ALL OFF BY DEFAULT!) === */
+          )}
+
+          {tab === 'post' && (
+            /* === POST-PROCESSING & ATMOSPHERE CONTROLS (ALL OFF BY DEFAULT, EFFECTIVE RANGES!) === */
             <div className="space-y-2.5 text-[11px] font-bold">
-              <div className="flex items-center justify-between px-1">
+              <div className="flex items-center justify-between px-1 gap-1.5">
                 <span className="text-[10px] font-black tracking-widest text-sky-200 uppercase">
-                  POST-PROCESSING EFFECTS
+                  POST-PROCESSING
                 </span>
-                <button
-                  onClick={() => onUpdatePostProcess({ ...DEFAULT_POST_PROCESS })}
-                  className="px-2.5 py-0.5 rounded-full bg-rose-700/85 hover:bg-rose-600 text-[10px] font-black cursor-pointer"
-                >
-                  ALL OFF
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() =>
+                      onUpdatePostProcess({
+                        fogEnabled: true,
+                        fogDensity: 0.0046,
+                        bloomEnabled: true,
+                        bloomWeight: 0.58,
+                        bloomThreshold: 0.46,
+                        bloomKernel: 76,
+                        lensFlareEnabled: true,
+                        lensFlareIntensity: 1.15,
+                        vignetteEnabled: true,
+                        vignetteWeight: 3.4,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-full bg-amber-600/90 hover:bg-amber-500 text-[10px] font-black cursor-pointer"
+                    title="Enable synchronized Fog + Bloom + Lens Flare + Vignette"
+                  >
+                    CINEMATIC
+                  </button>
+                  <button
+                    onClick={() => onUpdatePostProcess({ ...DEFAULT_POST_PROCESS })}
+                    className="px-2 py-0.5 rounded-full bg-rose-700/85 hover:bg-rose-600 text-[10px] font-black cursor-pointer"
+                  >
+                    ALL OFF
+                  </button>
+                </div>
               </div>
 
-              {/* 1. Atmospheric Fog */}
+              {/* 1. Atmospheric Alpine Fog (Synced with Sky Horizon, Clouds & Water!) */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-black text-sky-200">Atmospheric Alpine Fog</span>
@@ -339,28 +400,51 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   </button>
                 </div>
                 {postProcess.fogEnabled && (
-                  <label className="block">
-                    <div className="flex justify-between mb-0.5">
-                      <span>Fog Density</span>
-                      <span>{(postProcess.fogDensity * 1000).toFixed(2)}</span>
+                  <>
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Fog Density (Mist Depth)</span>
+                        <span>{(postProcess.fogDensity * 1000).toFixed(1)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.0005}
+                        max={0.016}
+                        step={0.0002}
+                        value={postProcess.fogDensity}
+                        onChange={(e) => onUpdatePostProcess({ fogDensity: Number(e.target.value) })}
+                        className="w-full accent-sky-400 cursor-pointer"
+                      />
+                    </label>
+                    <div className="flex items-center justify-between pt-0.5">
+                      <span className="text-[10px] text-sky-100/90">Sky-Synced Mist Color</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => onUpdatePostProcess({ fogUseAutoColor: !postProcess.fogUseAutoColor })}
+                          className={`px-2 py-0.5 rounded-full text-[9.5px] font-black cursor-pointer ${
+                            postProcess.fogUseAutoColor ? 'bg-sky-600 text-white' : 'bg-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {postProcess.fogUseAutoColor ? 'AUTO' : 'CUSTOM'}
+                        </button>
+                        {!postProcess.fogUseAutoColor && (
+                          <input
+                            type="color"
+                            value={postProcess.fogTintHex}
+                            onChange={(e) => onUpdatePostProcess({ fogTintHex: e.target.value })}
+                            className="w-6 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
+                          />
+                        )}
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min={0.0002}
-                      max={0.0035}
-                      step={0.0001}
-                      value={postProcess.fogDensity}
-                      onChange={(e) => onUpdatePostProcess({ fogDensity: Number(e.target.value) })}
-                      className="w-full accent-sky-400 cursor-pointer"
-                    />
-                  </label>
+                  </>
                 )}
               </div>
 
-              {/* 2. Bloom */}
+              {/* 2. Glow Bloom */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-black text-yellow-300">Glow Bloom</span>
+                  <span className="font-black text-yellow-300">HDR Glow Bloom</span>
                   <button
                     onClick={() => onUpdatePostProcess({ bloomEnabled: !postProcess.bloomEnabled })}
                     className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
@@ -379,9 +463,9 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       </div>
                       <input
                         type="range"
-                        min={0.05}
-                        max={0.85}
-                        step={0.02}
+                        min={0.1}
+                        max={1.6}
+                        step={0.05}
                         value={postProcess.bloomWeight}
                         onChange={(e) => onUpdatePostProcess({ bloomWeight: Number(e.target.value) })}
                         className="w-full accent-yellow-400 cursor-pointer"
@@ -394,11 +478,26 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       </div>
                       <input
                         type="range"
-                        min={0.45}
-                        max={0.98}
+                        min={0.15}
+                        max={0.9}
                         step={0.02}
                         value={postProcess.bloomThreshold}
                         onChange={(e) => onUpdatePostProcess({ bloomThreshold: Number(e.target.value) })}
+                        className="w-full accent-yellow-400 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Bloom Spread (Kernel)</span>
+                        <span>{Math.round(postProcess.bloomKernel)}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={24}
+                        max={128}
+                        step={4}
+                        value={postProcess.bloomKernel}
+                        onChange={(e) => onUpdatePostProcess({ bloomKernel: Number(e.target.value) })}
                         className="w-full accent-yellow-400 cursor-pointer"
                       />
                     </label>
@@ -406,10 +505,10 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 )}
               </div>
 
-              {/* 3. Sun Lens Flare */}
+              {/* 3. Sun Lens Flare + Solar Corona */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-black text-amber-300">Sun Lens Flare</span>
+                  <span className="font-black text-amber-300">Sun Lens Flare & Corona</span>
                   <button
                     onClick={() => onUpdatePostProcess({ lensFlareEnabled: !postProcess.lensFlareEnabled })}
                     className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
@@ -420,21 +519,33 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   </button>
                 </div>
                 {postProcess.lensFlareEnabled && (
-                  <label className="block">
-                    <div className="flex justify-between mb-0.5">
-                      <span>Flare Scale</span>
-                      <span>{postProcess.lensFlareIntensity.toFixed(2)}</span>
+                  <>
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Flare & Corona Scale</span>
+                        <span>{postProcess.lensFlareIntensity.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={2.2}
+                        step={0.05}
+                        value={postProcess.lensFlareIntensity}
+                        onChange={(e) => onUpdatePostProcess({ lensFlareIntensity: Number(e.target.value) })}
+                        className="w-full accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+                    <div className="flex items-center justify-between gap-2 text-[9.5px] text-amber-100/85">
+                      <span>Synced to Sun ({Math.round(lighting.sunAzimuthDeg)}° / {Math.round(lighting.sunElevationDeg)}°)</span>
+                      <button
+                        onClick={() => onUpdateLighting({ sunAzimuthDeg: 196, sunElevationDeg: 21 })}
+                        className="px-2 py-0.5 rounded-full bg-amber-700/80 hover:bg-amber-600 text-white font-black cursor-pointer shrink-0"
+                        title="Point Sun into clear sky above the valley peaks to preview Lens Flare"
+                      >
+                        FRAME SUN
+                      </button>
                     </div>
-                    <input
-                      type="range"
-                      min={0.25}
-                      max={1.6}
-                      step={0.05}
-                      value={postProcess.lensFlareIntensity}
-                      onChange={(e) => onUpdatePostProcess({ lensFlareIntensity: Number(e.target.value) })}
-                      className="w-full accent-amber-400 cursor-pointer"
-                    />
-                  </label>
+                  </>
                 )}
               </div>
 
@@ -460,8 +571,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     <input
                       type="range"
                       min={0.5}
-                      max={4.5}
-                      step={0.1}
+                      max={12.0}
+                      step={0.2}
                       value={postProcess.vignetteWeight}
                       onChange={(e) => onUpdatePostProcess({ vignetteWeight: Number(e.target.value) })}
                       className="w-full accent-purple-400 cursor-pointer"
@@ -491,9 +602,9 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     </div>
                     <input
                       type="range"
-                      min={2}
-                      max={45}
-                      step={1}
+                      min={10}
+                      max={250}
+                      step={5}
                       value={postProcess.chromaticAmount}
                       onChange={(e) => onUpdatePostProcess({ chromaticAmount: Number(e.target.value) })}
                       className="w-full accent-cyan-400 cursor-pointer"
@@ -523,8 +634,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     </div>
                     <input
                       type="range"
-                      min={2}
-                      max={35}
+                      min={4}
+                      max={65}
                       step={1}
                       value={postProcess.grainIntensity}
                       onChange={(e) => onUpdatePostProcess({ grainIntensity: Number(e.target.value) })}
@@ -556,7 +667,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     <input
                       type="range"
                       min={0.1}
-                      max={1.2}
+                      max={2.0}
                       step={0.05}
                       value={postProcess.sharpenAmount}
                       onChange={(e) => onUpdatePostProcess({ sharpenAmount: Number(e.target.value) })}
@@ -564,6 +675,305 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     />
                   </label>
                 )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'turf' && (
+            /* === PARAMETRIC MOWN PUTTING GREEN + REALISTIC FINE GRASS FRINGE PBR === */
+            <div className="space-y-3 text-[11px] font-bold">
+              {/* Quick Close-Up Green & Fringe Inspector Camera */}
+              <button
+                onClick={onToggleGreenInspect}
+                className={`w-full py-2 px-3 rounded-xl text-[11px] font-black flex items-center justify-center gap-2 cursor-pointer text-white arcade-text-shadow ${
+                  cameraMode === 'green_inspect' ? 'arcade-btn-gold' : 'arcade-btn-green'
+                }`}
+              >
+                <Eye className="w-4 h-4" />
+                {cameraMode === 'green_inspect' ? 'BACK TO SHOT VIEW' : 'INSPECT GREEN & FRINGE CLOSE-UP'}
+              </button>
+
+              {/* Putting Green Presets */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-black tracking-widest text-lime-300 uppercase">
+                    PARAMETRIC MOWN GREEN
+                  </span>
+                  <button
+                    onClick={() => onUpdateGreenTurf({ ...DEFAULT_GREEN_TURF })}
+                    className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                  >
+                    RESET
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {GREEN_TURF_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => onUpdateGreenTurf({ ...p.settings })}
+                      className="arcade-pill px-2.5 py-1.5 rounded-xl text-[10.5px] font-black text-lime-100 hover:brightness-115 cursor-pointer text-left arcade-text-shadow"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Pattern Selector & Sliders */}
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-lime-300/30 space-y-2.5">
+                <div className="grid grid-cols-4 gap-1">
+                  {MOW_PATTERNS.map((pat) => (
+                    <button
+                      key={pat.id}
+                      onClick={() => onUpdateGreenTurf({ pattern: pat.id })}
+                      className={`py-1 rounded-lg text-[10px] font-black cursor-pointer transition ${
+                        greenTurf.pattern === pat.id
+                          ? 'bg-lime-500 text-slate-950'
+                          : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+                      }`}
+                    >
+                      {pat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Stripe Width</span>
+                    <span>{greenTurf.stripeWidthM.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={4.0}
+                    step={0.05}
+                    value={greenTurf.stripeWidthM}
+                    onChange={(e) => onUpdateGreenTurf({ stripeWidthM: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mow Angle</span>
+                    <span>{Math.round(greenTurf.mowAngleDeg)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={180}
+                    step={1}
+                    value={greenTurf.mowAngleDeg}
+                    onChange={(e) => onUpdateGreenTurf({ mowAngleDeg: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Stripe Contrast</span>
+                    <span>{Math.round(greenTurf.stripeContrast * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={greenTurf.stripeContrast}
+                    onChange={(e) => onUpdateGreenTurf({ stripeContrast: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Cross-Cut Blend</span>
+                    <span>{Math.round(greenTurf.crossCutBlend * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={greenTurf.crossCutBlend}
+                    onChange={(e) => onUpdateGreenTurf({ crossCutBlend: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Edge Feather Softness</span>
+                    <span>{greenTurf.edgeSoftness.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.02}
+                    max={0.28}
+                    step={0.01}
+                    value={greenTurf.edgeSoftness}
+                    onChange={(e) => onUpdateGreenTurf({ edgeSoftness: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Fine Blade Micro-Grain</span>
+                    <span>{Math.round(greenTurf.bladeGrain * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={greenTurf.bladeGrain}
+                    onChange={(e) => onUpdateGreenTurf({ bladeGrain: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mower-Lay Sheen (Normal)</span>
+                    <span>{Math.round(greenTurf.sheenNormalStrength * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={greenTurf.sheenNormalStrength}
+                    onChange={(e) => onUpdateGreenTurf({ sheenNormalStrength: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Green Roughness</span>
+                    <span>{greenTurf.roughness.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.42}
+                    max={0.95}
+                    step={0.02}
+                    value={greenTurf.roughness}
+                    onChange={(e) => onUpdateGreenTurf({ roughness: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between pt-1">
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-[10px]">Light Pass</span>
+                    <input
+                      type="color"
+                      value={greenTurf.lightHex}
+                      onChange={(e) => onUpdateGreenTurf({ lightHex: e.target.value })}
+                      className="w-7 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-[10px]">Dark Pass</span>
+                    <input
+                      type="color"
+                      value={greenTurf.darkHex}
+                      onChange={(e) => onUpdateGreenTurf({ darkHex: e.target.value })}
+                      className="w-7 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Realistic Fine/Short Grass Fringe PBR Textures */}
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-emerald-300/35 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black tracking-widest text-emerald-300 uppercase">
+                    FRINGE SHORT GRASS PBR (1K)
+                  </span>
+                  <button
+                    onClick={() => onUpdateFringeTurf({ ...DEFAULT_FRINGE_TURF })}
+                    className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                  >
+                    RESET
+                  </button>
+                </div>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Grass Blade Scale</span>
+                    <span>{fringeTurf.tileMeters.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.6}
+                    max={3.5}
+                    step={0.05}
+                    value={fringeTurf.tileMeters}
+                    onChange={(e) => onUpdateFringeTurf({ tileMeters: Number(e.target.value) })}
+                    className="w-full accent-emerald-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Normal Depth</span>
+                    <span>{fringeTurf.normalStrength.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2.0}
+                    step={0.05}
+                    value={fringeTurf.normalStrength}
+                    onChange={(e) => onUpdateFringeTurf({ normalStrength: Number(e.target.value) })}
+                    className="w-full accent-emerald-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Fringe Roughness</span>
+                    <span>{fringeTurf.roughness.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.45}
+                    max={1.0}
+                    step={0.02}
+                    value={fringeTurf.roughness}
+                    onChange={(e) => onUpdateFringeTurf({ roughness: Number(e.target.value) })}
+                    className="w-full accent-emerald-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Blade Crevice AO</span>
+                    <span>{Math.round(fringeTurf.aoStrength * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.0}
+                    step={0.02}
+                    value={fringeTurf.aoStrength}
+                    onChange={(e) => onUpdateFringeTurf({ aoStrength: Number(e.target.value) })}
+                    className="w-full accent-emerald-400 cursor-pointer"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between pt-0.5">
+                  <span className="text-[10px]">Collar Tint</span>
+                  <input
+                    type="color"
+                    value={fringeTurf.tintHex}
+                    onChange={(e) => onUpdateFringeTurf({ tintHex: e.target.value })}
+                    className="w-8 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
+                  />
+                </div>
               </div>
             </div>
           )}

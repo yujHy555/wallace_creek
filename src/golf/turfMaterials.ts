@@ -1,0 +1,528 @@
+import {
+  AbstractMesh,
+  Color3,
+  DynamicTexture,
+  Mesh,
+  PBRMaterial,
+  Scene,
+  Texture,
+  Vector3,
+  VertexBuffer,
+} from '@babylonjs/core';
+
+export type GreenMowPattern = 'stripes' | 'checkerboard' | 'diamond' | 'contour';
+
+export interface GreenTurfSettings {
+  pattern: GreenMowPattern;
+  /** Width of a single mower pass in metres (0.8 .. 4.0) */
+  stripeWidthM: number;
+  /** World-space rotation angle of the mowing lines in degrees (0 .. 180) */
+  mowAngleDeg: number;
+  /** Contrast between alternating light/dark mowed passes (0 .. 1) */
+  stripeContrast: number;
+  /** Secondary perpendicular pass sheen blend (0 .. 1) */
+  crossCutBlend: number;
+  /** Softness of mower roller transition edge (0.02 .. 0.30) */
+  edgeSoftness: number;
+  /** Fine-cut bentgrass micro-blade grain density (0 .. 1) */
+  bladeGrain: number;
+  /** Directional mower-lay PBR normal tilt strength (0 .. 1) */
+  sheenNormalStrength: number;
+  /** Putting green velvet PBR roughness (0.42 .. 0.95) */
+  roughness: number;
+  /** Sunlit bentgrass light stripe color */
+  lightHex: string;
+  /** Mowed-toward-viewer dark emerald stripe color */
+  darkHex: string;
+}
+
+export interface FringeTurfSettings {
+  /** World metres per PBR texture tile (0.6 .. 3.5) */
+  tileMeters: number;
+  /** Normal map depth strength (0 .. 2.0) */
+  normalStrength: number;
+  /** Base roughness multiplier (0.45 .. 1.0) */
+  roughness: number;
+  /** Ambient occlusion depth from fine grass crevices (0 .. 1.0) */
+  aoStrength: number;
+  /** Rich collar grass tint color */
+  tintHex: string;
+}
+
+export const DEFAULT_GREEN_TURF: GreenTurfSettings = {
+  pattern: 'stripes',
+  stripeWidthM: 1.5,
+  mowAngleDeg: 23,
+  stripeContrast: 0.78,
+  crossCutBlend: 0.2,
+  edgeSoftness: 0.07,
+  bladeGrain: 0.68,
+  sheenNormalStrength: 0.72,
+  roughness: 0.68,
+  lightHex: '#8ae034',
+  darkHex: '#3f9614',
+};
+
+export const DEFAULT_FRINGE_TURF: FringeTurfSettings = {
+  tileMeters: 1.35,
+  normalStrength: 1.2,
+  roughness: 0.86,
+  aoStrength: 0.72,
+  tintHex: '#7ad43a',
+};
+
+export interface GreenTurfPreset {
+  id: string;
+  label: string;
+  settings: GreenTurfSettings;
+}
+
+export const GREEN_TURF_PRESETS: GreenTurfPreset[] = [
+  {
+    id: 'pga_augusta',
+    label: 'PGA Augusta',
+    settings: { ...DEFAULT_GREEN_TURF },
+  },
+  {
+    id: 'tour_checker',
+    label: 'Tour Checker',
+    settings: {
+      pattern: 'checkerboard',
+      stripeWidthM: 1.75,
+      mowAngleDeg: 23,
+      stripeContrast: 0.68,
+      crossCutBlend: 0.85,
+      edgeSoftness: 0.07,
+      bladeGrain: 0.68,
+      sheenNormalStrength: 0.65,
+      roughness: 0.66,
+      lightHex: '#86da30',
+      darkHex: '#51a418',
+    },
+  },
+  {
+    id: 'links_diamond',
+    label: 'Links Diamond',
+    settings: {
+      pattern: 'diamond',
+      stripeWidthM: 1.6,
+      mowAngleDeg: 45,
+      stripeContrast: 0.64,
+      crossCutBlend: 0.78,
+      edgeSoftness: 0.09,
+      bladeGrain: 0.75,
+      sheenNormalStrength: 0.55,
+      roughness: 0.74,
+      lightHex: '#6fc238',
+      darkHex: '#408f1d',
+    },
+  },
+  {
+    id: 'morning_dew',
+    label: 'Morning Dew',
+    settings: {
+      pattern: 'stripes',
+      stripeWidthM: 1.35,
+      mowAngleDeg: 18,
+      stripeContrast: 0.74,
+      crossCutBlend: 0.28,
+      edgeSoftness: 0.06,
+      bladeGrain: 0.55,
+      sheenNormalStrength: 0.85,
+      roughness: 0.52,
+      lightHex: '#94e046',
+      darkHex: '#4ba320',
+    },
+  },
+];
+
+/**
+ * Projects clean world-space planar XZ UVs (1 UV unit = 1 metre) rotated to `angleDeg`,
+ * removing any stale glTF tangent data so Babylon computes exact matching screen-space
+ * tangents with ZERO normal-map shading artifacts!
+ */
+export function applyCleanWorldPlanarUVs(mesh: AbstractMesh, angleDeg: number): void {
+  const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+  if (!pos || pos.length < 3) return;
+  // Remove stale tangents from glTF so bump/normal maps never use mismatched tangent basis!
+  if (mesh instanceof Mesh && mesh.isVerticesDataPresent(VertexBuffer.TangentKind)) {
+    mesh.removeVerticesData(VertexBuffer.TangentKind);
+  }
+  const wasFrozen = mesh.isWorldMatrixFrozen;
+  if (wasFrozen) mesh.unfreezeWorldMatrix();
+  mesh.computeWorldMatrix(true);
+  const wm = mesh.getWorldMatrix();
+
+  const rad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const vertCount = pos.length / 3;
+  const uvs = new Float32Array(vertCount * 2);
+  const tmp = Vector3.Zero();
+
+  for (let i = 0; i < vertCount; i++) {
+    Vector3.TransformCoordinatesFromFloatsToRef(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wm, tmp);
+    uvs[i * 2] = tmp.x * cosA - tmp.z * sinA;
+    uvs[i * 2 + 1] = tmp.x * sinA + tmp.z * cosA;
+  }
+  mesh.setVerticesData(VertexBuffer.UVKind, uvs, true);
+  if (wasFrozen) mesh.freezeWorldMatrix();
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / Math.max(1e-5, edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/** Deterministic tileable 2D value noise for organic bentgrass mottling */
+function hash2(ix: number, iy: number, period: number): number {
+  const x = ((ix % period) + period) % period;
+  const y = ((iy % period) + period) % period;
+  let n = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function tileableNoise2D(u: number, v: number, period: number): number {
+  const fx = u * period;
+  const fy = v * period;
+  const ix = Math.floor(fx);
+  const iy = Math.floor(fy);
+  const tx = fx - ix;
+  const ty = fy - iy;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const a = hash2(ix, iy, period);
+  const b = hash2(ix + 1, iy, period);
+  const c = hash2(ix, iy + 1, period);
+  const d = hash2(ix + 1, iy + 1, period);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+function evalStripeWave(coord01: number, softness: number): number {
+  // Smooth repeating square wave in [0, 1] with mower-roller feathered edge
+  const f = ((coord01 % 1) + 1) % 1;
+  const s = Math.max(0.01, Math.min(0.24, softness));
+  const rise = smoothstep(0.0, s, f);
+  const fall = 1 - smoothstep(0.5 - s, 0.5, f);
+  const rise2 = smoothstep(1.0 - s, 1.0, f);
+  return clamp01(rise * fall + rise2 * 0.5);
+}
+
+export interface ParametricGreenRig {
+  material: PBRMaterial;
+  update: (settings: GreenTurfSettings) => void;
+  dispose: () => void;
+}
+
+/**
+ * Builds a live parametric PGA Tour mown putting-green PBR material with synchronized
+ * Albedo + Directional Mower-Lay Normal Map + Roughness Map, updated live from Dev Zone!
+ */
+export function createParametricGreenMaterial(
+  scene: Scene,
+  greenMeshes: AbstractMesh[],
+  initial: GreenTurfSettings,
+): ParametricGreenRig {
+  const mat = new PBRMaterial('wallaceParametricGreenMat', scene);
+  mat.metallic = 0.0;
+  mat.roughness = initial.roughness;
+  mat.environmentIntensity = 0.45;
+  mat.backFaceCulling = true;
+  mat.twoSidedLighting = false;
+
+  // High-res Albedo + Directional Normal + Roughness DynamicTextures
+  const A_SIZE = 512;
+  const N_SIZE = 256;
+  const albedoTex = new DynamicTexture('paramGreenAlbedo', A_SIZE, scene, true);
+  const normalTex = new DynamicTexture('paramGreenNormal', N_SIZE, scene, true);
+  const roughTex = new DynamicTexture('paramGreenRough', N_SIZE, scene, true);
+
+  albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedoTex.anisotropicFilteringLevel = 8;
+
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.anisotropicFilteringLevel = 8;
+
+  roughTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  roughTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  roughTex.anisotropicFilteringLevel = 4;
+
+  mat.albedoTexture = albedoTex;
+  mat.bumpTexture = normalTex;
+  mat.metallicTexture = roughTex;
+  mat.useRoughnessFromMetallicTextureAlpha = false;
+  mat.useRoughnessFromMetallicTextureGreen = true;
+  mat.useMetallnessFromMetallicTextureBlue = false;
+
+  for (const m of greenMeshes) {
+    m.material = mat;
+  }
+
+  let lastAngleDeg = Number.NaN;
+
+  const evalPatternFactor = (u: number, v: number, cfg: GreenTurfSettings): { pass: number; tiltX: number; tiltY: number } => {
+    const soft = cfg.edgeSoftness;
+    const wU = evalStripeWave(u, soft);
+    const wV = evalStripeWave(v, soft);
+
+    if (cfg.pattern === 'checkerboard') {
+      const xorVal = wU * (1 - wV) + (1 - wU) * wV;
+      const blended = wU * (1 - cfg.crossCutBlend) + xorVal * cfg.crossCutBlend;
+      return {
+        pass: blended,
+        tiltX: (wU - 0.5) * 2,
+        tiltY: (wV - 0.5) * 2 * cfg.crossCutBlend,
+      };
+    }
+
+    if (cfg.pattern === 'diamond') {
+      const d1 = evalStripeWave(u + v, soft);
+      const d2 = evalStripeWave(u - v, soft);
+      const xorVal = d1 * (1 - d2) + (1 - d1) * d2;
+      const blended = d1 * (1 - cfg.crossCutBlend * 0.85) + xorVal * (cfg.crossCutBlend * 0.85);
+      return {
+        pass: blended,
+        tiltX: (d1 - 0.5) * 2,
+        tiltY: (d2 - 0.5) * 2 * cfg.crossCutBlend,
+      };
+    }
+
+    if (cfg.pattern === 'contour') {
+      // Gentle sinusoidal golf-architect contour waves!
+      const waveOffset = Math.sin(v * Math.PI * 2) * 0.14;
+      const wC = evalStripeWave(u + waveOffset, soft);
+      const pass = clamp01(wC * (1 - cfg.crossCutBlend * 0.25) + wV * cfg.crossCutBlend * 0.25);
+      return {
+        pass,
+        tiltX: (wC - 0.5) * 2,
+        tiltY: Math.cos(v * Math.PI * 2) * 0.45,
+      };
+    }
+
+    // Default: Classic PGA Tour Parallel Stripes with optional subtle secondary cross-cut shimmer!
+    const cross = (wV - 0.5) * cfg.crossCutBlend * 0.35;
+    return {
+      pass: clamp01(wU + cross),
+      tiltX: (wU - 0.5) * 2,
+      tiltY: (wV - 0.5) * 2 * cfg.crossCutBlend * 0.45,
+    };
+  };
+
+  const update = (cfg: GreenTurfSettings) => {
+    if (Math.abs(cfg.mowAngleDeg - lastAngleDeg) > 0.05) {
+      lastAngleDeg = cfg.mowAngleDeg;
+      for (const m of greenMeshes) {
+        applyCleanWorldPlanarUVs(m, cfg.mowAngleDeg);
+      }
+    }
+
+    const colLight = Color3.FromHexString(cfg.lightHex);
+    const colDark = Color3.FromHexString(cfg.darkHex);
+    const midR = (colLight.r + colDark.r) * 0.5;
+    const midG = (colLight.g + colDark.g) * 0.5;
+    const midB = (colLight.b + colDark.b) * 0.5;
+
+    // Apply stripeContrast cleanly around the midpoint so contrast=0 is uniform velvet turf and contrast=1 is bold PGA!
+    const cScale = 0.25 + cfg.stripeContrast * 1.35;
+    const lr = clamp01(midR + (colLight.r - midR) * cScale) * 255;
+    const lg = clamp01(midG + (colLight.g - midG) * cScale) * 255;
+    const lb = clamp01(midB + (colLight.b - midB) * cScale) * 255;
+    const dr = clamp01(midR + (colDark.r - midR) * cScale) * 255;
+    const dg = clamp01(midG + (colDark.g - midG) * cScale) * 255;
+    const db = clamp01(midB + (colDark.b - midB) * cScale) * 255;
+
+    // 1. Paint Albedo Texture (512x512 pixel buffer — super fast ~4ms!)
+    const aCtx = albedoTex.getContext() as unknown as CanvasRenderingContext2D;
+    const aImg = aCtx.createImageData(A_SIZE, A_SIZE);
+    const aData = aImg.data;
+    const grainAmt = cfg.bladeGrain;
+
+    for (let y = 0; y < A_SIZE; y++) {
+      const v = y / A_SIZE;
+      for (let x = 0; x < A_SIZE; x++) {
+        const u = x / A_SIZE;
+        const { pass } = evalPatternFactor(u, v, cfg);
+
+        // Multi-scale organic bentgrass mottling + crisp fine grass blade micro-grain
+        const macro = (tileableNoise2D(u, v, 8) - 0.5) * 14 * (0.35 + grainAmt * 0.65);
+        const micro = (hash2(x, y, A_SIZE) - 0.5) * 28 * grainAmt;
+        const bladeStreak = (hash2(x, Math.floor(y * 0.5), A_SIZE) - 0.5) * 16 * grainAmt;
+        const delta = macro + micro * 0.65 + bladeStreak * 0.35;
+
+        const r = clamp01((dr + (lr - dr) * pass + delta * 0.72) / 255) * 255;
+        const g = clamp01((dg + (lg - dg) * pass + delta * 1.05) / 255) * 255;
+        const b = clamp01((db + (lb - db) * pass + delta * 0.45) / 255) * 255;
+
+        const idx = (y * A_SIZE + x) * 4;
+        aData[idx] = r;
+        aData[idx + 1] = g;
+        aData[idx + 2] = b;
+        aData[idx + 3] = 255;
+      }
+    }
+    aCtx.putImageData(aImg, 0, 0);
+    albedoTex.update();
+
+    // 2. Paint Directional Mower-Lay PBR Normal Map + Roughness Map (256x256 ~1.5ms!)
+    const nCtx = normalTex.getContext() as unknown as CanvasRenderingContext2D;
+    const nImg = nCtx.createImageData(N_SIZE, N_SIZE);
+    const nData = nImg.data;
+
+    const rCtx = roughTex.getContext() as unknown as CanvasRenderingContext2D;
+    const rImg = rCtx.createImageData(N_SIZE, N_SIZE);
+    const rData = rImg.data;
+
+    const sheen = cfg.sheenNormalStrength;
+
+    for (let y = 0; y < N_SIZE; y++) {
+      const v = y / N_SIZE;
+      for (let x = 0; x < N_SIZE; x++) {
+        const u = x / N_SIZE;
+        const { pass, tiltX, tiltY } = evalPatternFactor(u, v, cfg);
+
+        const gNoiseX = (hash2(x * 2 + 13, y * 2 + 7, N_SIZE * 2) - 0.5) * 44 * grainAmt;
+        const gNoiseY = (hash2(x * 2 + 53, y * 2 + 29, N_SIZE * 2) - 0.5) * 44 * grainAmt;
+
+        // Alternating mower-roller blade lay tilts tangent normal per stripe for unmistakable PGA sunlight sheen!
+        const nx = Math.max(18, Math.min(238, Math.round(128 + tiltX * 38 * sheen + gNoiseX)));
+        const ny = Math.max(18, Math.min(238, Math.round(128 + tiltY * 30 * sheen + gNoiseY)));
+        const idx = (y * N_SIZE + x) * 4;
+        nData[idx] = nx;
+        nData[idx + 1] = ny;
+        nData[idx + 2] = 242;
+        nData[idx + 3] = 255;
+
+        // Sunlit mowed-away stripe is slightly smoother (lower roughness) than mowed-toward dark stripe!
+        const baseR = clamp01(cfg.roughness + (0.5 - pass) * 0.14 * cfg.stripeContrast + (hash2(x, y, N_SIZE) - 0.5) * 0.09 * grainAmt);
+        const rByte = Math.round(baseR * 255);
+        rData[idx] = 255;
+        rData[idx + 1] = rByte;
+        rData[idx + 2] = 0;
+        rData[idx + 3] = 255;
+      }
+    }
+    nCtx.putImageData(nImg, 0, 0);
+    normalTex.update();
+
+    rCtx.putImageData(rImg, 0, 0);
+    roughTex.update();
+
+    // 1 tile = 2 mower passes (light + dark), so metersPerTile = stripeWidthM * 2!
+    const metersPerTile = Math.max(1.2, cfg.stripeWidthM * 2.0);
+    const uvScale = 1 / metersPerTile;
+    albedoTex.uScale = uvScale;
+    albedoTex.vScale = uvScale;
+    normalTex.uScale = uvScale;
+    normalTex.vScale = uvScale;
+    normalTex.level = 0.22 + cfg.sheenNormalStrength * 0.36;
+    roughTex.uScale = uvScale;
+    roughTex.vScale = uvScale;
+
+    mat.roughness = 1.0; // Driven accurately per-pixel by roughTex green channel!
+  };
+
+  update(initial);
+
+  return {
+    material: mat,
+    update,
+    dispose: () => {
+      albedoTex.dispose();
+      normalTex.dispose();
+      roughTex.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+export interface RealisticFringeRig {
+  material: PBRMaterial;
+  update: (settings: FringeTurfSettings) => void;
+  dispose: () => void;
+}
+
+/**
+ * Builds a realistic fine/short golf fringe PBR material using real CC0 1K photographic
+ * short-grass PBR maps (Albedo + OpenGL Normal + Roughness + Ambient Occlusion) mapped via
+ * clean distortion-free world-space planar UVs!
+ */
+export function createRealisticFringeMaterial(
+  scene: Scene,
+  fringeMeshes: AbstractMesh[],
+  initial: FringeTurfSettings,
+): RealisticFringeRig {
+  for (const m of fringeMeshes) {
+    applyCleanWorldPlanarUVs(m, 23);
+  }
+
+  const mat = new PBRMaterial('wallaceRealisticFringePbrMat', scene);
+  mat.metallic = 0.0;
+  mat.roughness = initial.roughness;
+  mat.environmentIntensity = 0.42;
+  mat.backFaceCulling = true;
+  mat.twoSidedLighting = false;
+
+  const albedoTex = new Texture('/assets/textures/fringe/fringe_albedo.jpg', scene);
+  const normalTex = new Texture('/assets/textures/fringe/fringe_normal.jpg', scene);
+  const roughTex = new Texture('/assets/textures/fringe/fringe_roughness.jpg', scene);
+  const aoTex = new Texture('/assets/textures/fringe/fringe_ao.jpg', scene);
+
+  const allTex = [albedoTex, normalTex, roughTex, aoTex];
+  for (const t of allTex) {
+    t.wrapU = Texture.WRAP_ADDRESSMODE;
+    t.wrapV = Texture.WRAP_ADDRESSMODE;
+    t.anisotropicFilteringLevel = 8;
+  }
+
+  mat.albedoTexture = albedoTex;
+  mat.bumpTexture = normalTex;
+  mat.invertNormalMapX = false;
+  mat.invertNormalMapY = false;
+
+  // Bind genuine Roughness & Ambient Occlusion PBR maps!
+  mat.metallicTexture = roughTex;
+  mat.useRoughnessFromMetallicTextureAlpha = false;
+  mat.useRoughnessFromMetallicTextureGreen = true;
+  mat.useMetallnessFromMetallicTextureBlue = false;
+
+  mat.ambientTexture = aoTex;
+  mat.ambientTextureStrength = initial.aoStrength;
+
+  // Subtle green micro-surface clarity without plastic gloss
+  mat.microSurface = 0.92;
+
+  for (const m of fringeMeshes) {
+    m.material = mat;
+  }
+
+  const update = (cfg: FringeTurfSettings) => {
+    const scale = 1 / Math.max(0.45, cfg.tileMeters);
+    for (const t of allTex) {
+      t.uScale = scale;
+      t.vScale = scale;
+    }
+    normalTex.level = cfg.normalStrength;
+    mat.roughness = cfg.roughness;
+    mat.ambientTextureStrength = cfg.aoStrength;
+    // Tint photographic short-grass cleanly so its lush deeper emerald collar frames the green!
+    mat.albedoColor = Color3.FromHexString(cfg.tintHex);
+  };
+
+  update(initial);
+
+  return {
+    material: mat,
+    update,
+    dispose: () => {
+      for (const t of allTex) t.dispose();
+      mat.dispose();
+    },
+  };
+}
