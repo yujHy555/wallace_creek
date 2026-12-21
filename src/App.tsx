@@ -142,10 +142,10 @@ export function App() {
           eng.adjustAimDeg(1.25, true);
         }
         if (heldKeys.has('ArrowUp') || heldKeys.has('KeyW')) {
-          eng.adjustLaunchHeightDeg(0.18, true);
+          eng.adjustLaunchHeightDeg(0.32, true);
         }
         if (heldKeys.has('ArrowDown') || heldKeys.has('KeyS')) {
-          eng.adjustLaunchHeightDeg(-0.18, true);
+          eng.adjustLaunchHeightDeg(-0.32, true);
         }
       }
       aimRaf = window.requestAnimationFrame(tickAimKeys);
@@ -173,9 +173,9 @@ export function App() {
       } else if (e.code === 'KeyE' && !e.repeat) {
         eng.cycleClub(1);
       } else if ((e.code === 'KeyW' || e.code === 'ArrowUp') && !e.repeat) {
-        eng.adjustLaunchHeightDeg(1.5);
+        eng.adjustLaunchHeightDeg(1.8, false);
       } else if ((e.code === 'KeyS' || e.code === 'ArrowDown') && !e.repeat) {
-        eng.adjustLaunchHeightDeg(-1.5);
+        eng.adjustLaunchHeightDeg(-1.8, false);
       } else if ((e.code === 'KeyC' || e.code === 'Tab') && !e.repeat) {
         e.preventDefault();
         eng.toggleCameraScout();

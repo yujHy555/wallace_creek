@@ -183,20 +183,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                 ? 'PLAY!'
                 : 'SWING!';
 
-  const handleHighClick = () => {
-    if (phase === 'setup_height' || phase === 'aiming') {
-      onAdjustLaunchHeightDeg(1.5);
-    } else {
-      onSetShotShape(shotShape === 'high' ? 'standard' : 'high');
-    }
-  };
-  const handleLowClick = () => {
-    if (phase === 'setup_height' || phase === 'aiming') {
-      onAdjustLaunchHeightDeg(-1.5);
-    } else {
-      onSetShotShape(shotShape === 'low' ? 'standard' : 'low');
-    }
-  };
+  const handleHighClick = () => onAdjustLaunchHeightDeg(2.2);
+  const handleLowClick = () => onAdjustLaunchHeightDeg(-2.2);
   const handleCycleShotShape = () => {
     if (phase === 'setup_height') {
       onAdjustLaunchHeightDeg(launchHeightDeltaDeg >= 4.5 ? -9.5 : 2.0);

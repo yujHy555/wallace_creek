@@ -576,17 +576,17 @@ export class WallaceCreekEngine {
     this.hemiLight.intensity = 0.24;
 
     try {
-      // AAA Soft-Edged 2048px 3-cascade shadow map (high-quality PCF + tight lambda = zero jagged edges at 100 FPS!)
+      // Clean AAA 2048px 3-cascade shadow map (tight normalBias = zero detached shadows or acne!)
       const csm = new CascadedShadowGenerator(2048, this.sunLight);
       csm.numCascades = 3;
-      csm.shadowMaxZ = 185;
-      csm.lambda = 0.9;
-      csm.cascadeBlendPercentage = 0.22;
+      csm.shadowMaxZ = 180;
+      csm.lambda = 0.85;
+      csm.cascadeBlendPercentage = 0.18;
       csm.stabilizeCascades = true;
-      csm.bias = 0.0007;
-      csm.normalBias = 0.024;
-      csm.darkness = 0.0;
-      csm.penumbraDarkness = 0.55;
+      csm.bias = 0.0004;
+      csm.normalBias = 0.008;
+      csm.darkness = 0.15;
+      csm.penumbraDarkness = 0.25;
       csm.usePercentageCloserFiltering = true;
       csm.filteringQuality = ShadowGenerator.QUALITY_HIGH;
       this.shadowGen = csm;
@@ -909,7 +909,7 @@ export class WallaceCreekEngine {
     );
     this.heightArcMesh.material = this.heightArrowMat;
     this.heightArcMesh.parent = this.heightArrowPivot;
-    registerArrowMesh(this.heightArcMesh, true);
+    registerArrowMesh(this.heightArcMesh, false);
 
     // Sleek metallic white-chrome neck ring where the curved shaft meets the 3D arrowhead
     const tipPos = arcPts[arcPts.length - 1];
@@ -922,7 +922,7 @@ export class WallaceCreekEngine {
     collar.position.set(tipPos.x, tipPos.y, tipPos.z - 0.02);
     collar.material = rimMat;
     collar.parent = this.heightArrowPivot;
-    registerArrowMesh(collar, true);
+    registerArrowMesh(collar, false);
 
     // Sculpted 3D Faceted Launch Arrowhead
     const hHead = MeshBuilder.CreateCylinder(
@@ -934,7 +934,7 @@ export class WallaceCreekEngine {
     hHead.position.set(tipPos.x, tipPos.y + 0.02, tipPos.z + 0.42);
     hHead.material = this.heightArrowMat;
     hHead.parent = this.heightArrowPivot;
-    registerArrowMesh(hHead, true);
+    registerArrowMesh(hHead, false);
 
     const hHeadRim = MeshBuilder.CreateCylinder(
       'aaaHeightHeadBase',
@@ -945,7 +945,7 @@ export class WallaceCreekEngine {
     hHeadRim.position.set(tipPos.x, tipPos.y + 0.01, tipPos.z + 0.03);
     hHeadRim.material = darkBaseMat;
     hHeadRim.parent = this.heightArrowPivot;
-    registerArrowMesh(hHeadRim, true);
+    registerArrowMesh(hHeadRim, false);
 
     this.heightArrowRoot.setEnabled(false);
   }
@@ -1315,7 +1315,8 @@ export class WallaceCreekEngine {
               mesh.receiveShadows = false;
               mesh.applyFog = false;
             }
-            if (this.shadowGen && !isSkyCloud) {
+            // Exclude distant mountains & clouds from shadow casters so shadow depth precision stays razor-clean!
+            if (this.shadowGen && !isSkyCloud && !isDistantMountain) {
               this.shadowGen.addShadowCaster(mesh, false);
             }
             // Make every boulder & rock a real super-bouncy 'rock' physics collider!
@@ -1392,8 +1393,8 @@ export class WallaceCreekEngine {
                 maxZ: bb.maximumWorld.z + 1,
               });
             }
-            // Bridge & terrain banks also cast realistic self/ground shadows!
-            if (this.shadowGen && (surface === 'bridge' || surface === 'banks')) {
+            // Only wooden bridge casts shadows among terrain primitives (never terrain banks self-shadowing!)
+            if (this.shadowGen && surface === 'bridge') {
               this.shadowGen.addShadowCaster(mesh, false);
             }
           }
@@ -1691,7 +1692,7 @@ export class WallaceCreekEngine {
       bumpTex.update();
       bumpTex.uScale = uvScale;
       bumpTex.vScale = uvScale;
-      bumpTex.level = entry.mode === 'pga_green' ? 0.36 : entry.mode === 'pga_fringe' ? 0.55 : 0.38;
+      bumpTex.level = entry.mode === 'pga_green' ? 0.28 : entry.mode === 'pga_fringe' ? 0.42 : 0.16;
       bumpTex.anisotropicFilteringLevel = 8;
       mat.bumpTexture = bumpTex;
     } else {
@@ -2153,13 +2154,14 @@ export class WallaceCreekEngine {
     if (showHeightArrow) {
       this.heightArrowRoot.position.set(this.ballState.pos.x, baseY, this.ballState.pos.z);
       this.heightArrowRoot.rotation.y = aimYaw;
-      const totalLaunchDeg = Math.max(5, Math.min(58, club.launchDeg + this.launchHeightDeltaDeg * 2.5));
+      // Wide, super clear visual sweep from flat Low Punch (~5°) up to towering High Loft (~66°)!
+      const totalLaunchDeg = Math.max(5, Math.min(66, club.launchDeg + this.launchHeightDeltaDeg * 3.4));
       this.heightArrowPivot.rotation.x = -(totalLaunchDeg * Math.PI) / 180;
       this.heightArrowMat.alpha = this.phase === 'setup_height' ? 1.0 : 0.65;
-      if (this.launchHeightDeltaDeg >= 2) {
+      if (this.launchHeightDeltaDeg >= 1.5) {
         this.heightArrowMat.albedoColor = Color3.FromHexString('#ff5238');
         this.heightArrowMat.emissiveColor = Color3.FromHexString('#9e200e');
-      } else if (this.launchHeightDeltaDeg <= -2) {
+      } else if (this.launchHeightDeltaDeg <= -1.5) {
         this.heightArrowMat.albedoColor = Color3.FromHexString('#2bb8ff');
         this.heightArrowMat.emissiveColor = Color3.FromHexString('#0d599e');
       } else {
@@ -2359,19 +2361,25 @@ export class WallaceCreekEngine {
     }
   }
 
-  public adjustLaunchHeightDeg(deltaDeg: number, silent = false): void {
-    if (this.phase !== 'setup_height' && this.phase !== 'aiming') return;
+  public adjustLaunchHeightDeg(deltaDeg: number, continuous = false): void {
+    if (!this.isInSetupPhase()) return;
     if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
+    // If tapped from club/aim step, jump smoothly to height arrow view so player sees immediate feedback!
+    if (!continuous && (this.phase === 'setup_club' || this.phase === 'setup_direction')) {
+      this.phase = 'setup_height';
+    }
     this.launchHeightDeltaDeg = Math.max(-5, Math.min(6, this.launchHeightDeltaDeg + deltaDeg));
-    this.shotShape = this.launchHeightDeltaDeg >= 2 ? 'high' : this.launchHeightDeltaDeg <= -2 ? 'low' : 'standard';
-    // Instant 100 FPS 3D Height Arrow update with ZERO synchronous raycasting!
+    this.shotShape = this.launchHeightDeltaDeg >= 1.5 ? 'high' : this.launchHeightDeltaDeg <= -1.5 ? 'low' : 'standard';
+    // Instant 100 FPS WebGL 3D Height Arrow update — ZERO synchronous raycasts, throttled React HUD during drag!
     this.updateSetupArrows();
     this.previewDirty = true;
     this.lastPreviewSimMs = performance.now();
-    if (!silent) {
+    if (!continuous) {
       golfAudio.playUiClick(560 + this.launchHeightDeltaDeg * 24);
+      this.pushHudSnapshot(true);
+    } else {
+      this.pushHudSnapshot(false);
     }
-    this.pushHudSnapshot(true);
   }
 
   public cycleClub(delta: number): void {
@@ -3210,12 +3218,13 @@ export class WallaceCreekEngine {
     this.dragLastY = e.clientY;
 
     if (this.phase === 'setup_height') {
-      if (Math.abs(dy) > 0.1) {
-        this.pendingHeightDeltaDeg += -dy * 0.14;
+      if (Math.abs(dy) > 0.05) {
+        // Immediate direct WebGL height update on pointermove (zero frame delay!)
+        this.adjustLaunchHeightDeg(-dy * 0.16, true);
       }
     } else if (this.phase === 'setup_direction' || this.phase === 'aiming') {
       if (Math.abs(dx) > 0.05) {
-        this.pendingAimDeltaDeg += dx * 0.36;
+        this.adjustAimDeg(dx * 0.36, true);
       }
     }
   };
