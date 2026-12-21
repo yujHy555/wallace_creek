@@ -113,8 +113,12 @@ export interface GameHudSnapshot {
   shotShape: ShotShapeMode;
   /** Continuous height arrow offset in degrees (-5..+6) */
   launchHeightDeltaDeg: number;
-  /** User-dialed extra backspin (0..1) via middle mouse scroll wheel backwards */
+  /** User-dialed extra backspin (0..1) via middle mouse scroll wheel backwards during the 50m flight window */
   userBackspin01: number;
+  /** True when the current shot started >= 100m from the hole (eligible for in-flight backspin) */
+  backspinEligible: boolean;
+  /** True when ball is in flight, before 1st bounce, and <= 50m from the green/pin! */
+  backspinWindowActive: boolean;
   windSpeedMs: number;
   windDirDeg: number;
   /** Wind arrow angle relative to current camera/aim direction (degrees, 0 = tailwind straight up) */
@@ -242,7 +246,9 @@ export class WallaceCreekEngine {
   private clubIndex = 10; // Pitching Wedge default
   private shotShape: ShotShapeMode = 'standard';
   private launchHeightDeltaDeg = 0; // -5° (Low Punch) .. 0° (Std) .. +6° (High Loft)
-  private userBackspin01 = 0; // 0..1 extra backspin via scroll wheel backwards!
+  private userBackspin01 = 0; // 0..1 extra backspin applied in-flight within 50m of green on >=100m shots!
+  private backspinEligible = false;
+  private backspinWindowActive = false;
   private aimDirXZ = new Vector3(0, 0, -1);
   private ballState: BallSimState = createIdleBallState(Vector3.Zero(), 'tee');
   private lastSafePos = Vector3.Zero();
@@ -1445,6 +1451,8 @@ export class WallaceCreekEngine {
     this.shotShape = 'standard';
     this.launchHeightDeltaDeg = 0;
     this.userBackspin01 = 0;
+    this.backspinEligible = distM >= 100 && PGA_TOUR_CLUBS[this.clubIndex].category !== 'putter';
+    this.backspinWindowActive = false;
 
     // Cache exact ground Y & surface normal under the ball ONCE so mouse-drag aiming does ZERO raycasts!
     const gBall = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 6);
@@ -1890,13 +1898,33 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  /**
+   * Live in-flight backspin decision mechanic:
+   * ONLY active on shots struck from >= 100m away, and ONLY once the ball is within 50m of
+   * landing on the green (before 1st bounce)! Scrolling backwards dials in crisp tour spin-back!
+   */
   public adjustBackspin(delta01: number): void {
-    if (!this.isInSetupPhase()) return;
-    if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
+    if (this.phase !== 'flight' || !this.backspinEligible || !this.backspinWindowActive || this.ballState.hasBounced) {
+      return;
+    }
     const next = Math.max(0, Math.min(1, Math.round((this.userBackspin01 + delta01) * 10) / 10));
     if (next !== this.userBackspin01) {
+      const added = next - this.userBackspin01;
       this.userBackspin01 = next;
-      golfAudio.playUiClick(500 + next * 280);
+      this.ballState.userBackspin01 = next;
+
+      // Inject real-time backspin angular velocity directly into the flying ball's 3D spin vector!
+      if (added > 0) {
+        const horizVel = new Vector3(this.ballState.vel.x, 0, this.ballState.vel.z);
+        const fwd = horizVel.lengthSquared() > 0.2 ? horizVel.normalize() : this.aimDirXZ;
+        const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
+        const extraRadS = added * 3800 * ((2 * Math.PI) / 60);
+        this.ballState.spinRadS.addInPlace(right.scale(-extraRadS));
+        // Shift glowing shot tracer to electric gold-magenta to visually reward active backspin!
+        this.tracerMat.emissiveColor = new Color3(1.0, 0.32, 0.88);
+      }
+
+      golfAudio.playUiClick(580 + next * 360);
       this.pushHudSnapshot(true);
     }
   }
@@ -2178,6 +2206,14 @@ export class WallaceCreekEngine {
     this.lastSafePos = this.ballState.pos.clone();
     this.lastSafeLie = this.ballState.surface;
 
+    const startDistToPin = Math.hypot(
+      this.pinPos.x - this.ballState.pos.x,
+      this.pinPos.z - this.ballState.pos.z,
+    );
+    this.backspinEligible = startDistToPin >= 100 && club.category !== 'putter';
+    this.backspinWindowActive = false;
+    this.userBackspin01 = 0;
+
     this.ballState = launchGolfBall({
       startPos: this.ballState.pos,
       aimDirXZ: this.aimDirXZ,
@@ -2186,7 +2222,7 @@ export class WallaceCreekEngine {
       accuracyOffset: acc,
       shotShape: this.shotShape,
       launchHeightDeltaDeg: this.launchHeightDeltaDeg,
-      userBackspin01: this.userBackspin01,
+      userBackspin01: 0,
       lie: this.ballState.surface,
       windVecXZ: this.getWindVecXZ(),
     });
@@ -2216,6 +2252,23 @@ export class WallaceCreekEngine {
       this.pinPos,
       this.sampleTerrain,
     );
+
+    // Update live 50m-from-green backspin decision window (ONLY on >=100m shots before 1st bounce!)
+    if (this.backspinEligible && !this.ballState.hasBounced) {
+      const distToGreenM = Math.hypot(
+        this.pinPos.x - this.ballState.pos.x,
+        this.pinPos.z - this.ballState.pos.z,
+      );
+      const nowActive = distToGreenM <= 50;
+      if (nowActive !== this.backspinWindowActive) {
+        this.backspinWindowActive = nowActive;
+        if (nowActive) golfAudio.playUiClick(780);
+        this.pushHudSnapshot(true);
+      }
+    } else if (this.backspinWindowActive) {
+      this.backspinWindowActive = false;
+      this.pushHudSnapshot(true);
+    }
 
     this.golfBallMesh.position.copyFrom(this.ballState.pos);
 
@@ -2592,12 +2645,15 @@ export class WallaceCreekEngine {
   }
 
   private onCanvasWheel = (e: WheelEvent) => {
-    if (!this.isInSetupPhase()) return;
-    if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
-    e.preventDefault();
-    // Scrolling middle mouse wheel BACKWARDS (deltaY > 0) dials UP crisp backspin!
-    const step = e.deltaY > 0 ? 0.2 : -0.2;
-    this.adjustBackspin(step);
+    // Only allow scroll-wheel backspin during the active 50m in-flight window on >= 100m shots!
+    if (this.phase !== 'flight' || !this.backspinEligible || !this.backspinWindowActive || this.ballState.hasBounced) {
+      return;
+    }
+    if (e.deltaY > 0) {
+      e.preventDefault();
+      // Scrolling middle mouse wheel BACKWARDS (deltaY > 0) engages crisp live backspin!
+      this.adjustBackspin(0.35);
+    }
   };
 
   private onPointerDown = (e: PointerEvent) => {
@@ -2710,6 +2766,8 @@ export class WallaceCreekEngine {
       shotShape: this.shotShape,
       launchHeightDeltaDeg: this.launchHeightDeltaDeg,
       userBackspin01: this.userBackspin01,
+      backspinEligible: this.backspinEligible,
+      backspinWindowActive: this.backspinWindowActive,
       windSpeedMs: this.windSpeedMs,
       windDirDeg: this.windDirDeg,
       windRelativeDeg,

@@ -21,6 +21,8 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   shotShape: 'standard',
   launchHeightDeltaDeg: 0,
   userBackspin01: 0,
+  backspinEligible: true,
+  backspinWindowActive: false,
   windSpeedMs: 3.2,
   windDirDeg: 135,
   windRelativeDeg: 45,
