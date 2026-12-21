@@ -47,7 +47,7 @@ export class GreenBreakGrid {
       new Color3(1.0, 0.28, 0.18),
     ];
     colors.forEach((col, idx) => {
-      const tpl = MeshBuilder.CreateSphere(`greenBeadTpl_${idx}`, { diameter: 0.11, segments: 8 }, scene);
+      const tpl = MeshBuilder.CreateSphere(`greenBeadTpl_${idx}`, { diameter: 0.062, segments: 8 }, scene);
       const mat = new StandardMaterial(`greenBeadMat_${idx}`, scene);
       mat.emissiveColor = col;
       mat.diffuseColor = Color3.Black();

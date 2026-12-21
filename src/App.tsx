@@ -133,10 +133,16 @@ export function App() {
       const eng = engineRef.current;
       if (eng) {
         if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
-          eng.adjustAimDeg(-0.65);
+          eng.adjustAimDeg(-1.25, true);
         }
         if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) {
-          eng.adjustAimDeg(0.65);
+          eng.adjustAimDeg(1.25, true);
+        }
+        if (heldKeys.has('ArrowUp') || heldKeys.has('KeyW')) {
+          eng.adjustLaunchHeightDeg(0.18, true);
+        }
+        if (heldKeys.has('ArrowDown') || heldKeys.has('KeyS')) {
+          eng.adjustLaunchHeightDeg(-0.18, true);
         }
       }
       aimRaf = window.requestAnimationFrame(tickAimKeys);

@@ -27,6 +27,7 @@ import {
   Texture,
   TransformNode,
   Vector3,
+  VertexBuffer,
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
@@ -1355,22 +1356,57 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Matches Blender's exact Toon BSDF viewport colors from wallace_hole_09_03.blend while upgrading
-   * the putting green, fringe & tee box with a crisp 1024px PBR mown-lawn checkerboard/stripe look
-   * and fine mowed grass micro-grain + PBR normal bump sheen!
+   * Projects true World-Space Planar UVs (aligned to the Hole's Tee->Pin mowing axis, 1 unit = 1 metre!)
+   * onto green, fringe, and tee box meshes so PGA Tour mown stripes are 100% laser-straight with ZERO UV warping!
+   */
+  private applyWorldPlanarMowUVs(mesh: AbstractMesh, mowAngleRad: number): void {
+    const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+    if (!pos || pos.length < 3) return;
+    mesh.computeWorldMatrix(true);
+    const wm = mesh.getWorldMatrix();
+    const cosA = Math.cos(mowAngleRad);
+    const sinA = Math.sin(mowAngleRad);
+    const vertCount = pos.length / 3;
+    const uvs = new Float32Array(vertCount * 2);
+    const tmp = Vector3.Zero();
+
+    for (let i = 0; i < vertCount; i++) {
+      Vector3.TransformCoordinatesFromFloatsToRef(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wm, tmp);
+      // Planar world XZ rotated to align parallel with the hole fairway/green mowing direction
+      const u = tmp.x * cosA - tmp.z * sinA;
+      const v = tmp.x * sinA + tmp.z * cosA;
+      uvs[i * 2] = u;
+      uvs[i * 2 + 1] = v;
+    }
+    mesh.setVerticesData(VertexBuffer.UVKind, uvs, false);
+  }
+
+  /**
+   * Matches Blender's vibrant palette while giving the putting green, PGA Tour collar fringe,
+   * and tee box genuine world-scale straight mown stripes & fine-cut PBR velvet grass micro-grain!
    */
   private upgradeProceduralCourseMaterial(mesh: AbstractMesh, matNameRaw: string): void {
     const m = matNameRaw.toLowerCase();
     const BLENDER_PALETTE: Record<
       string,
-      { hex: string; rough: number; mode: 'green_mown' | 'tee_mown' | 'fine_turf' | 'solid'; tile: number }
+      {
+        hexA: string;
+        hexB: string;
+        rough: number;
+        mode: 'pga_green' | 'pga_fringe' | 'tee_mown' | 'fine_turf' | 'solid';
+        /** World metres per full texture repeat */
+        metersPerTile: number;
+      }
     > = {
-      'banks.001': { hex: '#d8884e', rough: 0.92, mode: 'solid', tile: 1 },
-      tee_box_inner: { hex: '#d4c92c', rough: 0.84, mode: 'tee_mown', tile: 10 },
-      tee_box_outer: { hex: '#b8dc24', rough: 0.88, mode: 'fine_turf', tile: 12 },
-      fringe: { hex: '#9ed63e', rough: 0.86, mode: 'fine_turf', tile: 14 },
-      green: { hex: '#7fc226', rough: 0.78, mode: 'green_mown', tile: 9 },
-      rough: { hex: '#88bb1e', rough: 0.93, mode: 'solid', tile: 1 },
+      'banks.001': { hexA: '#d8884e', hexB: '#c97b42', rough: 0.92, mode: 'solid', metersPerTile: 4 },
+      // PGA Tour Putting Green: crisp alternating 1.4m sunlit bentgrass vs velvet emerald stripes (2.8m per light+dark pair!)
+      green: { hexA: '#78cc2b', hexB: '#5eb520', rough: 0.72, mode: 'pga_green', metersPerTile: 2.8 },
+      // PGA Tour Fringe / Collar: distinctly richer, tighter-mown deeper emerald perimeter framing the green cleanly!
+      fringe: { hexA: '#449e26', hexB: '#388a1e', rough: 0.86, mode: 'pga_fringe', metersPerTile: 2.2 },
+      // Manicured Tee Box with crisp 1.1m straight mower stripes
+      tee_box_inner: { hexA: '#d9cf32', hexB: '#c7bd26', rough: 0.8, mode: 'tee_mown', metersPerTile: 2.2 },
+      tee_box_outer: { hexA: '#b8dc24', hexB: '#add120', rough: 0.88, mode: 'fine_turf', metersPerTile: 3.0 },
+      rough: { hexA: '#88bb1e', hexB: '#7eb01a', rough: 0.94, mode: 'solid', metersPerTile: 4 },
     };
 
     const entry =
@@ -1378,7 +1414,8 @@ export class WallaceCreekEngine {
       (m.includes('banks') ? BLENDER_PALETTE['banks.001'] : undefined);
     if (!entry) return;
 
-    const baseSrgb = Color3.FromHexString(entry.hex);
+    const colA = Color3.FromHexString(entry.hexA);
+    const colB = Color3.FromHexString(entry.hexB);
     const mat = new PBRMaterial(`wallaceBlenderMat_${m}`, this.scene);
     mat.metallic = 0.0;
     mat.roughness = entry.rough;
@@ -1387,45 +1424,57 @@ export class WallaceCreekEngine {
     mat.twoSidedLighting = true;
 
     if (entry.mode !== 'solid') {
+      // Project 100% straight World-Space Planar UVs (aligned with Hole 1 tee->pin axis ~23°!)
+      // Eliminates ALL UV swirl/curvature distortion on the green & fringe!
+      const mowAngleRad = 0.4; // ~23° aligned cleanly with Hole 1 approach sightline
+      this.applyWorldPlanarMowUVs(mesh, mowAngleRad);
+
       const S = 512;
       const albedoTex = new DynamicTexture(`turfAlbedo_${m}`, S, this.scene, true);
       const ctx = albedoTex.getContext();
 
-      // Base fill
-      const baseR = Math.round(baseSrgb.r * 255);
-      const baseG = Math.round(baseSrgb.g * 255);
-      const baseB = Math.round(baseSrgb.b * 255);
-      ctx.fillStyle = `rgb(${baseR},${baseG},${baseB})`;
-      ctx.fillRect(0, 0, S, S);
+      const aCss = colA.toHexString();
+      const bCss = colB.toHexString();
 
-      // Tournament mown lawn stripes! (Crisp subtle checkerboard + primary parallel mower bands on green!)
-      if (entry.mode === 'green_mown' || entry.mode === 'tee_mown') {
-        const bands = entry.mode === 'green_mown' ? 8 : 6;
-        const bandW = S / bands;
-        // Primary parallel mowed bands (sunlit blade lay vs darker opposite lay)
-        for (let i = 0; i < bands; i++) {
-          const isLight = i % 2 === 0;
-          ctx.fillStyle = isLight ? 'rgba(255,255,220,0.11)' : 'rgba(18,52,8,0.12)';
-          ctx.fillRect(i * bandW, 0, bandW, S);
+      if (entry.mode === 'pga_green' || entry.mode === 'tee_mown') {
+        // Bold, unmistakable PGA Tour parallel mown stripes (half light bentgrass, half rich emerald!)
+        ctx.fillStyle = aCss;
+        ctx.fillRect(0, 0, S / 2, S);
+        ctx.fillStyle = bCss;
+        ctx.fillRect(S / 2, 0, S / 2, S);
+
+        // Soft feathered transition edge (6px) like real walk-behind triplex mower overlap
+        const edgeGrad1 = ctx.createLinearGradient(S / 2 - 4, 0, S / 2 + 4, 0);
+        edgeGrad1.addColorStop(0, aCss);
+        edgeGrad1.addColorStop(1, bCss);
+        ctx.fillStyle = edgeGrad1;
+        ctx.fillRect(S / 2 - 4, 0, 8, S);
+
+        // Subtle cross-cut secondary tournament sheen on PGA green
+        if (entry.mode === 'pga_green') {
+          ctx.fillStyle = 'rgba(255,255,220,0.045)';
+          ctx.fillRect(0, 0, S, S / 2);
+          ctx.fillStyle = 'rgba(12,42,6,0.045)';
+          ctx.fillRect(0, S / 2, S, S / 2);
         }
-        // Subtle tournament cross-cut checkerboard sheen on the putting green!
-        if (entry.mode === 'green_mown') {
-          for (let j = 0; j < bands; j++) {
-            const isLight = j % 2 === 0;
-            ctx.fillStyle = isLight ? 'rgba(255,255,225,0.055)' : 'rgba(14,44,6,0.06)';
-            ctx.fillRect(0, j * bandW, S, bandW);
-          }
-          // Subtle crisp mower roller edge line along each stripe seam
-          ctx.fillStyle = 'rgba(255,255,235,0.07)';
-          for (let i = 0; i < bands; i++) {
-            ctx.fillRect(i * bandW, 0, 2, S);
-          }
+      } else if (entry.mode === 'pga_fringe') {
+        // PGA Tour Collar Fringe: tighter double-cut lush dark-emerald collar with subtle fine banding
+        ctx.fillStyle = aCss;
+        ctx.fillRect(0, 0, S, S);
+        ctx.fillStyle = bCss;
+        ctx.fillRect(0, 0, S / 2, S);
+        ctx.fillStyle = 'rgba(20, 62, 12, 0.14)';
+        for (let i = 0; i < 8; i++) {
+          ctx.fillRect(0, i * (S / 8), S, 3);
         }
+      } else {
+        ctx.fillStyle = aCss;
+        ctx.fillRect(0, 0, S, S);
       }
 
-      // Fine mowed bentgrass micro-blade grain across the entire texture
-      const bladeCount = entry.mode === 'green_mown' ? 9500 : 5200;
-      let seed = m.length * 1337 + 42;
+      // Fine mowed grass micro-blade texture (crisp PGA velvet bentgrass grain!)
+      const bladeCount = entry.mode === 'pga_green' ? 14000 : entry.mode === 'pga_fringe' ? 11000 : 6500;
+      let seed = m.length * 1993 + 77;
       const rand = () => {
         seed = (seed * 1664525 + 1013904223) >>> 0;
         return seed / 4294967296;
@@ -1434,47 +1483,49 @@ export class WallaceCreekEngine {
         const gx = Math.floor(rand() * S);
         const gy = Math.floor(rand() * S);
         const bright = rand() > 0.48;
-        ctx.fillStyle = bright ? 'rgba(240,255,195,0.14)' : 'rgba(24,58,10,0.14)';
-        ctx.fillRect(gx, gy, 1.5, 2.5);
+        const alpha = entry.mode === 'pga_fringe' ? 0.18 : 0.13;
+        ctx.fillStyle = bright ? `rgba(235,255,180,${alpha})` : `rgba(18,52,8,${alpha})`;
+        ctx.fillRect(gx, gy, entry.mode === 'pga_fringe' ? 2 : 1.5, entry.mode === 'pga_fringe' ? 3 : 2);
       }
+
       albedoTex.update();
-      albedoTex.uScale = entry.tile;
-      albedoTex.vScale = entry.tile;
+      const uvScale = 1 / entry.metersPerTile;
+      albedoTex.uScale = uvScale;
+      albedoTex.vScale = uvScale;
       albedoTex.anisotropicFilteringLevel = 8;
       mat.albedoTexture = albedoTex;
 
-      // Matching Procedural PBR Fine Grass Normal/Bump Map for realistic velvet sunlit turf sheen!
+      // Matching Directional PBR Normal Map (light stripe tilts grass blades slightly away from dark stripe!)
       const bumpTex = new DynamicTexture(`turfBump_${m}`, 256, this.scene, true);
       const bCtx = bumpTex.getContext();
-      bCtx.fillStyle = 'rgb(128,128,255)'; // Neutral tangent-space normal
+      bCtx.fillStyle = 'rgb(128,128,255)';
       bCtx.fillRect(0, 0, 256, 256);
-      // Subtle directional normal tilt per mower stripe (makes stripes genuinely catch sunlight!)
-      if (entry.mode === 'green_mown' || entry.mode === 'tee_mown') {
-        const bands = entry.mode === 'green_mown' ? 8 : 6;
-        const bw = 256 / bands;
-        for (let i = 0; i < bands; i++) {
-          bCtx.fillStyle = i % 2 === 0 ? 'rgb(138,132,250)' : 'rgb(118,124,250)';
-          bCtx.fillRect(i * bw, 0, bw, 256);
-        }
+
+      if (entry.mode === 'pga_green' || entry.mode === 'tee_mown') {
+        // Real mower-lay directional normal tilt makes stripes gleam dynamically in the sunlight!
+        bCtx.fillStyle = 'rgb(144,132,248)';
+        bCtx.fillRect(0, 0, 128, 256);
+        bCtx.fillStyle = 'rgb(112,124,248)';
+        bCtx.fillRect(128, 0, 128, 256);
       }
-      // Fine turf micro-normal speckles
-      for (let i = 0; i < 4200; i++) {
+      const bumpGrains = entry.mode === 'pga_fringe' ? 6200 : 4800;
+      for (let i = 0; i < bumpGrains; i++) {
         const bx = Math.floor(rand() * 256);
         const by = Math.floor(rand() * 256);
-        const nx = 112 + Math.floor(rand() * 32);
-        const ny = 112 + Math.floor(rand() * 32);
-        bCtx.fillStyle = `rgb(${nx},${ny},245)`;
+        const spread = entry.mode === 'pga_fringe' ? 44 : 28;
+        const nx = 128 - spread / 2 + Math.floor(rand() * spread);
+        const ny = 128 - spread / 2 + Math.floor(rand() * spread);
+        bCtx.fillStyle = `rgb(${nx},${ny},244)`;
         bCtx.fillRect(bx, by, 2, 2);
       }
       bumpTex.update();
-      bumpTex.uScale = entry.tile;
-      bumpTex.vScale = entry.tile;
-      bumpTex.level = entry.mode === 'green_mown' ? 0.32 : 0.42;
+      bumpTex.uScale = uvScale;
+      bumpTex.vScale = uvScale;
+      bumpTex.level = entry.mode === 'pga_green' ? 0.36 : entry.mode === 'pga_fringe' ? 0.55 : 0.38;
       bumpTex.anisotropicFilteringLevel = 8;
       mat.bumpTexture = bumpTex;
-      mat.microSurface = entry.mode === 'green_mown' ? 0.24 : 0.16;
     } else {
-      mat.albedoColor = baseSrgb;
+      mat.albedoColor = colA;
     }
 
     mesh.material = mat;
@@ -2104,7 +2155,7 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
-  public adjustAimDeg(deltaDeg: number, fastDrag = false): void {
+  public adjustAimDeg(deltaDeg: number, fastDrag = true): void {
     if (this.phase !== 'setup_direction' && this.phase !== 'aiming') return;
     const rad = (deltaDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
@@ -2112,34 +2163,35 @@ export class WallaceCreekEngine {
     const nx = this.aimDirXZ.x * cos + this.aimDirXZ.z * sin;
     const nz = -this.aimDirXZ.x * sin + this.aimDirXZ.z * cos;
     this.aimDirXZ.set(nx, 0, nz).normalize();
-    this.alignGolferToBallAndAim();
+    this.alignGolferToBallAndAim(false);
     this.updateSetupArrows();
-    if (fastDrag) {
-      // O(1) instant geometric landing estimate during drag -> ZERO raycasts, silky 100+ FPS!
-      const estLen = this.predictedCarryM || PGA_TOUR_CLUBS[this.clubIndex].carryM;
-      this.predictedLandingPos.set(
-        this.ballState.pos.x + this.aimDirXZ.x * estLen,
-        this.pinPos.y,
-        this.ballState.pos.z + this.aimDirXZ.z * estLen,
-      );
-      this.previewDirty = true;
+    // Always instant O(1) geometric update first -> ZERO raycast lag on click, key, or drag!
+    const estLen = this.predictedCarryM || PGA_TOUR_CLUBS[this.clubIndex].carryM;
+    this.predictedLandingPos.set(
+      this.ballState.pos.x + this.aimDirXZ.x * estLen,
+      this.pinPos.y,
+      this.ballState.pos.z + this.aimDirXZ.z * estLen,
+    );
+    this.previewDirty = true;
+    this.lastPreviewSimMs = performance.now();
+    if (!fastDrag) {
+      this.pushHudSnapshot(true);
     } else {
-      this.updateShotPreview();
+      this.pushHudSnapshot(false);
     }
-    this.pushHudSnapshot(false);
   }
 
-  public adjustLaunchHeightDeg(deltaDeg: number, deferPreviewSim = false): void {
+  public adjustLaunchHeightDeg(deltaDeg: number, silent = false): void {
     if (this.phase !== 'setup_height' && this.phase !== 'aiming') return;
     if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
     this.launchHeightDeltaDeg = Math.max(-5, Math.min(6, this.launchHeightDeltaDeg + deltaDeg));
     this.shotShape = this.launchHeightDeltaDeg >= 2 ? 'high' : this.launchHeightDeltaDeg <= -2 ? 'low' : 'standard';
-    if (!deferPreviewSim) {
+    // Instant 100 FPS 3D Height Arrow update with ZERO synchronous raycasting!
+    this.updateSetupArrows();
+    this.previewDirty = true;
+    this.lastPreviewSimMs = performance.now();
+    if (!silent) {
       golfAudio.playUiClick(560 + this.launchHeightDeltaDeg * 24);
-      this.updateShotPreview();
-    } else {
-      this.updateSetupArrows();
-      this.previewDirty = true;
     }
     this.pushHudSnapshot(true);
   }
@@ -2404,10 +2456,10 @@ export class WallaceCreekEngine {
       this.pendingHeightDeltaDeg = 0;
       this.adjustLaunchHeightDeg(stepH, true);
     }
-    // Only run exact terrain landing preview AFTER drag ends (ZERO mid-drag raycast stutter!)
-    if (!this.isDragging && this.previewDirty && performance.now() - this.lastPreviewSimMs > 180) {
+    // Debounced exact minimap preview (only 240ms AFTER user finishes aiming/adjusting -> ZERO stutter!)
+    if (!this.isDragging && this.previewDirty && performance.now() - this.lastPreviewSimMs > 240) {
       this.previewDirty = false;
-      this.lastPreviewSimMs = performance.now();
+      this.alignGolferToBallAndAim(true);
       this.updateShotPreview();
     }
 
@@ -2980,12 +3032,12 @@ export class WallaceCreekEngine {
     this.dragLastY = e.clientY;
 
     if (this.phase === 'setup_height') {
-      if (Math.abs(dy) > 0.2) {
-        this.pendingHeightDeltaDeg += -dy * 0.085;
+      if (Math.abs(dy) > 0.1) {
+        this.pendingHeightDeltaDeg += -dy * 0.14;
       }
     } else if (this.phase === 'setup_direction' || this.phase === 'aiming') {
-      if (Math.abs(dx) > 0.1) {
-        this.pendingAimDeltaDeg += dx * 0.26;
+      if (Math.abs(dx) > 0.05) {
+        this.pendingAimDeltaDeg += dx * 0.36;
       }
     }
   };
