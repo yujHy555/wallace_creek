@@ -37,6 +37,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   lastApexM: 0,
   cameraMode: 'address',
   greenGridVisible: false,
+  ballGridVisible: false,
   muted: false,
   lighting: {
     hdriPreset: 'puresky_2k',
@@ -173,6 +174,8 @@ export function App() {
         eng.toggleFlyover();
       } else if (e.code === 'KeyG' && !e.repeat) {
         eng.toggleGreenGrid();
+      } else if (e.code === 'KeyB' && !e.repeat) {
+        eng.toggleBallGrid();
       } else if (e.code === 'KeyR' && !e.repeat) {
         eng.mulligan();
       }
@@ -229,6 +232,7 @@ export function App() {
         onToggleScout={() => engineRef.current?.toggleCameraScout()}
         onToggleFlyover={() => engineRef.current?.toggleFlyover()}
         onToggleGreenGrid={() => engineRef.current?.toggleGreenGrid()}
+        onToggleBallGrid={() => engineRef.current?.toggleBallGrid()}
         onMulligan={() => engineRef.current?.mulligan()}
         onResetHole={() => engineRef.current?.resetHole(false)}
         onToggleMute={() => engineRef.current?.toggleMute()}

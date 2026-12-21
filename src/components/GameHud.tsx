@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CircleDot,
   Flag,
   Grid3X3,
   Home,
@@ -46,6 +47,7 @@ interface GameHudProps {
   onToggleScout: () => void;
   onToggleFlyover: () => void;
   onToggleGreenGrid: () => void;
+  onToggleBallGrid: () => void;
   onMulligan: () => void;
   onResetHole: () => void;
   onToggleMute: () => void;
@@ -109,6 +111,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleScout,
   onToggleFlyover,
   onToggleGreenGrid,
+  onToggleBallGrid,
   onMulligan,
   onResetHole,
   onToggleMute,
@@ -138,6 +141,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     backspinWindowActive,
     cameraMode,
     greenGridVisible,
+    ballGridVisible,
     muted,
     lighting,
     windSpeedMs,
@@ -387,10 +391,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                         className={`px-3 py-1 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
                           greenGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
                         }`}
-                        title="Toggle 3D Green Break Grid (G)"
+                        title="Show / Hide 3D Green Grid Lines (G)"
                       >
                         <Grid3X3 className="w-3.5 h-3.5" />
                         {!vp.isShortLandscape && 'GRID'}
+                      </button>
+                      <button
+                        onClick={onToggleBallGrid}
+                        className={`px-3 py-1 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+                          ballGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
+                        }`}
+                        title="Show / Hide Green Break Balls & Ball Ring (B)"
+                      >
+                        <CircleDot className="w-3.5 h-3.5" />
+                        {!vp.isShortLandscape && 'BALL GRID'}
                       </button>
                       <button
                         onClick={onMulligan}
@@ -461,9 +475,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                     ? 'bg-emerald-400 text-slate-950 border-white'
                     : 'arcade-pill text-white'
                 }`}
-                title="Green Break Grid"
+                title="Green Grid Lines"
               >
                 <Grid3X3 className="w-4 h-4" />
+              </button>
+              <button
+                onClick={onToggleBallGrid}
+                className={`w-10 h-10 rounded-xl flex items-center justify-center border-2 shadow-lg cursor-pointer ${
+                  ballGridVisible
+                    ? 'bg-emerald-400 text-slate-950 border-white'
+                    : 'arcade-pill text-white'
+                }`}
+                title="Ball Grid / Break Beads"
+              >
+                <CircleDot className="w-4 h-4" />
               </button>
               <button
                 onClick={onMulligan}
@@ -478,6 +503,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                 title="Fullscreen"
               >
                 {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+              <button
+                onClick={onToggleGreenGrid}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
+                  greenGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                }`}
+              >
+                <Grid3X3 className="w-4 h-4" />
+                {greenGridVisible ? 'GREEN GRID: ON' : 'GREEN GRID: OFF'}
+              </button>
+              <button
+                onClick={onToggleBallGrid}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
+                  ballGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                }`}
+              >
+                <CircleDot className="w-4 h-4" />
+                {ballGridVisible ? 'BALL GRID: ON' : 'BALL GRID: OFF'}
               </button>
               <button
                 onClick={onToggleMute}
@@ -894,6 +937,24 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN MODE'}
+              </button>
+              <button
+                onClick={onToggleGreenGrid}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
+                  greenGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                }`}
+              >
+                <Grid3X3 className="w-4 h-4" />
+                {greenGridVisible ? 'GREEN GRID: ON' : 'GREEN GRID: OFF'}
+              </button>
+              <button
+                onClick={onToggleBallGrid}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
+                  ballGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                }`}
+              >
+                <CircleDot className="w-4 h-4" />
+                {ballGridVisible ? 'BALL GRID: ON' : 'BALL GRID: OFF'}
               </button>
               <button
                 onClick={onToggleMute}

@@ -136,6 +136,7 @@ export interface GameHudSnapshot {
   lastApexM: number;
   cameraMode: CameraMode;
   greenGridVisible: boolean;
+  ballGridVisible: boolean;
   muted: boolean;
   lighting: LightingSettings;
   minimap: MinimapData | null;
@@ -228,6 +229,7 @@ export class WallaceCreekEngine {
   private directionArrowRoot: TransformNode;
   private directionArrowMat!: PBRMaterial;
   private directionChevrons: Mesh[] = [];
+  private ballCompassRing: Mesh | null = null;
   private heightArrowRoot: TransformNode;
   private heightArrowPivot: TransformNode;
   private heightArrowMat!: PBRMaterial;
@@ -283,6 +285,7 @@ export class WallaceCreekEngine {
   private flyoverTime = 0;
   private flightElapsed = 0;
   private camYawUserOffset = 0;
+  private ballGridVisible = true;
   private isDragging = false;
   private activePointerId: number | null = null;
   private dragLastX = 0;
@@ -512,7 +515,7 @@ export class WallaceCreekEngine {
       }
     };
 
-    // Sculpted 3D Tee Ball Base Compass Halo right around the ball
+    // Sculpted 3D Tee Ball Base Compass Halo right around the ball (controlled independently by Ball Grid toggle!)
     const ballRing = MeshBuilder.CreateTorus(
       'aaaAimCompassRing',
       { diameter: 0.72, thickness: 0.045, tessellation: 32 },
@@ -521,6 +524,7 @@ export class WallaceCreekEngine {
     ballRing.position.set(0, 0.06, 0);
     ballRing.material = rimMat;
     ballRing.parent = this.directionArrowRoot;
+    this.ballCompassRing = ballRing;
     registerArrowMesh(ballRing, true);
 
     // 3 Sculpted 3D Beveled Floating Chevrons forming a tapered arcade runway in front of the ball!
@@ -1192,20 +1196,22 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Matches Blender's exact Toon BSDF viewport colors from wallace_hole_09_03.blend as closely as
-   * possible (bright sunny golden-lime tee box, vibrant chartreuse surround, lush spring-green rough
-   * & green, warm sunlit terracotta creek banks) with zero artifacts!
+   * Matches Blender's exact Toon BSDF viewport colors from wallace_hole_09_03.blend while upgrading
+   * the putting green, fringe & tee box with a crisp 1024px PBR mown-lawn checkerboard/stripe look
+   * and fine mowed grass micro-grain + PBR normal bump sheen!
    */
   private upgradeProceduralCourseMaterial(mesh: AbstractMesh, matNameRaw: string): void {
     const m = matNameRaw.toLowerCase();
-    // Calibrated sRGB swatches matching Blender's rendered Toon BSDF viewport colors faithfully
-    const BLENDER_PALETTE: Record<string, { hex: string; rough: number; stripes: number }> = {
-      'banks.001': { hex: '#d8884e', rough: 0.92, stripes: 0 },
-      tee_box_inner: { hex: '#d4c92c', rough: 0.86, stripes: 6 },
-      tee_box_outer: { hex: '#b8dc24', rough: 0.88, stripes: 0 },
-      fringe: { hex: '#9ed63e', rough: 0.88, stripes: 0 },
-      green: { hex: '#7fc226', rough: 0.84, stripes: 8 },
-      rough: { hex: '#88bb1e', rough: 0.92, stripes: 0 },
+    const BLENDER_PALETTE: Record<
+      string,
+      { hex: string; rough: number; mode: 'green_mown' | 'tee_mown' | 'fine_turf' | 'solid'; tile: number }
+    > = {
+      'banks.001': { hex: '#d8884e', rough: 0.92, mode: 'solid', tile: 1 },
+      tee_box_inner: { hex: '#d4c92c', rough: 0.84, mode: 'tee_mown', tile: 10 },
+      tee_box_outer: { hex: '#b8dc24', rough: 0.88, mode: 'fine_turf', tile: 12 },
+      fringe: { hex: '#9ed63e', rough: 0.86, mode: 'fine_turf', tile: 14 },
+      green: { hex: '#7fc226', rough: 0.78, mode: 'green_mown', tile: 9 },
+      rough: { hex: '#88bb1e', rough: 0.93, mode: 'solid', tile: 1 },
     };
 
     const entry =
@@ -1217,27 +1223,97 @@ export class WallaceCreekEngine {
     const mat = new PBRMaterial(`wallaceBlenderMat_${m}`, this.scene);
     mat.metallic = 0.0;
     mat.roughness = entry.rough;
-    mat.environmentIntensity = 0.42;
+    mat.environmentIntensity = 0.44;
     mat.backFaceCulling = false;
     mat.twoSidedLighting = true;
 
-    if (entry.stripes > 0) {
-      const c1 = baseSrgb.toHexString();
-      const c2 = baseSrgb.scale(0.95).toHexString();
-      const tex = new DynamicTexture(`turfTex_${m}`, 256, this.scene, true);
-      const ctx = tex.getContext();
-      ctx.fillStyle = c1;
-      ctx.fillRect(0, 0, 256, 256);
-      const bandW = 256 / entry.stripes;
-      ctx.fillStyle = c2;
-      for (let i = 0; i < entry.stripes; i += 2) {
-        ctx.fillRect(i * bandW, 0, bandW, 256);
+    if (entry.mode !== 'solid') {
+      const S = 512;
+      const albedoTex = new DynamicTexture(`turfAlbedo_${m}`, S, this.scene, true);
+      const ctx = albedoTex.getContext();
+
+      // Base fill
+      const baseR = Math.round(baseSrgb.r * 255);
+      const baseG = Math.round(baseSrgb.g * 255);
+      const baseB = Math.round(baseSrgb.b * 255);
+      ctx.fillStyle = `rgb(${baseR},${baseG},${baseB})`;
+      ctx.fillRect(0, 0, S, S);
+
+      // Tournament mown lawn stripes! (Crisp subtle checkerboard + primary parallel mower bands on green!)
+      if (entry.mode === 'green_mown' || entry.mode === 'tee_mown') {
+        const bands = entry.mode === 'green_mown' ? 8 : 6;
+        const bandW = S / bands;
+        // Primary parallel mowed bands (sunlit blade lay vs darker opposite lay)
+        for (let i = 0; i < bands; i++) {
+          const isLight = i % 2 === 0;
+          ctx.fillStyle = isLight ? 'rgba(255,255,220,0.11)' : 'rgba(18,52,8,0.12)';
+          ctx.fillRect(i * bandW, 0, bandW, S);
+        }
+        // Subtle tournament cross-cut checkerboard sheen on the putting green!
+        if (entry.mode === 'green_mown') {
+          for (let j = 0; j < bands; j++) {
+            const isLight = j % 2 === 0;
+            ctx.fillStyle = isLight ? 'rgba(255,255,225,0.055)' : 'rgba(14,44,6,0.06)';
+            ctx.fillRect(0, j * bandW, S, bandW);
+          }
+          // Subtle crisp mower roller edge line along each stripe seam
+          ctx.fillStyle = 'rgba(255,255,235,0.07)';
+          for (let i = 0; i < bands; i++) {
+            ctx.fillRect(i * bandW, 0, 2, S);
+          }
+        }
       }
-      tex.update();
-      tex.uScale = 8;
-      tex.vScale = 8;
-      tex.anisotropicFilteringLevel = 8;
-      mat.albedoTexture = tex;
+
+      // Fine mowed bentgrass micro-blade grain across the entire texture
+      const bladeCount = entry.mode === 'green_mown' ? 9500 : 5200;
+      let seed = m.length * 1337 + 42;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      for (let i = 0; i < bladeCount; i++) {
+        const gx = Math.floor(rand() * S);
+        const gy = Math.floor(rand() * S);
+        const bright = rand() > 0.48;
+        ctx.fillStyle = bright ? 'rgba(240,255,195,0.14)' : 'rgba(24,58,10,0.14)';
+        ctx.fillRect(gx, gy, 1.5, 2.5);
+      }
+      albedoTex.update();
+      albedoTex.uScale = entry.tile;
+      albedoTex.vScale = entry.tile;
+      albedoTex.anisotropicFilteringLevel = 8;
+      mat.albedoTexture = albedoTex;
+
+      // Matching Procedural PBR Fine Grass Normal/Bump Map for realistic velvet sunlit turf sheen!
+      const bumpTex = new DynamicTexture(`turfBump_${m}`, 256, this.scene, true);
+      const bCtx = bumpTex.getContext();
+      bCtx.fillStyle = 'rgb(128,128,255)'; // Neutral tangent-space normal
+      bCtx.fillRect(0, 0, 256, 256);
+      // Subtle directional normal tilt per mower stripe (makes stripes genuinely catch sunlight!)
+      if (entry.mode === 'green_mown' || entry.mode === 'tee_mown') {
+        const bands = entry.mode === 'green_mown' ? 8 : 6;
+        const bw = 256 / bands;
+        for (let i = 0; i < bands; i++) {
+          bCtx.fillStyle = i % 2 === 0 ? 'rgb(138,132,250)' : 'rgb(118,124,250)';
+          bCtx.fillRect(i * bw, 0, bw, 256);
+        }
+      }
+      // Fine turf micro-normal speckles
+      for (let i = 0; i < 4200; i++) {
+        const bx = Math.floor(rand() * 256);
+        const by = Math.floor(rand() * 256);
+        const nx = 112 + Math.floor(rand() * 32);
+        const ny = 112 + Math.floor(rand() * 32);
+        bCtx.fillStyle = `rgb(${nx},${ny},245)`;
+        bCtx.fillRect(bx, by, 2, 2);
+      }
+      bumpTex.update();
+      bumpTex.uScale = entry.tile;
+      bumpTex.vScale = entry.tile;
+      bumpTex.level = entry.mode === 'green_mown' ? 0.32 : 0.42;
+      bumpTex.anisotropicFilteringLevel = 8;
+      mat.bumpTexture = bumpTex;
+      mat.microSurface = entry.mode === 'green_mown' ? 0.24 : 0.16;
     } else {
       mat.albedoColor = baseSrgb;
     }
@@ -1348,6 +1424,7 @@ export class WallaceCreekEngine {
     this.banner = null;
     this.lastShotQuality = null;
     this.greenGrid.setVisible(false);
+    this.greenGrid.setBeadsVisible(false);
     this.directionArrowRoot.setEnabled(false);
     this.heightArrowRoot.setEnabled(false);
     if (this.aimPreviewLines) this.aimPreviewLines.isVisible = false;
@@ -1420,6 +1497,7 @@ export class WallaceCreekEngine {
     this.bannerTimer = 0;
     this.lastShotQuality = null;
     this.greenGrid.setVisible(false);
+    this.greenGrid.setBeadsVisible(false);
     this.prepareForNextShot(withFlyover);
   }
 
@@ -1484,14 +1562,16 @@ export class WallaceCreekEngine {
     this.alignGolferToBallAndAim(true);
     this.scrubGolferToSeconds(MIXAMO_T_ADDRESS);
 
-    // Automatically activate putting camera + 3D Green Break Grid on green!
+    // Automatically activate putting camera + 3D Green Grid & Ball Grid on green!
     const isPutting = this.ballState.surface === 'green' || PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
     this.cameraMode = isPutting ? 'putting' : 'address';
     if (isPutting) {
       this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
       this.greenGrid.setVisible(true);
+      this.greenGrid.setBeadsVisible(this.ballGridVisible);
     } else {
       this.greenGrid.setVisible(false);
+      this.greenGrid.setBeadsVisible(false);
     }
 
     if (startFlyover) {
@@ -1659,6 +1739,9 @@ export class WallaceCreekEngine {
     if (showDirArrow) {
       this.directionArrowRoot.position.set(this.ballState.pos.x, baseY, this.ballState.pos.z);
       this.directionArrowRoot.rotation.y = aimYaw;
+      if (this.ballCompassRing) {
+        this.ballCompassRing.isVisible = this.ballGridVisible;
+      }
       this.directionArrowMat.alpha = this.phase === 'setup_direction' ? 1.0 : 0.65;
       this.directionArrowMat.albedoColor =
         this.phase === 'setup_direction' ? Color3.FromHexString('#52f227') : Color3.FromHexString('#3bc428');
@@ -1976,6 +2059,21 @@ export class WallaceCreekEngine {
       this.greenGrid.setVisible(true);
     } else {
       this.greenGrid.setVisible(false);
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public toggleBallGrid(): void {
+    golfAudio.playUiClick(710);
+    this.ballGridVisible = !this.ballGridVisible;
+    if (this.ballGridVisible) {
+      this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
+      this.greenGrid.setBeadsVisible(true);
+    } else {
+      this.greenGrid.setBeadsVisible(false);
+    }
+    if (this.ballCompassRing) {
+      this.ballCompassRing.isVisible = this.ballGridVisible;
     }
     this.pushHudSnapshot(true);
   }
@@ -2800,6 +2898,7 @@ export class WallaceCreekEngine {
       lastApexM: this.ballState.apexM,
       cameraMode: this.cameraMode,
       greenGridVisible: this.greenGrid.isVisible(),
+      ballGridVisible: this.ballGridVisible && this.greenGrid.areBeadsVisible(),
       muted: golfAudio.muted,
       lighting: { ...this.lighting },
       minimap: this.minimapData,

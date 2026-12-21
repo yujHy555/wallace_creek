@@ -32,6 +32,7 @@ export class GreenBreakGrid {
   private beadTemplates: Mesh[] = [];
   private beads: SlopeBead[] = [];
   private visible = false;
+  private beadsVisible = true;
   private builtOnce = false;
 
   constructor(scene: Scene) {
@@ -65,14 +66,28 @@ export class GreenBreakGrid {
     return this.visible;
   }
 
+  public areBeadsVisible(): boolean {
+    return this.beadsVisible;
+  }
+
   public setVisible(show: boolean): void {
     this.visible = show;
-    this.root.setEnabled(show);
+    this.syncVisibility();
+  }
+
+  public setBeadsVisible(show: boolean): void {
+    this.beadsVisible = show;
+    this.syncVisibility();
+  }
+
+  private syncVisibility(): void {
+    const anyVisible = this.visible || this.beadsVisible;
+    this.root.setEnabled(anyVisible);
     if (this.lineMesh) {
-      this.lineMesh.isVisible = show;
+      this.lineMesh.isVisible = this.visible;
     }
     for (const b of this.beads) {
-      b.mesh.isVisible = show;
+      b.mesh.isVisible = this.beadsVisible;
     }
   }
 
@@ -123,7 +138,7 @@ export class GreenBreakGrid {
         const inst = this.beadTemplates[tier].createInstance(`gb_${this.beads.length}`);
         inst.parent = this.root;
         inst.isPickable = false;
-        inst.isVisible = this.visible;
+        inst.isVisible = this.beadsVisible;
         const speed = Math.min(2.6, 0.38 + grade * 24);
         const phase = Math.random();
         inst.position.copyFrom(Vector3.Lerp(downhillStart, downhillEnd, phase));
@@ -169,11 +184,11 @@ export class GreenBreakGrid {
       this.builtOnce = true;
     }
 
-    this.root.setEnabled(this.visible);
+    this.syncVisibility();
   }
 
   public update(dtSec: number): void {
-    if (!this.visible || this.beads.length === 0) return;
+    if (!this.beadsVisible || this.beads.length === 0) return;
     for (let i = 0; i < this.beads.length; i++) {
       const b = this.beads[i];
       b.phase = (b.phase + b.speed * dtSec) % 1.0;
