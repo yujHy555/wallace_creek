@@ -28,6 +28,7 @@ import {
   type GameHudSnapshot,
   type HdriPresetId,
   type LightingSettings,
+  type PostProcessSettings,
 } from '../golf/WallaceCreekEngine';
 import { DevZonePanel } from './DevZonePanel';
 import { HoleMinimap } from './HoleMinimap';
@@ -60,7 +61,9 @@ interface GameHudProps {
   onToggleMute: () => void;
   onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
+  onUpdatePostProcess: (partial: Partial<PostProcessSettings>) => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
+  onRandomizeWind: () => void;
 }
 
 interface ViewportProfile {
@@ -125,7 +128,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onApplyPreset,
   onUpdateLighting,
+  onUpdatePostProcess,
   onUpdateWind,
+  onRandomizeWind,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const vp = useViewportProfile();
@@ -154,6 +159,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     ballGridVisible,
     muted,
     lighting,
+    postProcess,
     windSpeedMs,
     windDirDeg,
     banner,
@@ -251,11 +257,13 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* === ALWAYS-ON FPS + COLLAPSIBLE LIVE DEV ZONE PANEL === */}
       <DevZonePanel
         lighting={lighting}
+        postProcess={postProcess}
         windSpeedMs={windSpeedMs}
         windDirDeg={windDirDeg}
         fps={fps}
         onApplyPreset={onApplyPreset}
         onUpdateLighting={onUpdateLighting}
+        onUpdatePostProcess={onUpdatePostProcess}
         onUpdateWind={onUpdateWind}
       />
 
@@ -468,6 +476,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <HoleMinimap
                 snap={snap}
                 size={vp.isShortLandscape ? 110 : vp.isMobilePortrait ? 128 : vp.width >= 1200 ? 216 : 186}
+                onRandomizeWind={onRandomizeWind}
               />
               <button
                 onClick={onToggleScout}

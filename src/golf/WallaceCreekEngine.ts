@@ -14,10 +14,13 @@ import {
   HDRTools,
   HemisphericLight,
   ImageProcessingConfiguration,
+  LensFlare,
+  LensFlareSystem,
   LinesMesh,
   Mesh,
   MeshBuilder,
   PBRMaterial,
+  PointLight,
   RawTexture,
   Ray,
   Scene,
@@ -197,6 +200,42 @@ export interface ShotResultBanner {
   accent: 'gold' | 'green' | 'cyan' | 'red';
 }
 
+export interface PostProcessSettings {
+  fogEnabled: boolean;
+  fogDensity: number;
+  bloomEnabled: boolean;
+  bloomWeight: number;
+  bloomThreshold: number;
+  lensFlareEnabled: boolean;
+  lensFlareIntensity: number;
+  vignetteEnabled: boolean;
+  vignetteWeight: number;
+  chromaticEnabled: boolean;
+  chromaticAmount: number;
+  grainEnabled: boolean;
+  grainIntensity: number;
+  sharpenEnabled: boolean;
+  sharpenAmount: number;
+}
+
+export const DEFAULT_POST_PROCESS: PostProcessSettings = {
+  fogEnabled: false,
+  fogDensity: 0.001,
+  bloomEnabled: false,
+  bloomWeight: 0.28,
+  bloomThreshold: 0.85,
+  lensFlareEnabled: false,
+  lensFlareIntensity: 0.85,
+  vignetteEnabled: false,
+  vignetteWeight: 1.8,
+  chromaticEnabled: false,
+  chromaticAmount: 14,
+  grainEnabled: false,
+  grainIntensity: 10,
+  sharpenEnabled: false,
+  sharpenAmount: 0.35,
+};
+
 export interface GameHudSnapshot {
   phase: GamePhase;
   loadProgress: number;
@@ -242,6 +281,7 @@ export interface GameHudSnapshot {
   ballGridVisible: boolean;
   muted: boolean;
   lighting: LightingSettings;
+  postProcess: PostProcessSettings;
   minimap: MinimapData | null;
   ballXZ: { x: number; z: number };
   aimDirXZ: { x: number; z: number };
@@ -298,7 +338,12 @@ export class WallaceCreekEngine {
   private skyDomeTex: RawTexture | null = null;
   private skyDomeMat: StandardMaterial | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
+  private sunFlareEmitter: PointLight | null = null;
+  private lensFlareSystem: LensFlareSystem | null = null;
+  private lensFlareTex: DynamicTexture | null = null;
+  private lensRingTex: DynamicTexture | null = null;
   private lighting: LightingSettings = { ...TIME_OF_DAY_PRESETS[1].settings };
+  private postProcess: PostProcessSettings = { ...DEFAULT_POST_PROCESS };
 
   // Hole & Course Geometry
   private currentHole: HoleDefinition = WALLACE_CREEK_COURSE[0];
@@ -419,10 +464,10 @@ export class WallaceCreekEngine {
     this.scene.skipPointerMovePicking = true;
     this.scene.autoClear = false;
     this.scene.autoClearDepthAndStencil = true;
-    // Crisp alpine atmospheric aerial perspective haze (leaves 2K skybox untouched!)
-    this.scene.fogMode = Scene.FOGMODE_EXP2;
+    // Fog starts OFF by default (user can enable & tune inside Dev Zone Post-Processing!)
+    this.scene.fogMode = Scene.FOGMODE_NONE;
     this.scene.fogColor = Color3.FromHexString('#8bd3fa');
-    this.scene.fogDensity = 0.00095;
+    this.scene.fogDensity = this.postProcess.fogDensity;
 
     this.camera = new FreeCamera('mainCam', new Vector3(0, 5, 10), this.scene);
     this.camera.minZ = 0.12;
@@ -565,17 +610,136 @@ export class WallaceCreekEngine {
       if (pipe.imageProcessing.colorCurves) {
         pipe.imageProcessing.colorCurves.globalSaturation = 14;
       }
-      pipe.bloomEnabled = true;
-      pipe.bloomThreshold = 0.92;
-      pipe.bloomWeight = 0.16;
-      pipe.bloomKernel = 40;
+      // All post-processing effects start OFF by default — controllable live in Dev Zone!
+      pipe.bloomEnabled = false;
+      pipe.bloomThreshold = this.postProcess.bloomThreshold;
+      pipe.bloomWeight = this.postProcess.bloomWeight;
+      pipe.bloomKernel = 48;
       pipe.bloomScale = 0.5;
+      pipe.chromaticAberrationEnabled = false;
+      pipe.grainEnabled = false;
+      pipe.sharpenEnabled = false;
+      pipe.imageProcessing.vignetteEnabled = false;
       this.pipeline = pipe;
     } catch {
       this.pipeline = null;
     }
 
+    this.setupSunLensFlare();
     this.applyLightingSettings();
+    this.applyPostProcessSettings();
+  }
+
+  /**
+   * Builds a procedural Babylon LensFlareSystem linked to the live Sun direction (OFF by default).
+   */
+  private setupSunLensFlare(): void {
+    try {
+      // Zero-intensity PointLight acts as a clean 3D world-space anchor for Babylon's LensFlareSystem
+      const emitter = new PointLight('sunFlareAnchor', new Vector3(0, 200, -400), this.scene);
+      emitter.intensity = 0;
+      emitter.setEnabled(false);
+      this.sunFlareEmitter = emitter;
+
+      // Procedural soft sunburst glow texture
+      const glowTex = new DynamicTexture('lensGlowTex', 256, this.scene, true);
+      const gCtx = glowTex.getContext();
+      const grad = gCtx.createRadialGradient(128, 128, 2, 128, 128, 124);
+      grad.addColorStop(0, 'rgba(255,255,245,1)');
+      grad.addColorStop(0.18, 'rgba(255,240,190,0.85)');
+      grad.addColorStop(0.5, 'rgba(255,200,120,0.22)');
+      grad.addColorStop(1, 'rgba(255,180,90,0)');
+      gCtx.fillStyle = grad;
+      gCtx.fillRect(0, 0, 256, 256);
+      glowTex.hasAlpha = true;
+      glowTex.update();
+      this.lensFlareTex = glowTex;
+
+      // Procedural crisp cinematic rainbow bokeh ring texture
+      const ringTex = new DynamicTexture('lensRingTex', 256, this.scene, true);
+      const rCtx = ringTex.getContext();
+      const rGrad = rCtx.createRadialGradient(128, 128, 76, 128, 128, 122);
+      rGrad.addColorStop(0, 'rgba(140,220,255,0)');
+      rGrad.addColorStop(0.55, 'rgba(130,220,255,0.26)');
+      rGrad.addColorStop(0.8, 'rgba(255,215,150,0.34)');
+      rGrad.addColorStop(1, 'rgba(255,180,140,0)');
+      rCtx.fillStyle = rGrad;
+      rCtx.fillRect(0, 0, 256, 256);
+      ringTex.hasAlpha = true;
+      ringTex.update();
+      this.lensRingTex = ringTex;
+
+      const lfs = new LensFlareSystem('wallaceSunLensFlare', emitter, this.scene);
+      lfs.isEnabled = false;
+      const f1 = new LensFlare(0.32, 0.0, new Color3(1.0, 0.96, 0.86), '', lfs);
+      f1.texture = glowTex;
+      const f2 = new LensFlare(0.16, 0.35, new Color3(1.0, 0.85, 0.55), '', lfs);
+      f2.texture = glowTex;
+      const f3 = new LensFlare(0.24, 0.65, new Color3(0.65, 0.88, 1.0), '', lfs);
+      f3.texture = ringTex;
+      const f4 = new LensFlare(0.11, 1.05, new Color3(1.0, 0.72, 0.55), '', lfs);
+      f4.texture = glowTex;
+      const f5 = new LensFlare(0.18, 1.35, new Color3(0.75, 0.95, 1.0), '', lfs);
+      f5.texture = ringTex;
+      this.lensFlareSystem = lfs;
+    } catch {
+      this.lensFlareSystem = null;
+    }
+  }
+
+  public updatePostProcess(partial: Partial<PostProcessSettings>): void {
+    this.postProcess = { ...this.postProcess, ...partial };
+    this.applyPostProcessSettings();
+    this.pushHudSnapshot(true);
+  }
+
+  private applyPostProcessSettings(): void {
+    const pp = this.postProcess;
+    // 1. Atmospheric Fog
+    this.scene.fogMode = pp.fogEnabled ? Scene.FOGMODE_EXP2 : Scene.FOGMODE_NONE;
+    this.scene.fogDensity = pp.fogEnabled ? pp.fogDensity : 0;
+
+    // 2. Babylon DefaultRenderingPipeline FX
+    if (this.pipeline) {
+      this.pipeline.bloomEnabled = pp.bloomEnabled;
+      this.pipeline.bloomWeight = pp.bloomWeight;
+      this.pipeline.bloomThreshold = pp.bloomThreshold;
+
+      this.pipeline.chromaticAberrationEnabled = pp.chromaticEnabled;
+      if (this.pipeline.chromaticAberration) {
+        this.pipeline.chromaticAberration.aberrationAmount = pp.chromaticAmount;
+        this.pipeline.chromaticAberration.radialIntensity = 0.85;
+      }
+
+      this.pipeline.grainEnabled = pp.grainEnabled;
+      if (this.pipeline.grain) {
+        this.pipeline.grain.intensity = pp.grainIntensity;
+        this.pipeline.grain.animated = true;
+      }
+
+      this.pipeline.sharpenEnabled = pp.sharpenEnabled;
+      if (this.pipeline.sharpen) {
+        this.pipeline.sharpen.edgeAmount = pp.sharpenAmount;
+      }
+
+      if (this.pipeline.imageProcessing) {
+        this.pipeline.imageProcessing.vignetteEnabled = pp.vignetteEnabled;
+        this.pipeline.imageProcessing.vignetteWeight = pp.vignetteWeight;
+        this.pipeline.imageProcessing.vignetteStretch = 0.5;
+        this.pipeline.imageProcessing.vignetteColor = new Color4(0.04, 0.08, 0.16, 1.0);
+      }
+    }
+
+    // 3. Sun Lens Flare
+    if (this.lensFlareSystem && this.sunFlareEmitter) {
+      this.sunFlareEmitter.setEnabled(pp.lensFlareEnabled);
+      this.lensFlareSystem.isEnabled = pp.lensFlareEnabled;
+      const flares = this.lensFlareSystem.lensFlares;
+      const baseSizes = [0.32, 0.16, 0.24, 0.11, 0.18];
+      for (let i = 0; i < flares.length; i++) {
+        flares[i].size = (baseSizes[i] ?? 0.15) * pp.lensFlareIntensity;
+      }
+    }
   }
 
   /**
@@ -978,7 +1142,13 @@ export class WallaceCreekEngine {
     const morningFog = Color3.FromHexString('#c6dff2');
     const lowTarget = this.lighting.timeOfDayHour < 11 ? morningFog : sunsetFog;
     this.scene.fogColor = Color3.Lerp(noonFog, lowTarget, lowSunT * 0.92);
-    this.scene.fogDensity = this.lighting.fogDensity;
+    this.scene.fogMode = this.postProcess.fogEnabled ? Scene.FOGMODE_EXP2 : Scene.FOGMODE_NONE;
+    this.scene.fogDensity = this.postProcess.fogEnabled ? this.postProcess.fogDensity : 0;
+
+    // Keep Sun Lens Flare anchor locked to the exact opposite of sunLight.direction in world space
+    if (this.sunFlareEmitter) {
+      this.sunFlareEmitter.position.copyFrom(this.sunLight.direction.scale(-650));
+    }
 
     this.scene.environmentIntensity = this.lighting.hdriIntensity;
     if (this.hdrTex) {
@@ -1662,10 +1832,18 @@ export class WallaceCreekEngine {
    * Generates a fresh realistic alpine breeze (1.2 – 8.6 m/s, full 360° compass heading)
    * every time the hole is played so no two rounds play identically!
    */
-  public randomizeWind(): void {
+  public randomizeWind(notify = false): void {
     this.windSpeedMs = Math.round((1.2 + Math.random() * 7.4) * 10) / 10;
     this.windDirDeg = Math.floor(Math.random() * 360);
     golfAudio.setAmbientWindSpeed(this.windSpeedMs);
+    if (notify) {
+      golfAudio.playUiClick(640);
+      if (this.isInSetupPhase()) {
+        this.previewDirty = true;
+        this.lastPreviewSimMs = performance.now();
+      }
+      this.pushHudSnapshot(true);
+    }
   }
 
   public startPlayHole1(): void {
@@ -2327,7 +2505,7 @@ export class WallaceCreekEngine {
         this.sunLight.direction,
         this.camera.position,
         this.scene.fogColor,
-        this.scene.fogDensity,
+        this.postProcess.fogEnabled ? this.postProcess.fogDensity : 0,
       );
     }
 
@@ -3131,6 +3309,7 @@ export class WallaceCreekEngine {
       ballGridVisible: this.ballGridVisible && this.greenGrid.areBeadsVisible(),
       muted: golfAudio.muted,
       lighting: { ...this.lighting },
+      postProcess: { ...this.postProcess },
       minimap: this.minimapData,
       ballXZ: { x: this.ballState.pos.x, z: this.ballState.pos.z },
       aimDirXZ: { x: this.aimDirXZ.x, z: this.aimDirXZ.z },
@@ -3152,6 +3331,9 @@ export class WallaceCreekEngine {
     window.removeEventListener('pointercancel', this.onPointerUp);
     this.greenGrid.dispose();
     this.stylizedWater?.dispose();
+    this.lensFlareSystem?.dispose();
+    this.lensFlareTex?.dispose();
+    this.lensRingTex?.dispose();
     this.clearShotTracer();
     this.scene.dispose();
     this.engine.dispose();

@@ -3,11 +3,13 @@ import { GameHud } from './components/GameHud';
 import { PGA_TOUR_CLUBS } from './golf/clubs';
 import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
 import {
+  DEFAULT_POST_PROCESS,
   TIME_OF_DAY_PRESETS,
   WallaceCreekEngine,
   type GameHudSnapshot,
   type HdriPresetId,
   type LightingSettings,
+  type PostProcessSettings,
 } from './golf/WallaceCreekEngine';
 
 const INITIAL_SNAPSHOT: GameHudSnapshot = {
@@ -47,6 +49,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   ballGridVisible: false,
   muted: false,
   lighting: { ...TIME_OF_DAY_PRESETS[1].settings },
+  postProcess: { ...DEFAULT_POST_PROCESS },
   minimap: null,
   ballXZ: { x: 0, z: 0 },
   aimDirXZ: { x: 0, z: -1 },
@@ -244,7 +247,9 @@ export function App() {
         onToggleMute={() => engineRef.current?.toggleMute()}
         onApplyPreset={(id: HdriPresetId) => void engineRef.current?.applyTimeOfDayPreset(id)}
         onUpdateLighting={(p: Partial<LightingSettings>) => engineRef.current?.updateLighting(p)}
+        onUpdatePostProcess={(p: Partial<PostProcessSettings>) => engineRef.current?.updatePostProcess(p)}
         onUpdateWind={(spd, dir) => engineRef.current?.setWind(spd, dir)}
+        onRandomizeWind={() => engineRef.current?.randomizeWind(true)}
       />
     </div>
   );

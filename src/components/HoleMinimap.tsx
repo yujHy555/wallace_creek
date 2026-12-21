@@ -5,6 +5,7 @@ import type { GameHudSnapshot, MinimapData } from '../golf/WallaceCreekEngine';
 interface HoleMinimapProps {
   snap: GameHudSnapshot;
   size?: number;
+  onRandomizeWind?: () => void;
 }
 
 const SURFACE_MINIMAP_COLORS: Record<SurfaceType, string> = {
@@ -55,7 +56,7 @@ function worldToMap(
   };
 }
 
-export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212 }) => {
+export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRandomizeWind }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { minimap, ballXZ, predictedLandingXZ, windSpeedMs, windRelativeDeg } = snap;
   const compact = size < 135;
@@ -162,10 +163,13 @@ export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212 }) =>
         />
       </div>
 
-      <div
-        className={`arcade-pill rounded-full flex items-center text-white ${
+      <button
+        type="button"
+        onClick={onRandomizeWind}
+        className={`arcade-pill rounded-full flex items-center text-white cursor-pointer hover:brightness-110 active:scale-95 transition ${
           compact ? 'px-2.5 py-0.5 gap-1.5' : 'px-4 py-1.5 gap-2.5'
         }`}
+        title="Click to randomize wind speed & direction"
       >
         <span className={`${compact ? 'text-[10px]' : 'text-xs sm:text-sm'} font-black tracking-wide arcade-text-shadow whitespace-nowrap`}>
           {compact ? `${windSpeedMs.toFixed(1)} M/S` : `WIND: ${windSpeedMs.toFixed(1)} M/S`}
@@ -177,12 +181,12 @@ export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212 }) =>
           <svg
             viewBox="0 0 24 24"
             className={`${compact ? 'w-3 h-3' : 'w-4 h-4'} text-yellow-300 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]`}
-            style={{ transform: `rotate(${windRelativeDeg}deg)`, transition: 'transform 120ms ease-out' }}
+            style={{ transform: `rotate(${windRelativeDeg}deg)`, transition: 'transform 160ms ease-out' }}
           >
             <path fill="currentColor" d="M12 2L19 13H14.5V21H9.5V13H5L12 2Z" />
           </svg>
         </div>
-      </div>
+      </button>
     </div>
   );
 };
