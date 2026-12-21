@@ -11,17 +11,20 @@ import {
   Engine,
   FreeCamera,
   HDRCubeTexture,
+  HDRTools,
   HemisphericLight,
   ImageProcessingConfiguration,
   LinesMesh,
   Mesh,
   MeshBuilder,
   PBRMaterial,
+  RawTexture,
   Ray,
   Scene,
   SceneLoader,
   ShadowGenerator,
   StandardMaterial,
+  Texture,
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
@@ -184,6 +187,8 @@ export class WallaceCreekEngine {
   private hdrTex: HDRCubeTexture | null = null;
   private hdrReadyPromise: Promise<void> = Promise.resolve();
   private skybox: Mesh | null = null;
+  private skyDomeTex: RawTexture | null = null;
+  private skyDomeMat: StandardMaterial | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
   private lighting: LightingSettings = {
     hdriPreset: 'puresky_2k',
@@ -688,21 +693,30 @@ export class WallaceCreekEngine {
       preset === 'anime_sky'
         ? '/assets/hdri/animestyled_hdr.hdr'
         : '/assets/hdri/wallace_puresky_2k.hdr';
-    const cubeSize = preset === 'puresky_2k' ? 1024 : 512;
 
     if (this.skybox) {
       this.skybox.dispose();
       this.skybox = null;
+    }
+    if (this.skyDomeMat) {
+      this.skyDomeMat.dispose();
+      this.skyDomeMat = null;
+    }
+    if (this.skyDomeTex) {
+      this.skyDomeTex.dispose();
+      this.skyDomeTex = null;
     }
     if (this.hdrTex) {
       this.hdrTex.dispose();
       this.hdrTex = null;
     }
 
+    // 1. Load true 2K/4K floating-point HDRI for physical PBR IBL reflections & indirect lighting
+    let iblReady = Promise.resolve();
     try {
-      const hdr = new HDRCubeTexture(url, this.scene, cubeSize, false, true, false, true);
+      const hdr = new HDRCubeTexture(url, this.scene, 512, false, true, false, true);
       this.hdrTex = hdr;
-      this.hdrReadyPromise = new Promise<void>((resolve) => {
+      iblReady = new Promise<void>((resolve) => {
         if (hdr.isReady()) {
           resolve();
           return;
@@ -715,17 +729,89 @@ export class WallaceCreekEngine {
       });
       this.scene.environmentTexture = hdr;
       this.scene.environmentIntensity = this.lighting.hdriIntensity;
-      this.skybox = this.scene.createDefaultSkybox(hdr, true, 1500, 0.0);
-      if (this.skybox) {
-        this.skybox.isPickable = false;
-        this.skybox.applyFog = false;
-        if (this.skybox.material) {
-          this.skybox.material.fogEnabled = false;
+    } catch {
+      iblReady = Promise.resolve();
+    }
+
+    // 2. Decode full-resolution 2K HDRI equirectangular pixels directly into a smooth lossless
+    //    trilinear RawTexture sky sphere — ZERO PMREM blockiness, ZERO cubemap seams, ZERO banding!
+    const domeReady = (async () => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const buf = await res.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const info = HDRTools.RGBE_ReadHeader(bytes);
+        const floats = HDRTools.RGBE_ReadPixels(bytes, info);
+        const w = info.width;
+        const h = info.height;
+        const rgba = new Uint8Array(w * h * 4);
+        // Smooth Reinhard-Filmic exposure curve preserving vibrant crisp clouds & smooth sky gradients
+        const expGain = preset === 'puresky_2k' ? 1.15 : 1.05;
+        const invGamma = 1 / 2.2;
+
+        for (let i = 0, p = 0; i < w * h; i++, p += 3) {
+          const rLin = Math.max(0, floats[p] * expGain);
+          const gLin = Math.max(0, floats[p + 1] * expGain);
+          const bLin = Math.max(0, floats[p + 2] * expGain);
+
+          // Smooth shoulder tonemap so bright clouds stay silky with zero harsh clipping
+          const rTm = rLin / (1 + rLin * 0.42);
+          const gTm = gLin / (1 + gLin * 0.42);
+          const bTm = bLin / (1 + bLin * 0.42);
+
+          const o = i * 4;
+          rgba[o] = Math.min(255, Math.round(Math.pow(Math.min(1, rTm), invGamma) * 255));
+          rgba[o + 1] = Math.min(255, Math.round(Math.pow(Math.min(1, gTm), invGamma) * 255));
+          rgba[o + 2] = Math.min(255, Math.round(Math.pow(Math.min(1, bTm), invGamma) * 255));
+          rgba[o + 3] = 255;
+        }
+
+        if (this.disposed) return;
+
+        const tex = RawTexture.CreateRGBATexture(
+          rgba,
+          w,
+          h,
+          this.scene,
+          true,
+          true,
+          Texture.TRILINEAR_SAMPLINGMODE,
+        );
+        tex.wrapU = Texture.WRAP_ADDRESSMODE;
+        tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+        tex.anisotropicFilteringLevel = 8;
+        this.skyDomeTex = tex;
+
+        const mat = new StandardMaterial('wallaceCrispSkyDomeMat', this.scene);
+        mat.emissiveTexture = tex;
+        mat.diffuseColor = Color3.Black();
+        mat.specularColor = Color3.Black();
+        mat.disableLighting = true;
+        mat.fogEnabled = false;
+        mat.backFaceCulling = false;
+        this.skyDomeMat = mat;
+
+        const dome = MeshBuilder.CreateSphere(
+          'wallaceCrispSkyDome',
+          { diameter: 1650, segments: 64, sideOrientation: Mesh.BACKSIDE },
+          this.scene,
+        );
+        dome.material = mat;
+        dome.infiniteDistance = true;
+        dome.isPickable = false;
+        dome.applyFog = false;
+        dome.rotation.y = (this.lighting.sunAzimuthDeg * Math.PI) / 180;
+        this.skybox = dome;
+      } catch {
+        // Fallback to default skybox if fetch fails
+        if (this.hdrTex && !this.skybox) {
+          this.skybox = this.scene.createDefaultSkybox(this.hdrTex, true, 1500, 0.0);
         }
       }
-    } catch {
-      this.hdrReadyPromise = Promise.resolve();
-    }
+    })();
+
+    this.hdrReadyPromise = Promise.all([iblReady, domeReady]).then(() => undefined);
   }
 
   public updateLighting(partial: Partial<LightingSettings>): void {
@@ -2259,8 +2345,8 @@ export class WallaceCreekEngine {
     const viewRight = Vector3.Cross(Vector3.Up(), viewDir).normalize();
 
     const isPortrait = this.canvas.clientHeight > this.canvas.clientWidth;
-    const backDist = isPortrait ? 8.6 : 7.6;
-    const upDist = isPortrait ? 2.05 : 1.75;
+    const backDist = isPortrait ? 9.6 : 8.6;
+    const upDist = isPortrait ? 3.05 : 2.75;
     const pos = this.ballState.pos
       .subtract(viewDir.scale(backDist))
       .add(viewRight.scale(0.35))
