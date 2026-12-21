@@ -3040,20 +3040,20 @@ export class WallaceCreekEngine {
     const ball = this.ballState.pos;
 
     if (club.category === 'putter') {
-      // Smooth low green-side tracking on putts
+      // Smooth wide green-side broadcast tracking on putts (keeps comfortable 6.2m framing so you see the whole roll!)
       const toPin = this.pinPos.subtract(ball);
       const horiz = new Vector3(toPin.x, 0, toPin.z);
       const fwd = horiz.lengthSquared() > 0.05 ? horiz.normalize() : this.aimDirXZ;
-      const idealPos = ball.subtract(fwd.scale(3.4)).add(new Vector3(0, 1.8, 0));
+      const idealPos = ball.subtract(fwd.scale(6.2)).add(new Vector3(0, 2.9, 0));
       const idealTarget = Vector3.Lerp(ball, this.pinPos, 0.35);
-      Vector3.LerpToRef(this.camPosCurrent, idealPos, Math.min(1, dt * 4.5), this.camPosCurrent);
-      Vector3.LerpToRef(this.camTargetCurrent, idealTarget, Math.min(1, dt * 6.5), this.camTargetCurrent);
+      Vector3.LerpToRef(this.camPosCurrent, idealPos, Math.min(1, dt * 4.2), this.camPosCurrent);
+      Vector3.LerpToRef(this.camTargetCurrent, idealTarget, Math.min(1, dt * 6.0), this.camTargetCurrent);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
       return;
     }
 
-    // Dramatic arcade tee launch hold (0.38s), then sweeping behind-ball chase cam!
+    // Dramatic arcade tee launch hold (0.38s), then sweeping wide broadcast chase & landing cam!
     const velHoriz = new Vector3(this.ballState.vel.x, 0, this.ballState.vel.z);
     const travelDir = velHoriz.lengthSquared() > 0.4 ? velHoriz.normalize() : this.aimDirXZ;
     const right = Vector3.Cross(Vector3.Up(), travelDir).normalize();
@@ -3065,13 +3065,21 @@ export class WallaceCreekEngine {
       idealPos = this.camPosCurrent.clone();
       idealTarget = ball.clone();
     } else if (!this.ballState.hasBounced) {
-      // Mid-air sweeping chase cam!
-      idealPos = ball.subtract(travelDir.scale(8.5)).add(right.scale(2.4)).add(new Vector3(0, 3.2, 0));
+      // Mid-air sweeping chase cam with spacious view of the valley & landing zone!
+      idealPos = ball.subtract(travelDir.scale(11.0)).add(right.scale(3.0)).add(new Vector3(0, 4.4, 0));
       idealTarget = ball.add(travelDir.scale(8)).add(new Vector3(0, -1.2, 0));
     } else {
-      // Landing & green-roll tracking cam!
-      idealPos = ball.subtract(travelDir.scale(7.2)).add(right.scale(2.2)).add(new Vector3(0, 3.6, 0));
-      idealTarget = Vector3.Lerp(ball, this.pinPos, 0.22);
+      // Wide elevated landing & settling broadcast view — never gets too close so player clearly sees bounce, spin, water splash & roll!
+      idealPos = ball.subtract(travelDir.scale(13.8)).add(right.scale(3.8)).add(new Vector3(0, 6.4, 0));
+      idealTarget = Vector3.Lerp(ball, this.pinPos, 0.25);
+    }
+
+    // Enforce minimum safe broadcast distance from the ball on landing/settling so camera NEVER crowds the ball!
+    const minDist = this.ballState.hasBounced ? 12.0 : 9.5;
+    const camToBall = idealPos.subtract(ball);
+    if (this.flightElapsed >= 0.38 && camToBall.length() < minDist) {
+      const pushDir = camToBall.lengthSquared() > 0.01 ? camToBall.normalize() : travelDir.scale(-1).add(new Vector3(0, 0.45, 0)).normalize();
+      idealPos = ball.add(pushDir.scale(minDist));
     }
 
     // Keep camera safely above terrain surface (and never drop below pin/tee horizon on OOB!)
