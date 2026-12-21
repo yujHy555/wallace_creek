@@ -924,10 +924,19 @@ export class WallaceCreekEngine {
           continue;
         }
 
-        // Identify flagstick / pin
-        if (lowerName.includes('gc flag') || lowerName.includes('flag')) {
-          flagMesh = mesh;
+        // Identify flagstick / pin primitives — ensure double-sided solid rendering from ALL 360° angles!
+        if (lowerName.includes('gc flag') || lowerName.includes('flag') || (mesh.material?.name ?? '').toLowerCase().includes('flag')) {
+          if (!flagMesh) flagMesh = mesh;
           mesh.isPickable = false;
+          mesh.receiveShadows = true;
+          if (mesh.material) {
+            const fMat = mesh.material as PBRMaterial;
+            fMat.backFaceCulling = false;
+            fMat.twoSidedLighting = true;
+            fMat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
+            fMat.alpha = 1.0;
+            fMat.needDepthPrePass = false;
+          }
           if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
           continue;
         }
