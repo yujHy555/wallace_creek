@@ -34,8 +34,7 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
     phase,
     meterPower01,
     meterLockedPower01,
-    meterAccuracyPos,
-    meterLockedAccuracy,
+    meterPointerU,
     lastShotQuality,
     club,
     lastCarryM,
@@ -43,21 +42,15 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
     lastApexM,
   } = snap;
 
-  // Sweet-spot impact zone at u = 0.16 (left green impact zone), Power fills 0..1.05 across u = 0.16..0.96
+  // Sweet-spot impact zone at u = 0.16; Power maps 0..1.04 onto u = 0.16..0.96
   const SWEET_U = 0.16;
-  const powerToU = (p: number) => SWEET_U + (Math.max(0, Math.min(1.06, p)) * (0.96 - SWEET_U)) / 1.04;
-  const accToU = (acc: number) => SWEET_U + acc * 0.145;
+  const powerToU = (p: number) => SWEET_U + (Math.max(0, Math.min(1.04, p)) / 1.04) * (0.96 - SWEET_U);
 
-  let pointerU = 0.5;
-  if (phase === 'aiming' || phase === 'flyover') {
-    pointerU = SWEET_U;
-  } else if (phase === 'backswing') {
-    pointerU = powerToU(meterPower01);
-  } else if (phase === 'accuracy') {
-    pointerU = accToU(meterAccuracyPos);
-  } else if (phase === 'downswing' || phase === 'flight' || phase === 'settling') {
-    pointerU = accToU(meterLockedAccuracy ?? 0);
-  }
+  // Unified continuous pointer coordinate straight from engine -> ZERO jump on Click 1, 2, or 3!
+  const pointerU =
+    phase === 'backswing' || phase === 'accuracy' || phase === 'downswing' || phase === 'flight' || phase === 'settling'
+      ? meterPointerU
+      : SWEET_U;
 
   const pointer = smileArcPoint(pointerU);
   const lockedPowerPt = meterLockedPower01 !== null ? smileArcPoint(powerToU(meterLockedPower01)) : null;
