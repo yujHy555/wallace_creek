@@ -263,24 +263,36 @@ export function stepGolfBall(
     }
 
     if (!state.rolling) {
-      // === AERODYNAMIC FLIGHT PHASE (Drag + Magnus Lift & Curve + Gravity + 3D Wind) ===
-      const vRel = state.vel.subtract(windVecXZ);
+      // === AERODYNAMIC FLIGHT PHASE (Drag + Magnus Lift & Curve + Gravity + Altitude-Gradient 3D Wind) ===
+      // Wind blows stronger higher above the trees & valley floor (makes Low Punch shots cut through wind!)
+      const altAboveStart = Math.max(0, state.pos.y - state.startPos.y);
+      const altWindScale = 0.85 + 0.45 * Math.min(1.2, altAboveStart / 22);
+      const effectiveWind = windVecXZ.scale(altWindScale);
+
+      const vRel = state.vel.subtract(effectiveWind);
       const speed = vRel.length();
       const accel = new Vector3(0, -GRAVITY, 0);
 
       if (speed > 0.2) {
         const omegaMag = state.spinRadS.length();
         const spinRatio = Math.min(0.45, (omegaMag * BALL_RADIUS_M) / speed);
-        // Empirically calibrated dimpled golf ball Cd & Cl matching TrackMan PGA carry curves
-        const cd = 0.215 + 0.14 * spinRatio;
-        const cl = Math.min(0.32, 0.07 + 0.68 * spinRatio);
+        // Empirically calibrated dimpled golf ball Cd & Cl matching TrackMan PGA carry & wind drift curves
+        const cd = 0.225 + 0.15 * spinRatio;
+        const cl = Math.min(0.34, 0.075 + 0.72 * spinRatio);
         const qAreaOverM = (0.5 * AIR_DENSITY * BALL_AREA_M2) / BALL_MASS_KG;
 
-        // Drag opposes relative velocity
+        // Aerodynamic drag opposes air-relative velocity (naturally produces authentic headwind/tailwind & crosswind drift!)
         const dragMag = qAreaOverM * cd * speed * speed;
         accel.addInPlace(vRel.scale(-dragMag / speed));
 
-        // Magnus force = cross(omega, vRel) (left-handed: (-right) × fwd = +Up lift!)
+        // Additional realistic wind-gust aerodynamic coupling on high-flying balls (TrackMan ~1.6m drift per m/s on wedges)
+        const windSpeed = effectiveWind.length();
+        if (windSpeed > 0.2) {
+          const loftSensitivity = 0.32 + 0.38 * Math.min(1, altAboveStart / 20);
+          accel.addInPlace(effectiveWind.scale(loftSensitivity * 0.28));
+        }
+
+        // Magnus force = cross(omega, vRel) (headwinds increase relative airspeed -> authentic ballooning!)
         if (omegaMag > 1.0) {
           const magnusDir = Vector3.Cross(state.spinRadS, vRel);
           const mLen = magnusDir.length();

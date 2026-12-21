@@ -1182,9 +1182,8 @@ export class WallaceCreekEngine {
       this.scene.render();
       this.scene.render();
 
-      // Configure Hole 1 wind & reveal the fully-loaded 3D Main Menu!
-      this.windSpeedMs = hole.defaultWindSpeedMs;
-      this.windDirDeg = hole.defaultWindDirDeg;
+      // Roll fresh randomized alpine wind & reveal the fully-loaded 3D Main Menu!
+      this.randomizeWind();
       this.enterMenu();
     } catch (err) {
       this.loadMessage = `Failed to load course GLB: ${err instanceof Error ? err.message : String(err)}`;
@@ -1365,10 +1364,19 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  /**
+   * Generates a fresh realistic alpine breeze (1.2 – 8.6 m/s, full 360° compass heading)
+   * every time the hole is played so no two rounds play identically!
+   */
+  public randomizeWind(): void {
+    this.windSpeedMs = Math.round((1.2 + Math.random() * 7.4) * 10) / 10;
+    this.windDirDeg = Math.floor(Math.random() * 360);
+  }
+
   public startPlayHole1(): void {
     golfAudio.unlockAndPreload();
     golfAudio.playUiClick(680);
-    // Go directly to the tee box shot view (user can press Flythrough button anytime!)
+    // Go directly to the tee box shot view with fresh randomized wind!
     this.resetHole(false);
   }
 
@@ -1395,6 +1403,7 @@ export class WallaceCreekEngine {
   }
 
   public resetHole(withFlyover = false): void {
+    this.randomizeWind();
     this.strokeNumber = 1;
     this.settleTimer = 0;
     this.impactTriggered = false;
