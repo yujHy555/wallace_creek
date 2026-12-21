@@ -3203,7 +3203,7 @@ export class WallaceCreekEngine {
     }
   }
 
-  // === BUTTER-SMOOTH POINTER CAPTURE AIMING ON CANVAS (ZERO LAG, ZERO STUCK DRAG) ===
+  // === ROCK-SOLID, ZERO-STUCK POINTER AIMING ON CANVAS ===
 
   private bindInputEvents(): void {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
@@ -3211,7 +3211,15 @@ export class WallaceCreekEngine {
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('blur', this.onWindowBlur);
   }
+
+  private onWindowBlur = () => {
+    this.isDragging = false;
+    this.activePointerId = null;
+    this.pendingAimDeltaDeg = 0;
+    this.pendingHeightDeltaDeg = 0;
+  };
 
   private onCanvasWheel = (e: WheelEvent) => {
     // Only allow scroll-wheel backspin during the active 50m in-flight window on >= 100m shots!
@@ -3239,16 +3247,16 @@ export class WallaceCreekEngine {
       this.activePointerId = e.pointerId;
       this.dragLastX = e.clientX;
       this.dragLastY = e.clientY;
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer capture unavailable
-      }
     }
   };
 
   private onPointerMove = (e: PointerEvent) => {
     if (!this.isDragging) return;
+    // Safety guard: if primary mouse button is no longer held, immediately end drag so it can NEVER get stuck!
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
+      this.onPointerUp(e);
+      return;
+    }
     if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
     const dx = e.clientX - this.dragLastX;
     const dy = e.clientY - this.dragLastY;
@@ -3257,31 +3265,22 @@ export class WallaceCreekEngine {
 
     if (this.phase === 'setup_height') {
       if (Math.abs(dy) > 0.05) {
-        // Refined vertical drag sensitivity (smoothly sweeps full -5°..+6° loft range with precision!)
         const fineMult = e.shiftKey ? 0.35 : 1.0;
-        this.pendingHeightDeltaDeg += -dy * 0.075 * fineMult;
+        const clampedDy = Math.max(-50, Math.min(50, dy));
+        this.pendingHeightDeltaDeg += -clampedDy * 0.09 * fineMult;
       }
     } else if (this.phase === 'setup_direction' || this.phase === 'aiming') {
       if (Math.abs(dx) > 0.05) {
-        // Distance-adaptive precision sensitivity: surgical on putts & chips, refined & controlled on full shots!
         const isPutting = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter' || this.ballState.surface === 'green';
-        const baseSens = isPutting ? 0.055 : 0.095;
+        const baseSens = isPutting ? 0.06 : 0.105;
         const fineMult = e.shiftKey ? 0.35 : 1.0;
-        // Clamp extreme single-event spikes so mouse flicks stay silky & controlled
-        const clampedDx = Math.max(-60, Math.min(60, dx));
+        const clampedDx = Math.max(-55, Math.min(55, dx));
         this.pendingAimDeltaDeg += clampedDx * baseSens * fineMult;
       }
     }
   };
 
-  private onPointerUp = (e: PointerEvent) => {
-    if (this.activePointerId !== null && e.pointerId === this.activePointerId) {
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore
-      }
-    }
+  private onPointerUp = (_e?: PointerEvent) => {
     this.isDragging = false;
     this.activePointerId = null;
     if (this.previewDirty) {
@@ -3383,6 +3382,7 @@ export class WallaceCreekEngine {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     this.greenGrid.dispose();
     this.stylizedWater?.dispose();
     this.lensFlareSystem?.dispose();

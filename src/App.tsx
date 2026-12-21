@@ -194,14 +194,19 @@ export function App() {
     const onKeyUp = (e: KeyboardEvent) => {
       heldKeys.delete(e.code);
     };
+    const onBlur = () => {
+      heldKeys.clear();
+    };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
 
     return () => {
       window.cancelAnimationFrame(aimRaf);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       engine.dispose();
       engineRef.current = null;
     };
