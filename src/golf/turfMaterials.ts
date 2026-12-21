@@ -53,14 +53,42 @@ export const DEFAULT_GREEN_TURF: GreenTurfSettings = {
   pattern: 'stripes',
   stripeWidthM: 1.35,
   mowAngleDeg: 23,
-  stripeContrast: 0.78,
-  crossCutBlend: 0.14,
+  stripeContrast: 0.86,
+  crossCutBlend: 0.12,
+  edgeSoftness: 0.045,
+  bladeGrain: 0.58,
+  sheenNormalStrength: 0.48,
+  roughness: 0.94,
+  lightHex: '#84cc34',
+  darkHex: '#4b8f19',
+};
+
+export const DEFAULT_TEE_INNER_TURF: GreenTurfSettings = {
+  pattern: 'stripes',
+  stripeWidthM: 1.15,
+  mowAngleDeg: 23,
+  stripeContrast: 0.72,
+  crossCutBlend: 0.08,
+  edgeSoftness: 0.05,
+  bladeGrain: 0.48,
+  sheenNormalStrength: 0.22,
+  roughness: 0.95,
+  lightHex: '#cfc536',
+  darkHex: '#aea522',
+};
+
+export const DEFAULT_TEE_OUTER_TURF: GreenTurfSettings = {
+  pattern: 'stripes',
+  stripeWidthM: 1.55,
+  mowAngleDeg: 23,
+  stripeContrast: 0.68,
+  crossCutBlend: 0.08,
   edgeSoftness: 0.06,
-  bladeGrain: 0.62,
-  sheenNormalStrength: 0.55,
-  roughness: 0.92,
-  lightHex: '#82c934',
-  darkHex: '#4f961a',
+  bladeGrain: 0.52,
+  sheenNormalStrength: 0.22,
+  roughness: 0.95,
+  lightHex: '#a8cb2b',
+  darkHex: '#85a91a',
 };
 
 export const DEFAULT_FRINGE_TURF: FringeTurfSettings = {
@@ -238,13 +266,14 @@ function tileableNoise2D(u: number, v: number, period: number): number {
 }
 
 function evalStripeWave(coord01: number, softness: number): number {
-  // Smooth repeating square wave in [0, 1] with mower-roller feathered edge
+  // Exact symmetric seamless periodic square wave in [0, 1] with neat mower-roller edge feathering!
   const f = ((coord01 % 1) + 1) % 1;
-  const s = Math.max(0.01, Math.min(0.24, softness));
-  const rise = smoothstep(0.0, s, f);
-  const fall = 1 - smoothstep(0.5 - s, 0.5, f);
-  const rise2 = smoothstep(1.0 - s, 1.0, f);
-  return clamp01(rise * fall + rise2 * 0.5);
+  const hs = Math.max(0.005, Math.min(0.22, softness * 0.5));
+  if (f < hs) return 0.5 + 0.5 * smoothstep(0, hs, f);
+  if (f < 0.5 - hs) return 1.0;
+  if (f < 0.5 + hs) return 1.0 - smoothstep(0.5 - hs, 0.5 + hs, f);
+  if (f < 1.0 - hs) return 0.0;
+  return 0.5 * smoothstep(1.0 - hs, 1.0, f);
 }
 
 export interface ParametricGreenRig {
@@ -254,40 +283,45 @@ export interface ParametricGreenRig {
 }
 
 /**
- * Builds a live parametric PGA Tour mown putting-green PBR material with synchronized
- * Albedo + Directional Mower-Lay Normal Map + Roughness Map, updated live from Dev Zone!
+ * Builds a live parametric PGA Tour mown turf PBR material (used on Putting Green, Inner Tee Box,
+ * and Outer Tee Box!) with synchronized Albedo + Directional Mower-Lay Normal + Matte Roughness Map!
  */
 export function createParametricGreenMaterial(
   scene: Scene,
-  greenMeshes: AbstractMesh[],
+  turfMeshes: AbstractMesh[],
   initial: GreenTurfSettings,
+  tag = 'green',
 ): ParametricGreenRig {
-  const mat = new PBRMaterial('wallaceParametricGreenMat', scene);
+  const mat = new PBRMaterial(`wallaceParametricTurfMat_${tag}`, scene);
   mat.metallic = 0.0;
   mat.roughness = initial.roughness;
-  mat.specularIntensity = 0.1;
-  mat.environmentIntensity = 0.24;
+  mat.specularIntensity = 0.08;
+  mat.environmentIntensity = 0.22;
   mat.backFaceCulling = true;
   mat.twoSidedLighting = false;
 
   // High-res Albedo + Directional Normal + Roughness DynamicTextures
   const A_SIZE = 512;
   const N_SIZE = 256;
-  const albedoTex = new DynamicTexture('paramGreenAlbedo', A_SIZE, scene, true);
-  const normalTex = new DynamicTexture('paramGreenNormal', N_SIZE, scene, true);
-  const roughTex = new DynamicTexture('paramGreenRough', N_SIZE, scene, true);
+  const albedoTex = new DynamicTexture(`paramTurfAlbedo_${tag}`, A_SIZE, scene, true);
+  const normalTex = new DynamicTexture(`paramTurfNormal_${tag}`, N_SIZE, scene, true);
+  const roughTex = new DynamicTexture(`paramTurfRough_${tag}`, N_SIZE, scene, true);
 
   albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
   albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
   albedoTex.anisotropicFilteringLevel = 8;
+  albedoTex.coordinatesIndex = 0;
+  albedoTex.gammaSpace = true;
 
   normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
   normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
   normalTex.anisotropicFilteringLevel = 8;
+  normalTex.coordinatesIndex = 0;
 
   roughTex.wrapU = Texture.WRAP_ADDRESSMODE;
   roughTex.wrapV = Texture.WRAP_ADDRESSMODE;
   roughTex.anisotropicFilteringLevel = 4;
+  roughTex.coordinatesIndex = 0;
 
   mat.albedoTexture = albedoTex;
   mat.bumpTexture = normalTex;
@@ -296,7 +330,7 @@ export function createParametricGreenMaterial(
   mat.useRoughnessFromMetallicTextureGreen = true;
   mat.useMetallnessFromMetallicTextureBlue = false;
 
-  for (const m of greenMeshes) {
+  for (const m of turfMeshes) {
     m.material = mat;
   }
 
@@ -353,7 +387,7 @@ export function createParametricGreenMaterial(
   const update = (cfg: GreenTurfSettings) => {
     if (Math.abs(cfg.mowAngleDeg - lastAngleDeg) > 0.05) {
       lastAngleDeg = cfg.mowAngleDeg;
-      for (const m of greenMeshes) {
+      for (const m of turfMeshes) {
         applyCleanWorldPlanarUVs(m, cfg.mowAngleDeg);
       }
     }
@@ -456,7 +490,8 @@ export function createParametricGreenMaterial(
     albedoTex.vScale = uvScale;
     normalTex.uScale = uvScale;
     normalTex.vScale = uvScale;
-    normalTex.level = 0.22 + cfg.sheenNormalStrength * 0.36;
+    normalTex.level = 0.08 + cfg.sheenNormalStrength * 0.34;
+    mat.bumpTexture = cfg.sheenNormalStrength > 0.02 || cfg.bladeGrain > 0.05 ? normalTex : null;
     roughTex.uScale = uvScale;
     roughTex.vScale = uvScale;
 

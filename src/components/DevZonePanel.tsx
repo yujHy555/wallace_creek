@@ -3,6 +3,8 @@ import { Clock, Eye, Leaf, Sliders, Sparkles, Sun, Wind, X } from 'lucide-react'
 import {
   DEFAULT_FRINGE_TURF,
   DEFAULT_GREEN_TURF,
+  DEFAULT_TEE_INNER_TURF,
+  DEFAULT_TEE_OUTER_TURF,
   GREEN_TURF_PRESETS,
   type FringeTurfSettings,
   type GreenMowPattern,
@@ -21,6 +23,8 @@ interface DevZonePanelProps {
   lighting: LightingSettings;
   postProcess: PostProcessSettings;
   greenTurf: GreenTurfSettings;
+  teeInnerTurf: GreenTurfSettings;
+  teeOuterTurf: GreenTurfSettings;
   fringeTurf: FringeTurfSettings;
   cameraMode: CameraMode;
   windSpeedMs: number;
@@ -30,6 +34,8 @@ interface DevZonePanelProps {
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
   onUpdatePostProcess: (partial: Partial<PostProcessSettings>) => void;
   onUpdateGreenTurf: (partial: Partial<GreenTurfSettings>) => void;
+  onUpdateTeeInnerTurf: (partial: Partial<GreenTurfSettings>) => void;
+  onUpdateTeeOuterTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateFringeTurf: (partial: Partial<FringeTurfSettings>) => void;
   onToggleGreenInspect: () => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
@@ -54,6 +60,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   lighting,
   postProcess,
   greenTurf,
+  teeInnerTurf,
+  teeOuterTurf,
   fringeTurf,
   cameraMode,
   windSpeedMs,
@@ -63,12 +71,36 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   onUpdateLighting,
   onUpdatePostProcess,
   onUpdateGreenTurf,
+  onUpdateTeeInnerTurf,
+  onUpdateTeeOuterTurf,
   onUpdateFringeTurf,
   onToggleGreenInspect,
   onUpdateWind,
 }) => {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<'sky' | 'post' | 'turf'>('sky');
+  const [turfZone, setTurfZone] = useState<'green' | 'tee_inner' | 'tee_outer'>('green');
+
+  const activeMown =
+    turfZone === 'green' ? greenTurf : turfZone === 'tee_inner' ? teeInnerTurf : teeOuterTurf;
+  const activeMownDefault =
+    turfZone === 'green'
+      ? DEFAULT_GREEN_TURF
+      : turfZone === 'tee_inner'
+        ? DEFAULT_TEE_INNER_TURF
+        : DEFAULT_TEE_OUTER_TURF;
+  const updateActiveMown =
+    turfZone === 'green'
+      ? onUpdateGreenTurf
+      : turfZone === 'tee_inner'
+        ? onUpdateTeeInnerTurf
+        : onUpdateTeeOuterTurf;
+  const activeZoneLabel =
+    turfZone === 'green'
+      ? 'PUTTING GREEN'
+      : turfZone === 'tee_inner'
+        ? 'INNER TEE BOX'
+        : 'OUTER TEE BOX';
 
   const anyPostOn =
     postProcess.fogEnabled ||
@@ -693,30 +725,55 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 {cameraMode === 'green_inspect' ? 'BACK TO SHOT VIEW' : 'INSPECT GREEN & FRINGE CLOSE-UP'}
               </button>
 
-              {/* Putting Green Presets */}
+              {/* Surface Zone Selector: Putting Green | Inner Tee | Outer Tee */}
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'green', label: 'GREEN' },
+                    { id: 'tee_inner', label: 'INNER TEE' },
+                    { id: 'tee_outer', label: 'OUTER TEE' },
+                  ] as const
+                ).map((z) => (
+                  <button
+                    key={z.id}
+                    onClick={() => setTurfZone(z.id)}
+                    className={`py-1.5 rounded-xl text-[10px] font-black cursor-pointer transition ${
+                      turfZone === z.id
+                        ? 'bg-lime-400 text-slate-950 shadow'
+                        : 'bg-slate-800/85 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    {z.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Parametric Mown Turf Presets */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="text-[10px] font-black tracking-widest text-lime-300 uppercase">
-                    PARAMETRIC MOWN GREEN
+                    PARAMETRIC MOWN · {activeZoneLabel}
                   </span>
                   <button
-                    onClick={() => onUpdateGreenTurf({ ...DEFAULT_GREEN_TURF })}
+                    onClick={() => updateActiveMown({ ...activeMownDefault })}
                     className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
                   >
                     RESET
                   </button>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {GREEN_TURF_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => onUpdateGreenTurf({ ...p.settings })}
-                      className="arcade-pill px-2.5 py-1.5 rounded-xl text-[10.5px] font-black text-lime-100 hover:brightness-115 cursor-pointer text-left arcade-text-shadow"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
+                {turfZone === 'green' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {GREEN_TURF_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        onClick={() => onUpdateGreenTurf({ ...p.settings })}
+                        className="arcade-pill px-2.5 py-1.5 rounded-xl text-[10.5px] font-black text-lime-100 hover:brightness-115 cursor-pointer text-left arcade-text-shadow"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Pattern Selector & Sliders */}
@@ -725,9 +782,9 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   {MOW_PATTERNS.map((pat) => (
                     <button
                       key={pat.id}
-                      onClick={() => onUpdateGreenTurf({ pattern: pat.id })}
+                      onClick={() => updateActiveMown({ pattern: pat.id })}
                       className={`py-1 rounded-lg text-[10px] font-black cursor-pointer transition ${
-                        greenTurf.pattern === pat.id
+                        activeMown.pattern === pat.id
                           ? 'bg-lime-500 text-slate-950'
                           : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
                       }`}
@@ -740,15 +797,15 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
                     <span>Stripe Width</span>
-                    <span>{greenTurf.stripeWidthM.toFixed(2)} m</span>
+                    <span>{activeMown.stripeWidthM.toFixed(2)} m</span>
                   </div>
                   <input
                     type="range"
                     min={0.8}
                     max={4.0}
                     step={0.05}
-                    value={greenTurf.stripeWidthM}
-                    onChange={(e) => onUpdateGreenTurf({ stripeWidthM: Number(e.target.value) })}
+                    value={activeMown.stripeWidthM}
+                    onChange={(e) => updateActiveMown({ stripeWidthM: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
@@ -756,15 +813,15 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
                     <span>Mow Angle</span>
-                    <span>{Math.round(greenTurf.mowAngleDeg)}°</span>
+                    <span>{Math.round(activeMown.mowAngleDeg)}°</span>
                   </div>
                   <input
                     type="range"
                     min={0}
                     max={180}
                     step={1}
-                    value={greenTurf.mowAngleDeg}
-                    onChange={(e) => onUpdateGreenTurf({ mowAngleDeg: Number(e.target.value) })}
+                    value={activeMown.mowAngleDeg}
+                    onChange={(e) => updateActiveMown({ mowAngleDeg: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
@@ -772,15 +829,15 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
                     <span>Stripe Contrast</span>
-                    <span>{Math.round(greenTurf.stripeContrast * 100)}%</span>
+                    <span>{Math.round(activeMown.stripeContrast * 100)}%</span>
                   </div>
                   <input
                     type="range"
                     min={0}
                     max={1}
                     step={0.02}
-                    value={greenTurf.stripeContrast}
-                    onChange={(e) => onUpdateGreenTurf({ stripeContrast: Number(e.target.value) })}
+                    value={activeMown.stripeContrast}
+                    onChange={(e) => updateActiveMown({ stripeContrast: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
@@ -788,15 +845,15 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
                     <span>Cross-Cut Blend</span>
-                    <span>{Math.round(greenTurf.crossCutBlend * 100)}%</span>
+                    <span>{Math.round(activeMown.crossCutBlend * 100)}%</span>
                   </div>
                   <input
                     type="range"
                     min={0}
                     max={1}
                     step={0.02}
-                    value={greenTurf.crossCutBlend}
-                    onChange={(e) => onUpdateGreenTurf({ crossCutBlend: Number(e.target.value) })}
+                    value={activeMown.crossCutBlend}
+                    onChange={(e) => updateActiveMown({ crossCutBlend: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
@@ -804,15 +861,15 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
                     <span>Edge Feather Softness</span>
-                    <span>{greenTurf.edgeSoftness.toFixed(2)}</span>
+                    <span>{activeMown.edgeSoftness.toFixed(2)}</span>
                   </div>
                   <input
                     type="range"
                     min={0.02}
                     max={0.28}
                     step={0.01}
-                    value={greenTurf.edgeSoftness}
-                    onChange={(e) => onUpdateGreenTurf({ edgeSoftness: Number(e.target.value) })}
+                    value={activeMown.edgeSoftness}
+                    onChange={(e) => updateActiveMown({ edgeSoftness: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
@@ -820,15 +877,15 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
                     <span>Fine Blade Micro-Grain</span>
-                    <span>{Math.round(greenTurf.bladeGrain * 100)}%</span>
+                    <span>{Math.round(activeMown.bladeGrain * 100)}%</span>
                   </div>
                   <input
                     type="range"
                     min={0}
                     max={1}
                     step={0.02}
-                    value={greenTurf.bladeGrain}
-                    onChange={(e) => onUpdateGreenTurf({ bladeGrain: Number(e.target.value) })}
+                    value={activeMown.bladeGrain}
+                    onChange={(e) => updateActiveMown({ bladeGrain: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
@@ -836,31 +893,31 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
                     <span>Mower-Lay Sheen (Normal)</span>
-                    <span>{Math.round(greenTurf.sheenNormalStrength * 100)}%</span>
+                    <span>{Math.round(activeMown.sheenNormalStrength * 100)}%</span>
                   </div>
                   <input
                     type="range"
                     min={0}
                     max={1}
                     step={0.02}
-                    value={greenTurf.sheenNormalStrength}
-                    onChange={(e) => onUpdateGreenTurf({ sheenNormalStrength: Number(e.target.value) })}
+                    value={activeMown.sheenNormalStrength}
+                    onChange={(e) => updateActiveMown({ sheenNormalStrength: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
 
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
-                    <span>Green Roughness (Matte)</span>
-                    <span>{greenTurf.roughness.toFixed(2)}</span>
+                    <span>Surface Roughness (Matte)</span>
+                    <span>{activeMown.roughness.toFixed(2)}</span>
                   </div>
                   <input
                     type="range"
                     min={0.75}
                     max={1.0}
                     step={0.01}
-                    value={greenTurf.roughness}
-                    onChange={(e) => onUpdateGreenTurf({ roughness: Number(e.target.value) })}
+                    value={activeMown.roughness}
+                    onChange={(e) => updateActiveMown({ roughness: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
@@ -870,8 +927,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     <span className="text-[10px]">Light Pass</span>
                     <input
                       type="color"
-                      value={greenTurf.lightHex}
-                      onChange={(e) => onUpdateGreenTurf({ lightHex: e.target.value })}
+                      value={activeMown.lightHex}
+                      onChange={(e) => updateActiveMown({ lightHex: e.target.value })}
                       className="w-7 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
                     />
                   </label>
@@ -879,8 +936,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     <span className="text-[10px]">Dark Pass</span>
                     <input
                       type="color"
-                      value={greenTurf.darkHex}
-                      onChange={(e) => onUpdateGreenTurf({ darkHex: e.target.value })}
+                      value={activeMown.darkHex}
+                      onChange={(e) => updateActiveMown({ darkHex: e.target.value })}
                       className="w-7 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
                     />
                   </label>

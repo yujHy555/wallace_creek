@@ -324,11 +324,14 @@ export function stepGolfBall(
 
         if (ground.surface === 'water') {
           const splashSpeed = Math.max(4, state.vel.length());
+          const surfaceHitPos = new Vector3(state.pos.x, ground.y, state.pos.z);
+          // Sink ball instantly below water surface!
+          state.pos.y = ground.y - 0.45;
           state.active = false;
           state.inWater = true;
           state.vel.set(0, 0, 0);
           events.waterHazard = true;
-          events.bounced = { surface: 'water', speedMs: splashSpeed, pos: state.pos.clone() };
+          events.bounced = { surface: 'water', speedMs: splashSpeed, pos: surfaceHitPos };
           events.stopped = true;
           break;
         }
@@ -400,11 +403,13 @@ export function stepGolfBall(
       }
       state.surface = ground.surface;
       if (ground.surface === 'water') {
+        const surfaceHitPos = new Vector3(state.pos.x, ground.y, state.pos.z);
+        state.pos.y = ground.y - 0.45;
         state.active = false;
         state.inWater = true;
         state.vel.set(0, 0, 0);
         events.waterHazard = true;
-        events.bounced = { surface: 'water', speedMs: 4, pos: state.pos.clone() };
+        events.bounced = { surface: 'water', speedMs: 4, pos: surfaceHitPos };
         events.stopped = true;
         break;
       }
@@ -440,8 +445,19 @@ export function stepGolfBall(
       state.pos.addInPlace(state.vel.scale(h));
       const nextGround = sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 2.5);
       if (nextGround.hit) {
-        state.pos.y = nextGround.y + BALL_RADIUS_M;
         state.surface = nextGround.surface;
+        if (nextGround.surface === 'water') {
+          const surfaceHitPos = new Vector3(state.pos.x, nextGround.y, state.pos.z);
+          state.pos.y = nextGround.y - 0.45;
+          state.active = false;
+          state.inWater = true;
+          state.vel.set(0, 0, 0);
+          events.waterHazard = true;
+          events.bounced = { surface: 'water', speedMs: Math.max(3, state.vel.length()), pos: surfaceHitPos };
+          events.stopped = true;
+          break;
+        }
+        state.pos.y = nextGround.y + BALL_RADIUS_M;
       }
 
       // Check if ball has come to rest

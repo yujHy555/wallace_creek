@@ -4,7 +4,6 @@ import {
   CascadedShadowGenerator,
   Color3,
   Color4,
-  Curve3,
   DefaultRenderingPipeline,
   DirectionalLight,
   DynamicTexture,
@@ -61,6 +60,8 @@ import {
   createRealisticFringeMaterial,
   DEFAULT_FRINGE_TURF,
   DEFAULT_GREEN_TURF,
+  DEFAULT_TEE_INNER_TURF,
+  DEFAULT_TEE_OUTER_TURF,
   type FringeTurfSettings,
   type GreenTurfSettings,
   type ParametricGreenRig,
@@ -301,6 +302,8 @@ export interface GameHudSnapshot {
   lighting: LightingSettings;
   postProcess: PostProcessSettings;
   greenTurf: GreenTurfSettings;
+  teeInnerTurf: GreenTurfSettings;
+  teeOuterTurf: GreenTurfSettings;
   fringeTurf: FringeTurfSettings;
   minimap: MinimapData | null;
   ballXZ: { x: number; z: number };
@@ -367,8 +370,12 @@ export class WallaceCreekEngine {
   private lensStreakTex: DynamicTexture | null = null;
   private cloudMeshes: AbstractMesh[] = [];
   private greenTurfRig: ParametricGreenRig | null = null;
+  private teeInnerTurfRig: ParametricGreenRig | null = null;
+  private teeOuterTurfRig: ParametricGreenRig | null = null;
   private fringeTurfRig: RealisticFringeRig | null = null;
   private greenTurf: GreenTurfSettings = { ...DEFAULT_GREEN_TURF };
+  private teeInnerTurf: GreenTurfSettings = { ...DEFAULT_TEE_INNER_TURF };
+  private teeOuterTurf: GreenTurfSettings = { ...DEFAULT_TEE_OUTER_TURF };
   private fringeTurf: FringeTurfSettings = { ...DEFAULT_FRINGE_TURF };
   private lighting: LightingSettings = { ...TIME_OF_DAY_PRESETS[1].settings };
   private postProcess: PostProcessSettings = { ...DEFAULT_POST_PROCESS };
@@ -792,6 +799,18 @@ export class WallaceCreekEngine {
   public updateGreenTurf(partial: Partial<GreenTurfSettings>): void {
     this.greenTurf = { ...this.greenTurf, ...partial };
     this.greenTurfRig?.update(this.greenTurf);
+    this.pushHudSnapshot(true);
+  }
+
+  public updateTeeInnerTurf(partial: Partial<GreenTurfSettings>): void {
+    this.teeInnerTurf = { ...this.teeInnerTurf, ...partial };
+    this.teeInnerTurfRig?.update(this.teeInnerTurf);
+    this.pushHudSnapshot(true);
+  }
+
+  public updateTeeOuterTurf(partial: Partial<GreenTurfSettings>): void {
+    this.teeOuterTurf = { ...this.teeOuterTurf, ...partial };
+    this.teeOuterTurfRig?.update(this.teeOuterTurf);
     this.pushHudSnapshot(true);
   }
 
@@ -1423,6 +1442,8 @@ export class WallaceCreekEngine {
       this.occludableProps = [];
       this.cloudMeshes = [];
       const greenMeshes: AbstractMesh[] = [];
+      const teeInnerMeshes: AbstractMesh[] = [];
+      const teeOuterMeshes: AbstractMesh[] = [];
       const fringeMeshes: AbstractMesh[] = [];
       let teeBallSource: AbstractMesh | null = null;
       let flagMesh: AbstractMesh | null = null;
@@ -1571,10 +1592,14 @@ export class WallaceCreekEngine {
               }
             }
           } else {
-            // Collect green & fringe for Parametric Mown Green + Realistic CC0 1K Fringe PBR; restore Blender palette on other terrain!
+            // Collect green, tee boxes & fringe for Parametric Mown Turf PBR + CC0 1K Fringe PBR!
             const lowerMat = matName.toLowerCase();
             if (lowerMat === 'green') {
               greenMeshes.push(mesh);
+            } else if (lowerMat === 'tee_box_inner') {
+              teeInnerMeshes.push(mesh);
+            } else if (lowerMat === 'tee_box_outer') {
+              teeOuterMeshes.push(mesh);
             } else if (lowerMat === 'fringe') {
               fringeMeshes.push(mesh);
             } else {
@@ -1633,10 +1658,18 @@ export class WallaceCreekEngine {
         }
       }
 
-      // Build Parametric Mown Putting Green PBR & Realistic CC0 1K Fine Grass Fringe PBR!
+      // Build Parametric Mown Putting Green, Inner Tee Box & Outer Tee Box PBR + Realistic CC0 1K Fine Grass Fringe PBR!
       if (greenMeshes.length > 0) {
         this.greenTurfRig?.dispose();
-        this.greenTurfRig = createParametricGreenMaterial(this.scene, greenMeshes, this.greenTurf);
+        this.greenTurfRig = createParametricGreenMaterial(this.scene, greenMeshes, this.greenTurf, 'green');
+      }
+      if (teeInnerMeshes.length > 0) {
+        this.teeInnerTurfRig?.dispose();
+        this.teeInnerTurfRig = createParametricGreenMaterial(this.scene, teeInnerMeshes, this.teeInnerTurf, 'tee_inner');
+      }
+      if (teeOuterMeshes.length > 0) {
+        this.teeOuterTurfRig?.dispose();
+        this.teeOuterTurfRig = createParametricGreenMaterial(this.scene, teeOuterMeshes, this.teeOuterTurf, 'tee_outer');
       }
       if (fringeMeshes.length > 0) {
         this.fringeTurfRig?.dispose();
@@ -2042,7 +2075,8 @@ export class WallaceCreekEngine {
   }
 
   private prepareForNextShot(startFlyover: boolean): void {
-    // Always clear any previous shot tracer before lining up the next shot or re-hitting!
+    // Always restore ball visibility (in case previous shot sank into water hazard!) & clear previous tracer!
+    this.golfBallMesh.isVisible = true;
     this.clearShotTracer();
     this.meterPower01 = 0;
     this.meterLockedPower01 = null;
@@ -2954,12 +2988,12 @@ export class WallaceCreekEngine {
     const visScale = Math.max(1.0, Math.min(2.6, 1.0 + (camDist - 8) * 0.04));
     this.golfBallMesh.scaling.setAll(visScale);
 
-    // Continuous smooth ball tracer: tracks through flight, bounces, green/fairway roll & putts until ball stops while in play!
+    // Continuous fluid TopTracer: appends locked smooth physics samples behind ball with ZERO pulsing or spline whip!
     if (!this.ballState.inWater && !this.ballState.outOfBounds) {
       const tracerPt = this.ballState.rolling
         ? new Vector3(this.ballState.pos.x, this.ballState.pos.y + 0.012, this.ballState.pos.z)
         : this.ballState.pos.clone();
-      const minStepSq = this.ballState.rolling ? 0.055 : 1.35;
+      const minStepSq = this.ballState.rolling ? 0.012 : 0.14; // ~0.11m roll / ~0.37m flight locked samples!
       const lastPt = this.tracerPoints[this.tracerPoints.length - 1];
       if (!lastPt || Vector3.DistanceSquared(lastPt, tracerPt) >= minStepSq) {
         this.tracerPoints.push(tracerPt);
@@ -3018,7 +3052,12 @@ export class WallaceCreekEngine {
 
     if (events.waterHazard || this.ballState.outOfBounds) {
       if (events.waterHazard) {
-        this.stylizedWater?.triggerSplash(this.ballState.pos);
+        const splashPos = events.bounced?.pos ?? new Vector3(this.ballState.pos.x, this.waterLevelY, this.ballState.pos.z);
+        this.stylizedWater?.triggerSplash(splashPos);
+        // Sink ball instantaneously beneath the water surface inside the splash ripples!
+        this.ballState.pos.y = this.waterLevelY - 0.5;
+        this.golfBallMesh.position.copyFrom(this.ballState.pos);
+        this.golfBallMesh.isVisible = false;
       }
       this.phase = 'settling';
       this.settleTimer = 1.65;
@@ -3294,66 +3333,77 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Generates a mathematically smooth, arc-length resampled 128-point Catmull-Rom parabolic curve
-   * and updates a single persistent GPU tube mesh in-place (ZERO jagged kinks, ZERO stutter!).
+   * Fluid, Zero-Pulse Broadcast TopTracer Tube:
+   * Already-passed trail rings stay 100% locked in 3D world space (never sliding or pushing forward!),
+   * while ONLY the leading tip glides seamlessly behind the moving golf ball through flight, bounce & roll!
    */
   private rebuildShotTracerMesh(liveTipPos?: Vector3): void {
-    const ctrlPts = this.tracerPoints.slice();
+    const MAX_RINGS = 320;
+
+    // Trim oldest samples gently only on extraordinarily long multi-bounce shots (> MAX_RINGS - 2)
+    while (this.tracerPoints.length > MAX_RINGS - 2) {
+      // Collapse every 2nd oldest point in the first half so start & end stay anchored cleanly
+      const compacted: Vector3[] = [this.tracerPoints[0]];
+      for (let i = 1; i < this.tracerPoints.length - 1; i += 2) {
+        compacted.push(this.tracerPoints[i]);
+      }
+      compacted.push(this.tracerPoints[this.tracerPoints.length - 1]);
+      this.tracerPoints = compacted;
+    }
+
+    const activePts: Vector3[] = this.tracerPoints.slice();
     if (liveTipPos) {
-      const last = ctrlPts[ctrlPts.length - 1];
-      if (!last || Vector3.DistanceSquared(last, liveTipPos) > 0.02) {
-        ctrlPts.push(liveTipPos.clone());
+      const last = activePts[activePts.length - 1];
+      if (!last || Vector3.DistanceSquared(last, liveTipPos) > 0.0004) {
+        activePts.push(liveTipPos.clone());
       }
     }
-    if (ctrlPts.length < 2) return;
-    if (Vector3.DistanceSquared(ctrlPts[0], ctrlPts[ctrlPts.length - 1]) < 0.01) return;
+    const activeCount = activePts.length;
+    if (activeCount < 2) return;
+    if (Vector3.DistanceSquared(activePts[0], activePts[activeCount - 1]) < 0.005) return;
 
-    const SAMPLES = 160;
-    let densePts: Vector3[];
-    if (ctrlPts.length === 2) {
-      densePts = [];
-      for (let i = 0; i < SAMPLES; i++) {
-        densePts.push(Vector3.Lerp(ctrlPts[0], ctrlPts[1], i / (SAMPLES - 1)));
-      }
-    } else {
-      // Smooth Catmull-Rom spline with high subdivision, then evenly resampled by arc length!
-      const rawSpline = Curve3.CreateCatmullRomSpline(ctrlPts, 10, false).getPoints();
-      const cumLen: number[] = [0];
-      for (let i = 1; i < rawSpline.length; i++) {
-        cumLen.push(cumLen[i - 1] + Vector3.Distance(rawSpline[i - 1], rawSpline[i]));
-      }
-      const totalLen = cumLen[cumLen.length - 1];
-      if (totalLen < 0.05) return;
+    // Build fixed-length ring path:
+    // Rings [0 .. activeCount-1] stay 100% FROZEN at their exact world trail positions (zero pulsing!),
+    // and unused rings [activeCount .. MAX_RINGS-1] sit collapsed cleanly at the live tip with radius 0!
+    const tip = activePts[activeCount - 1];
+    const prev = activePts[activeCount - 2];
+    const tipDir = tip.subtract(prev);
+    const tipDirLen = tipDir.length();
+    const tinyStep = tipDirLen > 1e-4 ? tipDir.scale(0.0002 / tipDirLen) : new Vector3(0, 0, -0.0002);
 
-      densePts = new Array(SAMPLES);
-      let seg = 0;
-      for (let i = 0; i < SAMPLES; i++) {
-        const targetDist = (i / (SAMPLES - 1)) * totalLen;
-        while (seg < cumLen.length - 2 && cumLen[seg + 1] < targetDist) {
-          seg++;
-        }
-        const segLen = Math.max(1e-6, cumLen[seg + 1] - cumLen[seg]);
-        const frac = (targetDist - cumLen[seg]) / segLen;
-        densePts[i] = Vector3.Lerp(rawSpline[seg], rawSpline[seg + 1], frac);
-      }
+    const path: Vector3[] = new Array(MAX_RINGS);
+    const radii: number[] = new Array(MAX_RINGS);
+
+    // Sleek tracer diameter strictly slightly smaller than golf ball diameter (42.67mm -> ~34mm tube!)
+    const fullRadius = BALL_RADIUS_M * 0.8;
+    const tailRadius = BALL_RADIUS_M * 0.3;
+
+    let cumDist = 0;
+    for (let i = 0; i < activeCount; i++) {
+      const pt = activePts[i];
+      if (i > 0) cumDist += Vector3.Distance(activePts[i - 1], pt);
+      path[i] = pt;
+      // Smooth world-metre ramp ONLY over first 4.5m from tee (never shifts as ball flies further!)
+      const startRamp = Math.min(1, cumDist / 4.5);
+      // Slight sleek taper right at the leading tip entering the back of the ball
+      const isTip = i === activeCount - 1;
+      radii[i] = (tailRadius + (fullRadius - tailRadius) * startRamp) * (isTip ? 0.82 : 1.0);
     }
-
-    // Sleek shot tracer radius strictly slightly smaller than the real golf ball radius (0.0213m)!
-    const maxTracerRadius = BALL_RADIUS_M * 0.82; // ~0.0175m radius (35mm diameter vs 42.67mm ball!)
-    const minTracerRadius = BALL_RADIUS_M * 0.32;
+    for (let i = activeCount; i < MAX_RINGS; i++) {
+      // Degenerate zero-radius tail parked cleanly at live tip so GPU tube vertex count stays fixed!
+      path[i] = tip.add(tinyStep.scale(i - activeCount + 1));
+      radii[i] = 0.0001;
+    }
 
     if (!this.tracerMesh) {
       this.tracerMesh = MeshBuilder.CreateTube(
         'shotTracerTube',
         {
-          path: densePts,
-          tessellation: 12,
+          path,
+          tessellation: 10,
           updatable: true,
-          radiusFunction: (i) => {
-            const t = i / (SAMPLES - 1);
-            return minTracerRadius + (maxTracerRadius - minTracerRadius) * Math.pow(t, 0.7);
-          },
-          cap: Mesh.CAP_END,
+          radiusFunction: (i) => radii[i] ?? 0.0001,
+          cap: Mesh.NO_CAP,
         },
         this.scene,
       );
@@ -3361,12 +3411,9 @@ export class WallaceCreekEngine {
       this.tracerMesh.isPickable = false;
     } else {
       MeshBuilder.CreateTube('shotTracerTube', {
-        path: densePts,
+        path,
         instance: this.tracerMesh,
-        radiusFunction: (i) => {
-          const t = i / (SAMPLES - 1);
-          return minTracerRadius + (maxTracerRadius - minTracerRadius) * Math.pow(t, 0.7);
-        },
+        radiusFunction: (i) => radii[i] ?? 0.0001,
       });
     }
   }
@@ -3532,6 +3579,8 @@ export class WallaceCreekEngine {
       lighting: { ...this.lighting },
       postProcess: { ...this.postProcess },
       greenTurf: { ...this.greenTurf },
+      teeInnerTurf: { ...this.teeInnerTurf },
+      teeOuterTurf: { ...this.teeOuterTurf },
       fringeTurf: { ...this.fringeTurf },
       minimap: this.minimapData,
       ballXZ: { x: this.ballState.pos.x, z: this.ballState.pos.z },
@@ -3556,6 +3605,8 @@ export class WallaceCreekEngine {
     this.greenGrid.dispose();
     this.turfImpactFx.dispose();
     this.greenTurfRig?.dispose();
+    this.teeInnerTurfRig?.dispose();
+    this.teeOuterTurfRig?.dispose();
     this.fringeTurfRig?.dispose();
     this.stylizedWater?.dispose();
     this.lensFlareSystem?.dispose();

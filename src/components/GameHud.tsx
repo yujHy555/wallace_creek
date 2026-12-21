@@ -64,6 +64,8 @@ interface GameHudProps {
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
   onUpdatePostProcess: (partial: Partial<PostProcessSettings>) => void;
   onUpdateGreenTurf: (partial: Partial<GreenTurfSettings>) => void;
+  onUpdateTeeInnerTurf: (partial: Partial<GreenTurfSettings>) => void;
+  onUpdateTeeOuterTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateFringeTurf: (partial: Partial<FringeTurfSettings>) => void;
   onToggleGreenInspect: () => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
@@ -134,6 +136,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUpdateLighting,
   onUpdatePostProcess,
   onUpdateGreenTurf,
+  onUpdateTeeInnerTurf,
+  onUpdateTeeOuterTurf,
   onUpdateFringeTurf,
   onToggleGreenInspect,
   onUpdateWind,
@@ -168,6 +172,8 @@ export const GameHud: React.FC<GameHudProps> = ({
     lighting,
     postProcess,
     greenTurf,
+    teeInnerTurf,
+    teeOuterTurf,
     fringeTurf,
     windSpeedMs,
     windDirDeg,
@@ -256,6 +262,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         lighting={lighting}
         postProcess={postProcess}
         greenTurf={greenTurf}
+        teeInnerTurf={teeInnerTurf}
+        teeOuterTurf={teeOuterTurf}
         fringeTurf={fringeTurf}
         cameraMode={cameraMode}
         windSpeedMs={windSpeedMs}
@@ -265,6 +273,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         onUpdateLighting={onUpdateLighting}
         onUpdatePostProcess={onUpdatePostProcess}
         onUpdateGreenTurf={onUpdateGreenTurf}
+        onUpdateTeeInnerTurf={onUpdateTeeInnerTurf}
+        onUpdateTeeOuterTurf={onUpdateTeeOuterTurf}
         onUpdateFringeTurf={onUpdateFringeTurf}
         onToggleGreenInspect={onToggleGreenInspect}
         onUpdateWind={onUpdateWind}
