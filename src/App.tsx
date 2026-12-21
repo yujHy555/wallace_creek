@@ -14,6 +14,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   phase: 'loading',
   loadProgress: 5,
   loadMessage: 'Booting Wallace Creek 3D Engine...',
+  presetLoadingLabel: null,
   hole: WALLACE_CREEK_COURSE[0],
   holeDistanceM: 128,
   strokeNumber: 1,
@@ -235,7 +236,7 @@ export function App() {
         onMulligan={() => engineRef.current?.mulligan()}
         onResetHole={() => engineRef.current?.resetHole(false)}
         onToggleMute={() => engineRef.current?.toggleMute()}
-        onApplyPreset={(id: HdriPresetId) => engineRef.current?.applyTimeOfDayPreset(id)}
+        onApplyPreset={(id: HdriPresetId) => void engineRef.current?.applyTimeOfDayPreset(id)}
         onUpdateLighting={(p: Partial<LightingSettings>) => engineRef.current?.updateLighting(p)}
         onUpdateWind={(spd, dir) => engineRef.current?.setWind(spd, dir)}
       />

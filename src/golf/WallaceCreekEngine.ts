@@ -200,6 +200,8 @@ export interface GameHudSnapshot {
   phase: GamePhase;
   loadProgress: number;
   loadMessage: string;
+  /** Non-null while switching 2K Time-of-Day HDRI presets so nothing pops in individually */
+  presetLoadingLabel: string | null;
   hole: HoleDefinition;
   holeDistanceM: number;
   strokeNumber: number;
@@ -332,6 +334,9 @@ export class WallaceCreekEngine {
   private tracerPoints: Vector3[] = [];
   private greenGrid: GreenBreakGrid;
   private stylizedWater: StylizedWaterRig | null = null;
+  private waterLevelY = -16.65;
+  private hasWaterPlane = false;
+  private presetLoadingLabel: string | null = null;
 
   // Gameplay State
   private phase: GamePhase = 'loading';
@@ -912,14 +917,34 @@ export class WallaceCreekEngine {
     this.hdrReadyPromise = Promise.all([iblReady, domeReady]).then(() => undefined);
   }
 
-  public applyTimeOfDayPreset(presetId: HdriPresetId): void {
+  public async applyTimeOfDayPreset(presetId: HdriPresetId): Promise<void> {
     const cfg = TIME_OF_DAY_PRESETS.find((p) => p.id === presetId);
     if (!cfg) return;
     const presetChanged = cfg.id !== this.lighting.hdriPreset;
     this.lighting = { ...cfg.settings };
+
     if (presetChanged) {
+      // Show preloader overlay until BOTH the 2K sky dome & IBL cubemap + GPU shaders are 100% ready!
+      this.presetLoadingLabel = `Loading ${cfg.label}...`;
+      this.pushHudSnapshot(true);
+
       this.loadHdriPreset(cfg.id);
+      await this.hdrReadyPromise;
+      if (this.disposed) return;
+
+      this.applyLightingSettings();
+      await this.scene.whenReadyAsync(true);
+      if (this.disposed) return;
+
+      // Warm up 2 full GPU frames behind the preloader so reveal is instantaneous with zero pop-in
+      this.scene.render();
+      this.scene.render();
+
+      this.presetLoadingLabel = null;
+      this.pushHudSnapshot(true);
+      return;
     }
+
     this.applyLightingSettings();
     this.pushHudSnapshot(true);
   }
@@ -1167,29 +1192,42 @@ export class WallaceCreekEngine {
             const bb = mesh.getBoundingInfo().boundingBox;
 
             if (surface === 'water') {
-              // Hide the old static water plane (keeping it as an invisible exact water hazard collider!)
+              // Hide old static water plane; use our VISIBLE stylized water mesh as the real water collider + exact waterline guard!
               mesh.isVisible = false;
+              mesh.isPickable = false;
+              this.waterLevelY = bb.maximumWorld.y;
+              this.hasWaterPlane = true;
               if (!this.stylizedWater) {
                 const waterCenter = bb.centerWorld.clone();
                 const waterW = Math.max(180, bb.maximumWorld.x - bb.minimumWorld.x + 80);
                 const waterD = Math.max(240, bb.maximumWorld.z - bb.minimumWorld.z + 100);
                 this.stylizedWater = createStylizedWater(
                   this.scene,
-                  new Vector3(waterCenter.x, bb.maximumWorld.y, waterCenter.z),
+                  new Vector3(waterCenter.x, this.waterLevelY, waterCenter.z),
                   waterW,
                   waterD,
                 );
+                this.stylizedWater.mesh.isPickable = true;
+                const wbb = this.stylizedWater.mesh.getBoundingInfo().boundingBox;
+                this.pickableSurfaces.push({
+                  mesh: this.stylizedWater.mesh,
+                  surface: 'water',
+                  minX: wbb.minimumWorld.x - 2,
+                  maxX: wbb.maximumWorld.x + 2,
+                  minZ: wbb.minimumWorld.z - 2,
+                  maxZ: wbb.maximumWorld.z + 2,
+                });
               }
+            } else {
+              this.pickableSurfaces.push({
+                mesh,
+                surface,
+                minX: bb.minimumWorld.x - 1,
+                maxX: bb.maximumWorld.x + 1,
+                minZ: bb.minimumWorld.z - 1,
+                maxZ: bb.maximumWorld.z + 1,
+              });
             }
-
-            this.pickableSurfaces.push({
-              mesh,
-              surface,
-              minX: bb.minimumWorld.x - 1,
-              maxX: bb.maximumWorld.x + 1,
-              minZ: bb.minimumWorld.z - 1,
-              maxZ: bb.maximumWorld.z + 1,
-            });
             // Bridge & terrain banks also cast realistic self/ground shadows!
             if (this.shadowGen && (surface === 'bridge' || surface === 'banks')) {
               this.shadowGen.addShadowCaster(mesh, false);
@@ -1533,6 +1571,13 @@ export class WallaceCreekEngine {
         bestSurface = entry.surface;
         hitAny = true;
       }
+    }
+
+    // Waterline guarantee: if terrain at (x,z) sits below the creek waterline, it is always water (never bounces on submerged creek bed!)
+    if (hitAny && this.hasWaterPlane && bestSurface !== 'water' && bestSurface !== 'bridge' && bestY <= this.waterLevelY + 0.04) {
+      bestSurface = 'water';
+      bestY = this.waterLevelY;
+      bestNormal = Vector3.Up();
     }
 
     return {
@@ -3008,6 +3053,7 @@ export class WallaceCreekEngine {
       phase: this.phase,
       loadProgress: this.loadProgress,
       loadMessage: this.loadMessage,
+      presetLoadingLabel: this.presetLoadingLabel,
       hole: this.currentHole,
       holeDistanceM: this.holeDistanceM,
       strokeNumber: this.strokeNumber,

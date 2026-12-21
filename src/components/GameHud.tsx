@@ -134,6 +134,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     phase,
     loadProgress,
     loadMessage,
+    presetLoadingLabel,
     hole,
     holeDistanceM,
     strokeNumber,
@@ -257,6 +258,21 @@ export const GameHud: React.FC<GameHudProps> = ({
         onUpdateLighting={onUpdateLighting}
         onUpdateWind={onUpdateWind}
       />
+
+      {/* === TIME-OF-DAY 2K HDRI PRESET PRELOADER OVERLAY (ZERO POP-IN!) === */}
+      {presetLoadingLabel && phase !== 'loading' && (
+        <div className="fixed inset-0 z-[60] pointer-events-auto flex flex-col items-center justify-center bg-slate-950/88 backdrop-blur-md text-white px-6">
+          <div className="arcade-card rounded-3xl px-8 py-6 flex flex-col items-center gap-3 shadow-2xl max-w-sm w-full text-center">
+            <div className="w-10 h-10 rounded-full border-4 border-sky-200/30 border-t-yellow-300 animate-spin" />
+            <div className="text-lg font-black tracking-wide text-yellow-300 arcade-text-shadow">
+              {presetLoadingLabel}
+            </div>
+            <div className="text-xs font-bold text-sky-100">
+              Preparing 2K HDRI Sky Dome & Linked Sun Lighting...
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* === LOADING OVERLAY === */}
       {phase === 'loading' && (
