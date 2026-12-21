@@ -23,7 +23,13 @@ import {
   X,
 } from 'lucide-react';
 import { SURFACE_PHYSICS, WALLACE_CREEK_COURSE } from '../golf/courseManifest';
-import type { GameHudSnapshot, LightingSettings } from '../golf/WallaceCreekEngine';
+import {
+  TIME_OF_DAY_PRESETS,
+  type GameHudSnapshot,
+  type HdriPresetId,
+  type LightingSettings,
+} from '../golf/WallaceCreekEngine';
+import { DevZonePanel } from './DevZonePanel';
 import { HoleMinimap } from './HoleMinimap';
 import { MainMenu } from './MainMenu';
 import { SwingMeter } from './SwingMeter';
@@ -52,6 +58,7 @@ interface GameHudProps {
   onMulligan: () => void;
   onResetHole: () => void;
   onToggleMute: () => void;
+  onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
 }
@@ -116,6 +123,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onMulligan,
   onResetHole,
   onToggleMute,
+  onApplyPreset,
   onUpdateLighting,
   onUpdateWind,
 }) => {
@@ -239,20 +247,16 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <>
-      {/* === ALWAYS-ON-SCREEN GAME-ART FPS INDICATOR === */}
-      <div
-        className="fixed top-2 left-1/2 -translate-x-1/2 z-50 pointer-events-none select-none arcade-pill px-3 py-0.5 rounded-full flex items-center gap-1.5 text-[11px] font-black tracking-wider arcade-text-shadow"
-        title="Live Real-Time Frame Rate"
-      >
-        <span
-          className={`w-2 h-2 rounded-full ${
-            fps >= 90 ? 'bg-lime-400' : fps >= 55 ? 'bg-yellow-300' : 'bg-rose-400'
-          }`}
-        />
-        <span className={fps >= 90 ? 'text-lime-300' : fps >= 55 ? 'text-yellow-300' : 'text-rose-300'}>
-          {fps} FPS
-        </span>
-      </div>
+      {/* === ALWAYS-ON FPS + COLLAPSIBLE LIVE DEV ZONE PANEL === */}
+      <DevZonePanel
+        lighting={lighting}
+        windSpeedMs={windSpeedMs}
+        windDirDeg={windDirDeg}
+        fps={fps}
+        onApplyPreset={onApplyPreset}
+        onUpdateLighting={onUpdateLighting}
+        onUpdateWind={onUpdateWind}
+      />
 
       {/* === LOADING OVERLAY === */}
       {phase === 'loading' && (
@@ -999,27 +1003,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <Sun className="w-4 h-4" />
                   2K HDRI DOME + SUN-LINKED LIGHTING
                 </div>
-                <div className="flex gap-1.5 mb-3">
-                  <button
-                    onClick={() => onUpdateLighting({ hdriPreset: 'puresky_2k' })}
-                    className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-black cursor-pointer transition ${
-                      lighting.hdriPreset === 'puresky_2k'
-                        ? 'arcade-btn-gold text-white arcade-text-shadow'
-                        : 'arcade-pill text-sky-100 opacity-80 hover:opacity-100'
-                    }`}
-                  >
-                    2K ALPINE PURESKY
-                  </button>
-                  <button
-                    onClick={() => onUpdateLighting({ hdriPreset: 'anime_sky' })}
-                    className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-black cursor-pointer transition ${
-                      lighting.hdriPreset === 'anime_sky'
-                        ? 'arcade-btn-gold text-white arcade-text-shadow'
-                        : 'arcade-pill text-sky-100 opacity-80 hover:opacity-100'
-                    }`}
-                  >
-                    ANIME SKY
-                  </button>
+                <div className="flex flex-wrap gap-1.5 mb-3">
+                  {TIME_OF_DAY_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => onApplyPreset(p.id)}
+                      className={`py-1.5 px-2.5 rounded-xl text-[10px] font-black cursor-pointer transition ${
+                        lighting.hdriPreset === p.id
+                          ? 'arcade-btn-gold text-white arcade-text-shadow'
+                          : 'arcade-pill text-sky-100 opacity-85 hover:opacity-100'
+                      }`}
+                    >
+                      {p.label.replace(' (2K)', '').replace(' (4K)', '')}
+                    </button>
+                  ))}
                 </div>
                 <div className="space-y-3 text-xs font-bold">
                   <label className="block">

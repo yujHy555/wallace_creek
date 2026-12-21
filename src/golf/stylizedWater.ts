@@ -122,7 +122,7 @@ void main() {
 
 export interface StylizedWaterRig {
   mesh: Mesh;
-  update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3) => void;
+  update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3, fogColor?: Color3, fogDensity?: number) => void;
   dispose: () => void;
 }
 
@@ -178,10 +178,12 @@ export function createStylizedWater(
 
   return {
     mesh,
-    update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3) => {
+    update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3, fogColor?: Color3, fogDensity?: number) => {
       mat.setFloat('uTime', timeSec);
       mat.setVector3('uSunDir', sunDir);
       mat.setVector3('uCameraPos', cameraPos);
+      if (fogColor) mat.setColor3('uFogColor', fogColor);
+      if (fogDensity !== undefined) mat.setFloat('uFogDensity', fogDensity);
     },
     dispose: () => {
       mat.dispose();

@@ -68,16 +68,116 @@ export type GamePhase =
 
 export type CameraMode = 'address' | 'scout' | 'putting';
 
-export type HdriPresetId = 'puresky_2k' | 'anime_sky';
+export type HdriPresetId = 'morning' | 'puresky_2k' | 'golden' | 'sunset' | 'anime_sky';
 
 export interface LightingSettings {
   hdriPreset: HdriPresetId;
+  /** Time of day in decimal hours (6.0 = 06:00 Dawn .. 12.5 = Noon .. 19.0 = Sunset) */
+  timeOfDayHour: number;
   sunAzimuthDeg: number;
   sunElevationDeg: number;
   sunIntensity: number;
   hdriIntensity: number;
   exposure: number;
+  fogDensity: number;
 }
+
+export interface TimeOfDayPresetConfig {
+  id: HdriPresetId;
+  label: string;
+  clockLabel: string;
+  hdrUrl: string;
+  settings: LightingSettings;
+  fogHex: string;
+}
+
+export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
+  {
+    id: 'morning',
+    label: 'Morning Mist (2K)',
+    clockLabel: '07:30',
+    hdrUrl: '/assets/hdri/wallace_morning_2k.hdr',
+    fogHex: '#c6dff2',
+    settings: {
+      hdriPreset: 'morning',
+      timeOfDayHour: 7.5,
+      sunAzimuthDeg: 118,
+      sunElevationDeg: 19,
+      sunIntensity: 2.95,
+      hdriIntensity: 0.9,
+      exposure: 1.05,
+      fogDensity: 0.00145,
+    },
+  },
+  {
+    id: 'puresky_2k',
+    label: 'Midday PureSky (2K)',
+    clockLabel: '12:30',
+    hdrUrl: '/assets/hdri/wallace_puresky_2k.hdr',
+    fogHex: '#8bd3fa',
+    settings: {
+      hdriPreset: 'puresky_2k',
+      timeOfDayHour: 12.5,
+      sunAzimuthDeg: 172,
+      sunElevationDeg: 40,
+      sunIntensity: 3.45,
+      hdriIntensity: 0.82,
+      exposure: 1.04,
+      fogDensity: 0.00095,
+    },
+  },
+  {
+    id: 'golden',
+    label: 'Golden Hour (2K)',
+    clockLabel: '17:15',
+    hdrUrl: '/assets/hdri/wallace_golden_2k.hdr',
+    fogHex: '#eab984',
+    settings: {
+      hdriPreset: 'golden',
+      timeOfDayHour: 17.25,
+      sunAzimuthDeg: 238,
+      sunElevationDeg: 17,
+      sunIntensity: 3.2,
+      hdriIntensity: 0.78,
+      exposure: 1.06,
+      fogDensity: 0.00125,
+    },
+  },
+  {
+    id: 'sunset',
+    label: 'Alpine Sunset (2K)',
+    clockLabel: '18:45',
+    hdrUrl: '/assets/hdri/wallace_sunset_2k.hdr',
+    fogHex: '#d99384',
+    settings: {
+      hdriPreset: 'sunset',
+      timeOfDayHour: 18.75,
+      sunAzimuthDeg: 266,
+      sunElevationDeg: 10,
+      sunIntensity: 2.75,
+      hdriIntensity: 0.86,
+      exposure: 1.08,
+      fogDensity: 0.00135,
+    },
+  },
+  {
+    id: 'anime_sky',
+    label: 'Anime Sky (4K)',
+    clockLabel: '11:00',
+    hdrUrl: '/assets/hdri/animestyled_hdr.hdr',
+    fogHex: '#8cd6ff',
+    settings: {
+      hdriPreset: 'anime_sky',
+      timeOfDayHour: 11.0,
+      sunAzimuthDeg: 168,
+      sunElevationDeg: 36,
+      sunIntensity: 3.35,
+      hdriIntensity: 0.76,
+      exposure: 1.05,
+      fogDensity: 0.00085,
+    },
+  },
+];
 
 export interface MinimapData {
   gridSize: number;
@@ -195,14 +295,7 @@ export class WallaceCreekEngine {
   private skyDomeTex: RawTexture | null = null;
   private skyDomeMat: StandardMaterial | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
-  private lighting: LightingSettings = {
-    hdriPreset: 'puresky_2k',
-    sunAzimuthDeg: 172,
-    sunElevationDeg: 38,
-    sunIntensity: 3.45,
-    hdriIntensity: 0.82,
-    exposure: 1.04,
-  };
+  private lighting: LightingSettings = { ...TIME_OF_DAY_PRESETS[1].settings };
 
   // Hole & Course Geometry
   private currentHole: HoleDefinition = WALLACE_CREEK_COURSE[0];
@@ -699,10 +792,8 @@ export class WallaceCreekEngine {
   }
 
   private loadHdriPreset(preset: HdriPresetId): void {
-    const url =
-      preset === 'anime_sky'
-        ? '/assets/hdri/animestyled_hdr.hdr'
-        : '/assets/hdri/wallace_puresky_2k.hdr';
+    const cfg = TIME_OF_DAY_PRESETS.find((p) => p.id === preset) ?? TIME_OF_DAY_PRESETS[1];
+    const url = cfg.hdrUrl;
 
     if (this.skybox) {
       this.skybox.dispose();
@@ -743,7 +834,7 @@ export class WallaceCreekEngine {
       iblReady = Promise.resolve();
     }
 
-    // 2. Decode full-resolution 2K HDRI equirectangular pixels directly into a smooth lossless
+    // 2. Decode full-resolution 2K/4K HDRI equirectangular pixels directly into a smooth lossless
     //    trilinear RawTexture sky sphere — ZERO PMREM blockiness, ZERO cubemap seams, ZERO banding!
     const domeReady = (async () => {
       try {
@@ -756,8 +847,7 @@ export class WallaceCreekEngine {
         const w = info.width;
         const h = info.height;
         const rgba = new Uint8Array(w * h * 4);
-        // Smooth Reinhard-Filmic exposure curve preserving vibrant crisp clouds & smooth sky gradients
-        const expGain = preset === 'puresky_2k' ? 1.15 : 1.05;
+        const expGain = preset === 'sunset' ? 1.32 : preset === 'golden' ? 1.22 : preset === 'morning' ? 1.18 : 1.12;
         const invGamma = 1 / 2.2;
 
         for (let i = 0, p = 0; i < w * h; i++, p += 3) {
@@ -765,7 +855,6 @@ export class WallaceCreekEngine {
           const gLin = Math.max(0, floats[p + 1] * expGain);
           const bLin = Math.max(0, floats[p + 2] * expGain);
 
-          // Smooth shoulder tonemap so bright clouds stay silky with zero harsh clipping
           const rTm = rLin / (1 + rLin * 0.42);
           const gTm = gLin / (1 + gLin * 0.42);
           const bTm = bLin / (1 + bLin * 0.42);
@@ -814,7 +903,6 @@ export class WallaceCreekEngine {
         dome.rotation.y = (this.lighting.sunAzimuthDeg * Math.PI) / 180;
         this.skybox = dome;
       } catch {
-        // Fallback to default skybox if fetch fails
         if (this.hdrTex && !this.skybox) {
           this.skybox = this.scene.createDefaultSkybox(this.hdrTex, true, 1500, 0.0);
         }
@@ -824,9 +912,31 @@ export class WallaceCreekEngine {
     this.hdrReadyPromise = Promise.all([iblReady, domeReady]).then(() => undefined);
   }
 
+  public applyTimeOfDayPreset(presetId: HdriPresetId): void {
+    const cfg = TIME_OF_DAY_PRESETS.find((p) => p.id === presetId);
+    if (!cfg) return;
+    const presetChanged = cfg.id !== this.lighting.hdriPreset;
+    this.lighting = { ...cfg.settings };
+    if (presetChanged) {
+      this.loadHdriPreset(cfg.id);
+    }
+    this.applyLightingSettings();
+    this.pushHudSnapshot(true);
+  }
+
   public updateLighting(partial: Partial<LightingSettings>): void {
     const presetChanged = partial.hdriPreset && partial.hdriPreset !== this.lighting.hdriPreset;
-    this.lighting = { ...this.lighting, ...partial };
+    const next = { ...this.lighting, ...partial };
+
+    // If Time-of-Day slider moved, compute realistic linked solar elevation & azimuth arc!
+    if (partial.timeOfDayHour !== undefined && partial.sunElevationDeg === undefined) {
+      const hr = Math.max(6.0, Math.min(19.0, partial.timeOfDayHour));
+      const dayFrac = (hr - 6.0) / 13.0; // 0 = 6:00 dawn, 0.5 = 12:30 noon, 1 = 19:00 dusk
+      next.sunElevationDeg = Math.round(7 + Math.sin(dayFrac * Math.PI) * 58);
+      next.sunAzimuthDeg = Math.round((85 + dayFrac * 195) % 360);
+    }
+
+    this.lighting = next;
     if (presetChanged && partial.hdriPreset) {
       this.loadHdriPreset(partial.hdriPreset);
     }
@@ -836,17 +946,23 @@ export class WallaceCreekEngine {
 
   private applyLightingSettings(): void {
     const azRad = (this.lighting.sunAzimuthDeg * Math.PI) / 180;
-    const elRad = (Math.max(8, Math.min(82, this.lighting.sunElevationDeg)) * Math.PI) / 180;
-    // Direction vector pointing FROM sun TOWARD scene
+    const elRad = (Math.max(6, Math.min(82, this.lighting.sunElevationDeg)) * Math.PI) / 180;
     const dirX = -Math.sin(azRad) * Math.cos(elRad);
     const dirY = -Math.sin(elRad);
     const dirZ = -Math.cos(azRad) * Math.cos(elRad);
     this.sunLight.direction.set(dirX, dirY, dirZ).normalize();
     this.sunLight.intensity = this.lighting.sunIntensity;
 
-    // Warm sun hue automatically when elevation drops low!
-    const lowSunT = Math.max(0, 1 - (this.lighting.sunElevationDeg - 8) / 28);
-    this.sunLight.diffuse.set(1.0, 0.96 - lowSunT * 0.22, 0.88 - lowSunT * 0.44);
+    // Warm golden/sunset hue & atmospheric horizon color dynamically shift with Sun Elevation!
+    const lowSunT = Math.max(0, Math.min(1, 1 - (this.lighting.sunElevationDeg - 7) / 26));
+    this.sunLight.diffuse.set(1.0, 0.97 - lowSunT * 0.28, 0.9 - lowSunT * 0.52);
+
+    const noonFog = Color3.FromHexString('#8bd3fa');
+    const sunsetFog = Color3.FromHexString('#e39c7e');
+    const morningFog = Color3.FromHexString('#c6dff2');
+    const lowTarget = this.lighting.timeOfDayHour < 11 ? morningFog : sunsetFog;
+    this.scene.fogColor = Color3.Lerp(noonFog, lowTarget, lowSunT * 0.92);
+    this.scene.fogDensity = this.lighting.fogDensity;
 
     this.scene.environmentIntensity = this.lighting.hdriIntensity;
     if (this.hdrTex) {
@@ -2102,7 +2218,13 @@ export class WallaceCreekEngine {
     }
     this.greenGrid.update(dt);
     if (this.stylizedWater) {
-      this.stylizedWater.update(this.elapsedTotal, this.sunLight.direction, this.camera.position);
+      this.stylizedWater.update(
+        this.elapsedTotal,
+        this.sunLight.direction,
+        this.camera.position,
+        this.scene.fogColor,
+        this.scene.fogDensity,
+      );
     }
 
     // Subtle pulsing on landing ring & flag breeze

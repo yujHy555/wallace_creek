@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { PGA_TOUR_CLUBS } from './golf/clubs';
 import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
-import { WallaceCreekEngine, type GameHudSnapshot, type LightingSettings } from './golf/WallaceCreekEngine';
+import {
+  TIME_OF_DAY_PRESETS,
+  WallaceCreekEngine,
+  type GameHudSnapshot,
+  type HdriPresetId,
+  type LightingSettings,
+} from './golf/WallaceCreekEngine';
 
 const INITIAL_SNAPSHOT: GameHudSnapshot = {
   phase: 'loading',
@@ -39,14 +45,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   greenGridVisible: false,
   ballGridVisible: false,
   muted: false,
-  lighting: {
-    hdriPreset: 'puresky_2k',
-    sunAzimuthDeg: 172,
-    sunElevationDeg: 38,
-    sunIntensity: 3.45,
-    hdriIntensity: 0.82,
-    exposure: 1.04,
-  },
+  lighting: { ...TIME_OF_DAY_PRESETS[1].settings },
   minimap: null,
   ballXZ: { x: 0, z: 0 },
   aimDirXZ: { x: 0, z: -1 },
@@ -236,6 +235,7 @@ export function App() {
         onMulligan={() => engineRef.current?.mulligan()}
         onResetHole={() => engineRef.current?.resetHole(false)}
         onToggleMute={() => engineRef.current?.toggleMute()}
+        onApplyPreset={(id: HdriPresetId) => engineRef.current?.applyTimeOfDayPreset(id)}
         onUpdateLighting={(p: Partial<LightingSettings>) => engineRef.current?.updateLighting(p)}
         onUpdateWind={(spd, dir) => engineRef.current?.setWind(spd, dir)}
       />
