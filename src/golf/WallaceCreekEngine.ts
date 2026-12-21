@@ -2260,7 +2260,7 @@ export class WallaceCreekEngine {
 
     const isPortrait = this.canvas.clientHeight > this.canvas.clientWidth;
     const backDist = isPortrait ? 8.6 : 7.6;
-    const upDist = isPortrait ? 3.05 : 2.75;
+    const upDist = isPortrait ? 2.05 : 1.75;
     const pos = this.ballState.pos
       .subtract(viewDir.scale(backDist))
       .add(viewRight.scale(0.35))
