@@ -890,7 +890,29 @@ export const GameHud: React.FC<GameHudProps> = ({
               <div className="bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35">
                 <div className="flex items-center gap-2 font-black text-yellow-300 mb-3 text-sm">
                   <Sun className="w-4 h-4" />
-                  HDRI + SUN-LINKED LIGHTING
+                  2K HDRI DOME + SUN-LINKED LIGHTING
+                </div>
+                <div className="flex gap-1.5 mb-3">
+                  <button
+                    onClick={() => onUpdateLighting({ hdriPreset: 'puresky_2k' })}
+                    className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-black cursor-pointer transition ${
+                      lighting.hdriPreset === 'puresky_2k'
+                        ? 'arcade-btn-gold text-white arcade-text-shadow'
+                        : 'arcade-pill text-sky-100 opacity-80 hover:opacity-100'
+                    }`}
+                  >
+                    2K ALPINE PURESKY
+                  </button>
+                  <button
+                    onClick={() => onUpdateLighting({ hdriPreset: 'anime_sky' })}
+                    className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-black cursor-pointer transition ${
+                      lighting.hdriPreset === 'anime_sky'
+                        ? 'arcade-btn-gold text-white arcade-text-shadow'
+                        : 'arcade-pill text-sky-100 opacity-80 hover:opacity-100'
+                    }`}
+                  >
+                    ANIME SKY
+                  </button>
                 </div>
                 <div className="space-y-3 text-xs font-bold">
                   <label className="block">

@@ -63,7 +63,10 @@ export type GamePhase =
 
 export type CameraMode = 'address' | 'scout' | 'putting';
 
+export type HdriPresetId = 'puresky_2k' | 'anime_sky';
+
 export interface LightingSettings {
+  hdriPreset: HdriPresetId;
   sunAzimuthDeg: number;
   sunElevationDeg: number;
   sunIntensity: number;
@@ -179,11 +182,12 @@ export class WallaceCreekEngine {
   private skybox: Mesh | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
   private lighting: LightingSettings = {
+    hdriPreset: 'puresky_2k',
     sunAzimuthDeg: 172,
-    sunElevationDeg: 34,
-    sunIntensity: 3.35,
-    hdriIntensity: 0.62,
-    exposure: 1.05,
+    sunElevationDeg: 38,
+    sunIntensity: 3.45,
+    hdriIntensity: 0.82,
+    exposure: 1.04,
   };
 
   // Hole & Course Geometry
@@ -293,6 +297,10 @@ export class WallaceCreekEngine {
     this.scene.skipPointerMovePicking = true;
     this.scene.autoClear = false;
     this.scene.autoClearDepthAndStencil = true;
+    // Crisp alpine atmospheric aerial perspective haze (leaves 2K skybox untouched!)
+    this.scene.fogMode = Scene.FOGMODE_EXP2;
+    this.scene.fogColor = Color3.FromHexString('#8bd3fa');
+    this.scene.fogDensity = 0.00095;
 
     this.camera = new FreeCamera('mainCam', new Vector3(0, 5, 10), this.scene);
     this.camera.minZ = 0.12;
@@ -393,23 +401,23 @@ export class WallaceCreekEngine {
     this.sunLight.specular = new Color3(1.0, 0.96, 0.88);
     this.sunLight.intensity = this.lighting.sunIntensity;
     this.sunLight.shadowMinZ = 0.5;
-    this.sunLight.shadowMaxZ = 165;
+    this.sunLight.shadowMaxZ = 220;
 
     this.hemiLight = new HemisphericLight('skyFill', new Vector3(0, 1, 0), this.scene);
     this.hemiLight.diffuse = new Color3(0.72, 0.86, 1.0);
     this.hemiLight.groundColor = new Color3(0.26, 0.34, 0.14);
-    this.hemiLight.intensity = 0.28;
+    this.hemiLight.intensity = 0.24;
 
     try {
-      // Focused 1536px 3-cascade shadow map over 0..165m gives super sharp tree, log, golfer & arrow shadows at 100+ FPS!
-      const csm = new CascadedShadowGenerator(1536, this.sunLight);
+      // Crisp 2048px 3-cascade shadow map covering the entire 220m Hole 1 valley at 100 FPS!
+      const csm = new CascadedShadowGenerator(2048, this.sunLight);
       csm.numCascades = 3;
-      csm.shadowMaxZ = 165;
-      csm.lambda = 0.84;
+      csm.shadowMaxZ = 220;
+      csm.lambda = 0.78;
       csm.cascadeBlendPercentage = 0.14;
       csm.stabilizeCascades = true;
-      csm.bias = 0.00045;
-      csm.normalBias = 0.014;
+      csm.bias = 0.0005;
+      csm.normalBias = 0.015;
       csm.darkness = 0.0;
       csm.usePercentageCloserFiltering = true;
       csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
@@ -418,30 +426,8 @@ export class WallaceCreekEngine {
       this.shadowGen = null;
     }
 
-    // Load HDRI for IBL reflections & anime-styled crisp sky dome, tracking readiness before reveal!
-    try {
-      const hdr = new HDRCubeTexture('/assets/hdri/animestyled_hdr.hdr', this.scene, 512, false, true, false, true);
-      this.hdrTex = hdr;
-      this.hdrReadyPromise = new Promise<void>((resolve) => {
-        if (hdr.isReady()) {
-          resolve();
-          return;
-        }
-        const timer = window.setTimeout(() => resolve(), 12000);
-        hdr.onLoadObservable.addOnce(() => {
-          window.clearTimeout(timer);
-          resolve();
-        });
-      });
-      this.scene.environmentTexture = hdr;
-      this.scene.environmentIntensity = this.lighting.hdriIntensity;
-      this.skybox = this.scene.createDefaultSkybox(hdr, true, 1400, 0.02);
-      if (this.skybox) {
-        this.skybox.isPickable = false;
-      }
-    } catch {
-      this.hdrReadyPromise = Promise.resolve();
-    }
+    // Load crisp 2K PureSky HDRI dome + IBL reflections, tracking full GPU readiness before reveal!
+    this.loadHdriPreset(this.lighting.hdriPreset);
 
     // Neutral hue-preserving tone mapping (keeps Blender's exact bright sunny lime-yellow greens instead of ACES olive!)
     try {
@@ -687,8 +673,57 @@ export class WallaceCreekEngine {
     this.heightArrowRoot.setEnabled(false);
   }
 
+  private loadHdriPreset(preset: HdriPresetId): void {
+    const url =
+      preset === 'anime_sky'
+        ? '/assets/hdri/animestyled_hdr.hdr'
+        : '/assets/hdri/wallace_puresky_2k.hdr';
+    const cubeSize = preset === 'puresky_2k' ? 1024 : 512;
+
+    if (this.skybox) {
+      this.skybox.dispose();
+      this.skybox = null;
+    }
+    if (this.hdrTex) {
+      this.hdrTex.dispose();
+      this.hdrTex = null;
+    }
+
+    try {
+      const hdr = new HDRCubeTexture(url, this.scene, cubeSize, false, true, false, true);
+      this.hdrTex = hdr;
+      this.hdrReadyPromise = new Promise<void>((resolve) => {
+        if (hdr.isReady()) {
+          resolve();
+          return;
+        }
+        const timer = window.setTimeout(() => resolve(), 14000);
+        hdr.onLoadObservable.addOnce(() => {
+          window.clearTimeout(timer);
+          resolve();
+        });
+      });
+      this.scene.environmentTexture = hdr;
+      this.scene.environmentIntensity = this.lighting.hdriIntensity;
+      this.skybox = this.scene.createDefaultSkybox(hdr, true, 1500, 0.0);
+      if (this.skybox) {
+        this.skybox.isPickable = false;
+        this.skybox.applyFog = false;
+        if (this.skybox.material) {
+          this.skybox.material.fogEnabled = false;
+        }
+      }
+    } catch {
+      this.hdrReadyPromise = Promise.resolve();
+    }
+  }
+
   public updateLighting(partial: Partial<LightingSettings>): void {
+    const presetChanged = partial.hdriPreset && partial.hdriPreset !== this.lighting.hdriPreset;
     this.lighting = { ...this.lighting, ...partial };
+    if (presetChanged && partial.hdriPreset) {
+      this.loadHdriPreset(partial.hdriPreset);
+    }
     this.applyLightingSettings();
     this.pushHudSnapshot(true);
   }
@@ -823,36 +858,32 @@ export class WallaceCreekEngine {
           continue;
         }
 
-        // Course terrain, water, bridge, trees, logs, rocks
+        // Whitelist ONLY true landable course terrain, water, and bridge — EVERY other object (all Object_* trees, rocks, logs, fences, signs, etc.) casts crisp shadows!
         const matName = mesh.material?.name ?? '';
-        const isPropOrFoliage =
-          lowerName.includes('tree') ||
-          lowerName.includes('pine') ||
-          lowerName.includes('bush') ||
-          lowerName.includes('leaf') ||
-          lowerName.includes('rock') ||
-          lowerName.includes('bark') ||
-          lowerName.includes('icosphere') ||
-          lowerName.includes('cloud') ||
-          lowerName.includes('mountain') ||
-          lowerName.includes('birdhouse') ||
-          lowerName.includes('log') ||
-          lowerName.includes('fence') ||
-          lowerName.includes('post') ||
-          lowerName.includes('cylinder') ||
-          matName.toLowerCase().includes('tree') ||
-          matName.toLowerCase().includes('leaf');
+        const isCourseTerrain =
+          lowerName.startsWith('hole_geo_main') ||
+          lowerName.includes('water') ||
+          lowerName.includes('bridge') ||
+          matName.toLowerCase().includes('tee_box') ||
+          matName.toLowerCase().includes('sand_bunker') ||
+          matName.toLowerCase().includes('bunker_fringe') ||
+          matName.toLowerCase() === 'green' ||
+          matName.toLowerCase() === 'fringe' ||
+          matName.toLowerCase() === 'rough' ||
+          matName.toLowerCase().includes('banks');
 
         if (mesh.getTotalVertices() > 0) {
           mesh.receiveShadows = true;
-          if (isPropOrFoliage) {
+          if (!isCourseTerrain) {
             mesh.isPickable = false;
             mesh.freezeWorldMatrix();
-            if (this.shadowGen && !lowerName.includes('cloud') && !lowerName.includes('mountain')) {
+            const isSkyCloud = lowerName.includes('cloud');
+            const isDistantMountain = lowerName.includes('mountain');
+            if (this.shadowGen && !isSkyCloud) {
               this.shadowGen.addShadowCaster(mesh, false);
             }
-            // Register trees, foliage, rocks, logs & props for AAA camera sightline fade-through!
-            if (!lowerName.includes('cloud') && !lowerName.includes('mountain')) {
+            // Register all trees, bushes, rocks, logs & props for AAA camera sightline fade-through!
+            if (!isSkyCloud && !isDistantMountain) {
               const bs = mesh.getBoundingInfo().boundingSphere;
               if (bs.radiusWorld > 0.25 && bs.radiusWorld < 24) {
                 this.occludableProps.push({
@@ -863,7 +894,7 @@ export class WallaceCreekEngine {
               }
             }
           } else {
-            // Restore exact Blender Toon BSDF colors (glTF omits Toon BSDF) & prevent material artifacts
+            // Restore exact Blender Toon BSDF colors & clean water shader
             this.upgradeProceduralCourseMaterial(mesh, matName);
             const surface = classifyMaterialToSurface(matName, mesh.name);
             if (mesh.material && surface === 'water') {
@@ -885,7 +916,8 @@ export class WallaceCreekEngine {
               minZ: bb.minimumWorld.z - 1,
               maxZ: bb.maximumWorld.z + 1,
             });
-            if (surface === 'bridge' && this.shadowGen) {
+            // Bridge & terrain banks also cast realistic self/ground shadows!
+            if (this.shadowGen && (surface === 'bridge' || surface === 'banks')) {
               this.shadowGen.addShadowCaster(mesh, false);
             }
           }
