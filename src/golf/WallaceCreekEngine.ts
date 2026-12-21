@@ -623,96 +623,85 @@ export class WallaceCreekEngine {
     ballRing.material = rimMat;
     ballRing.parent = this.directionArrowRoot;
     this.ballCompassRing = ballRing;
-    registerArrowMesh(ballRing, true);
+    registerArrowMesh(ballRing, false);
 
-    // 3 Sculpted 3D Beveled Floating Chevrons forming a tapered arcade runway in front of the ball!
+    // Sleek Unified AAA 3D Sculpted Golf Direction Arrow (smooth tapered 3D body + faceted arrowhead + subtle ground shadow!)
     this.directionChevrons = [];
-    const chevronSpecs = [
-      { z: 0.95, span: 0.34, len: 0.42, thick: 0.09 },
-      { z: 1.72, span: 0.44, len: 0.48, thick: 0.1 },
-      { z: 2.55, span: 0.54, len: 0.54, thick: 0.11 },
+    const bodyPts = [
+      new Vector3(0, 0.08, 0.55),
+      new Vector3(0, 0.08, 1.35),
+      new Vector3(0, 0.08, 2.25),
+      new Vector3(0, 0.08, 3.05),
     ];
-    chevronSpecs.forEach((sp, idx) => {
-      const chevRoot = new TransformNode(`aaaChev_${idx}`, this.scene);
-      chevRoot.position.set(0, 0.24, sp.z);
-      chevRoot.parent = this.directionArrowRoot;
+    const shaft = MeshBuilder.CreateTube(
+      'aaaDirShaft',
+      {
+        path: bodyPts,
+        tessellation: 14,
+        radiusFunction: (i) => 0.055 + (i / 3) * 0.055,
+        cap: Mesh.CAP_START,
+      },
+      this.scene,
+    );
+    shaft.scaling.y = 0.42;
+    shaft.material = this.directionArrowMat;
+    shaft.parent = this.directionArrowRoot;
+    registerArrowMesh(shaft, false);
 
-      // Left & Right swept 3D sculpted beveled wings meeting in a sharp V chevron
-      for (const side of [-1, 1]) {
-        const wing = MeshBuilder.CreateBox(
-          `aaaChevWing_${idx}_${side}`,
-          { width: sp.span, height: sp.thick, depth: 0.14 },
-          this.scene,
-        );
-        wing.position.set(side * (sp.span * 0.36), 0, 0);
-        wing.rotation.y = side * 0.58;
-        wing.material = this.directionArrowMat;
-        wing.parent = chevRoot;
-        registerArrowMesh(wing, true);
-
-        const trim = MeshBuilder.CreateBox(
-          `aaaChevTrim_${idx}_${side}`,
-          { width: sp.span + 0.04, height: sp.thick * 0.55, depth: 0.18 },
-          this.scene,
-        );
-        trim.position.set(side * (sp.span * 0.36), -sp.thick * 0.42, 0);
-        trim.rotation.y = side * 0.58;
-        trim.material = darkBaseMat;
-        trim.parent = chevRoot;
-        registerArrowMesh(trim, false);
-      }
-
-      // Central spine jewel connecting the chevron cleanly
-      const centerGem = MeshBuilder.CreateSphere(
-        `aaaChevGem_${idx}`,
-        { diameterX: 0.16, diameterY: sp.thick * 1.15, diameterZ: 0.24, segments: 10 },
+    // Subtle glowing accent rings gliding along the sleek 3D arrow shaft
+    [1.1, 1.85, 2.55].forEach((zPos, idx) => {
+      const ring = MeshBuilder.CreateTorus(
+        `aaaDirRing_${idx}`,
+        { diameter: 0.22 + idx * 0.04, thickness: 0.032, tessellation: 16 },
         this.scene,
       );
-      centerGem.position.set(0, 0.01, sp.len * 0.26);
-      centerGem.material = rimMat;
-      centerGem.parent = chevRoot;
-      registerArrowMesh(centerGem, true);
-      this.directionChevrons.push(centerGem);
+      ring.rotation.x = Math.PI / 2;
+      ring.scaling.y = 0.5;
+      ring.position.set(0, 0.085, zPos);
+      ring.material = rimMat;
+      ring.parent = this.directionArrowRoot;
+      registerArrowMesh(ring, false);
+      this.directionChevrons.push(ring);
     });
 
     // Sculpted 3D Double-Beveled Faceted Arrowhead (true 3D emerald kite prism + chrome ridge + navy base!)
     const headRoot = new TransformNode('aaaDirHeadRoot', this.scene);
-    headRoot.position.set(0, 0.26, 3.65);
+    headRoot.position.set(0, 0.09, 3.45);
     headRoot.parent = this.directionArrowRoot;
 
     // Upper & lower faceted 3D diamond pyramid forming a sleek aerodynamic 3D arrowhead
     const headTop = MeshBuilder.CreateCylinder(
       'aaaDirHeadTop',
-      { height: 1.15, diameterTop: 0.02, diameterBottom: 0.88, tessellation: 4 },
+      { height: 1.05, diameterTop: 0.02, diameterBottom: 0.78, tessellation: 4 },
       this.scene,
     );
     headTop.rotation.x = Math.PI / 2;
     headTop.rotation.z = Math.PI / 4;
-    headTop.scaling.set(1.05, 1.0, 0.28);
+    headTop.scaling.set(1.05, 1.0, 0.24);
     headTop.material = this.directionArrowMat;
     headTop.parent = headRoot;
-    registerArrowMesh(headTop, true);
+    registerArrowMesh(headTop, false);
 
     const headBase = MeshBuilder.CreateCylinder(
       'aaaDirHeadBase',
-      { height: 1.24, diameterTop: 0.04, diameterBottom: 0.98, tessellation: 4 },
+      { height: 1.14, diameterTop: 0.04, diameterBottom: 0.88, tessellation: 4 },
       this.scene,
     );
     headBase.rotation.x = Math.PI / 2;
     headBase.rotation.z = Math.PI / 4;
-    headBase.scaling.set(1.08, 1.0, 0.18);
-    headBase.position.set(0, -0.075, -0.02);
+    headBase.scaling.set(1.08, 1.0, 0.14);
+    headBase.position.set(0, -0.055, -0.02);
     headBase.material = darkBaseMat;
     headBase.parent = headRoot;
-    registerArrowMesh(headBase, true);
+    registerArrowMesh(headBase, false);
 
     const headSpine = MeshBuilder.CreateCylinder(
       'aaaDirHeadSpine',
-      { height: 0.95, diameterTop: 0.01, diameterBottom: 0.22, tessellation: 6 },
+      { height: 0.85, diameterTop: 0.01, diameterBottom: 0.18, tessellation: 6 },
       this.scene,
     );
     headSpine.rotation.x = Math.PI / 2;
-    headSpine.position.set(0, 0.07, 0.04);
+    headSpine.position.set(0, 0.055, 0.04);
     headSpine.material = rimMat;
     headSpine.parent = headRoot;
     registerArrowMesh(headSpine, false);
@@ -873,13 +862,14 @@ export class WallaceCreekEngine {
 
         if (this.disposed) return;
 
+        // invertY = false so top-down RGBE sky zenith maps right-side-up to the top of the sky dome!
         const tex = RawTexture.CreateRGBATexture(
           rgba,
           w,
           h,
           this.scene,
           true,
-          true,
+          false,
           Texture.TRILINEAR_SAMPLINGMODE,
         );
         tex.wrapU = Texture.WRAP_ADDRESSMODE;
