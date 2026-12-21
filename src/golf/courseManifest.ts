@@ -52,10 +52,10 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
   fringe: {
     label: 'FRINGE',
     colorHex: '#63c732',
-    restitution: 0.39,
-    tangentRetention: 0.72,
-    rollingFriction: 0.11,
-    spinBite: 0.68,
+    restitution: 0.28,
+    tangentRetention: 0.68,
+    rollingFriction: 0.082, // Slightly slower collar roll than the fast 0.036 green!
+    spinBite: 0.82,
     liePowerMult: 0.96,
     lieSpinMult: 0.92,
   },

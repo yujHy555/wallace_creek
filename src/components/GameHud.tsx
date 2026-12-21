@@ -40,6 +40,7 @@ interface GameHudProps {
   onSetSetupStep: (step: 'setup_club' | 'setup_direction' | 'setup_height' | 'aiming') => void;
   onAdjustAimDeg: (deltaDeg: number) => void;
   onAdjustLaunchHeightDeg: (deltaDeg: number) => void;
+  onAdjustBackspin: (delta01: number) => void;
   onCycleClub: (delta: number) => void;
   onSetShotShape: (shape: 'low' | 'standard' | 'high') => void;
   onToggleScout: () => void;
@@ -102,6 +103,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSetSetupStep,
   onAdjustAimDeg,
   onAdjustLaunchHeightDeg,
+  onAdjustBackspin,
   onCycleClub,
   onSetShotShape,
   onToggleScout,
@@ -131,6 +133,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     club,
     shotShape,
     launchHeightDeltaDeg,
+    userBackspin01,
     cameraMode,
     greenGridVisible,
     muted,
@@ -700,14 +703,28 @@ export const GameHud: React.FC<GameHudProps> = ({
 
               {/* BOTTOM-RIGHT: Large, Bold Reference Action Cluster (Crystal-Clear Club Distance!) */}
               <div className="flex flex-col items-end gap-2 pointer-events-auto">
-                {/* Glossy Blue Square Settings Gear neatly aligned above SWING! */}
-                <button
-                  onClick={() => setSettingsOpen(true)}
-                  className="arcade-pill w-12 h-12 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 transition"
-                  title="HDRI Lighting, Wind & Course Settings"
-                >
-                  <Settings className="w-6 h-6" />
-                </button>
+                {/* Glossy Blue Square Settings Gear + Backspin Wheel Indicator neatly aligned above SWING! */}
+                <div className="flex items-center gap-2">
+                  {club.category !== 'putter' && (
+                    <button
+                      onClick={() => onAdjustBackspin(userBackspin01 >= 0.95 ? -1.0 : 0.25)}
+                      className={`px-3.5 h-12 rounded-2xl flex items-center gap-2 text-xs font-black tracking-wide text-white arcade-text-shadow cursor-pointer transition ${
+                        userBackspin01 > 0 ? 'arcade-btn-gold' : 'arcade-pill opacity-90 hover:opacity-100'
+                      }`}
+                      title="Scroll mouse wheel BACKWARDS to add Backspin (or click to cycle)"
+                    >
+                      <span>↻ BACKSPIN</span>
+                      <span className="text-yellow-100">{Math.round(userBackspin01 * 100)}%</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setSettingsOpen(true)}
+                    className="arcade-pill w-12 h-12 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 transition"
+                    title="HDRI Lighting, Wind & Course Settings"
+                  >
+                    <Settings className="w-6 h-6" />
+                  </button>
+                </div>
 
                 <div className="flex items-stretch gap-2.5">
                   {/* Large Stacked Red Up / Blue Down Shot Height Buttons */}

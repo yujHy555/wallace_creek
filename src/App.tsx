@@ -20,6 +20,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   club: PGA_TOUR_CLUBS[10],
   shotShape: 'standard',
   launchHeightDeltaDeg: 0,
+  userBackspin01: 0,
   windSpeedMs: 3.2,
   windDirDeg: 135,
   windRelativeDeg: 45,
@@ -220,6 +221,7 @@ export function App() {
         onSetSetupStep={(step) => engineRef.current?.setSetupStep(step)}
         onAdjustAimDeg={(d) => engineRef.current?.adjustAimDeg(d)}
         onAdjustLaunchHeightDeg={(d) => engineRef.current?.adjustLaunchHeightDeg(d)}
+        onAdjustBackspin={(d) => engineRef.current?.adjustBackspin(d)}
         onCycleClub={(d) => engineRef.current?.cycleClub(d)}
         onSetShotShape={(s) => engineRef.current?.setShotShape(s)}
         onToggleScout={() => engineRef.current?.toggleCameraScout()}

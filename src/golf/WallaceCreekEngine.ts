@@ -110,6 +110,8 @@ export interface GameHudSnapshot {
   shotShape: ShotShapeMode;
   /** Continuous height arrow offset in degrees (-5..+6) */
   launchHeightDeltaDeg: number;
+  /** User-dialed extra backspin (0..1) via middle mouse scroll wheel backwards */
+  userBackspin01: number;
   windSpeedMs: number;
   windDirDeg: number;
   /** Wind arrow angle relative to current camera/aim direction (degrees, 0 = tailwind straight up) */
@@ -235,6 +237,7 @@ export class WallaceCreekEngine {
   private clubIndex = 10; // Pitching Wedge default
   private shotShape: ShotShapeMode = 'standard';
   private launchHeightDeltaDeg = 0; // -5° (Low Punch) .. 0° (Std) .. +6° (High Loft)
+  private userBackspin01 = 0; // 0..1 extra backspin via scroll wheel backwards!
   private aimDirXZ = new Vector3(0, 0, -1);
   private ballState: BallSimState = createIdleBallState(Vector3.Zero(), 'tee');
   private lastSafePos = Vector3.Zero();
@@ -1355,6 +1358,7 @@ export class WallaceCreekEngine {
     this.clubIndex = recommendClubIndex(distM, elevDelta, this.ballState.surface);
     this.shotShape = 'standard';
     this.launchHeightDeltaDeg = 0;
+    this.userBackspin01 = 0;
 
     // Cache exact ground Y & surface normal under the ball ONCE so mouse-drag aiming does ZERO raycasts!
     const gBall = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 6);
@@ -1800,6 +1804,17 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  public adjustBackspin(delta01: number): void {
+    if (!this.isInSetupPhase()) return;
+    if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
+    const next = Math.max(0, Math.min(1, Math.round((this.userBackspin01 + delta01) * 10) / 10));
+    if (next !== this.userBackspin01) {
+      this.userBackspin01 = next;
+      golfAudio.playUiClick(500 + next * 280);
+      this.pushHudSnapshot(true);
+    }
+  }
+
   public setShotShape(shape: ShotShapeMode): void {
     if (!this.isInSetupPhase()) return;
     if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
@@ -2085,6 +2100,7 @@ export class WallaceCreekEngine {
       accuracyOffset: acc,
       shotShape: this.shotShape,
       launchHeightDeltaDeg: this.launchHeightDeltaDeg,
+      userBackspin01: this.userBackspin01,
       lie: this.ballState.surface,
       windVecXZ: this.getWindVecXZ(),
     });
@@ -2483,10 +2499,20 @@ export class WallaceCreekEngine {
 
   private bindInputEvents(): void {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('wheel', this.onCanvasWheel, { passive: false });
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
   }
+
+  private onCanvasWheel = (e: WheelEvent) => {
+    if (!this.isInSetupPhase()) return;
+    if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
+    e.preventDefault();
+    // Scrolling middle mouse wheel BACKWARDS (deltaY > 0) dials UP crisp backspin!
+    const step = e.deltaY > 0 ? 0.2 : -0.2;
+    this.adjustBackspin(step);
+  };
 
   private onPointerDown = (e: PointerEvent) => {
     golfAudio.unlockAndPreload();
@@ -2597,6 +2623,7 @@ export class WallaceCreekEngine {
       club,
       shotShape: this.shotShape,
       launchHeightDeltaDeg: this.launchHeightDeltaDeg,
+      userBackspin01: this.userBackspin01,
       windSpeedMs: this.windSpeedMs,
       windDirDeg: this.windDirDeg,
       windRelativeDeg,
@@ -2628,6 +2655,7 @@ export class WallaceCreekEngine {
     this.disposed = true;
     window.removeEventListener('resize', this.handleResize);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('wheel', this.onCanvasWheel);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);

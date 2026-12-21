@@ -28,6 +28,8 @@ export interface ShotLaunchInput {
   shotShape: ShotShapeMode;
   /** Fine continuous height/loft adjustment in degrees (-5 = low stinger .. 0 = standard .. +6 = high loft) */
   launchHeightDeltaDeg?: number;
+  /** User-dialed extra backspin via scroll wheel (0..1) for crisp tour check & spin-back after 1st bounce! */
+  userBackspin01?: number;
   lie: SurfaceType;
   windVecXZ: Vector3; // Wind velocity vector in m/s (X, 0, Z)
 }
@@ -50,6 +52,7 @@ export interface BallSimState {
   startPos: Vector3;
   launchSpeedMs: number;
   launchSpinRpm: number;
+  userBackspin01: number;
   restTimer: number;
   bounceCount: number;
 }
@@ -79,6 +82,7 @@ export function createIdleBallState(pos: Vector3, surface: SurfaceType): BallSim
     startPos: pos.clone(),
     launchSpeedMs: 0,
     launchSpinRpm: 0,
+    userBackspin01: 0,
     restTimer: 0,
     bounceCount: 0,
   };
@@ -131,6 +135,7 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
       startPos: input.startPos.clone(),
       launchSpeedMs: puttSpeed,
       launchSpinRpm: 120,
+      userBackspin01: 0,
       restTimer: 0,
       bounceCount: 0,
     };
@@ -172,9 +177,14 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
   const vVert = ballSpeed * Math.sin(launchRad);
   const vel = new Vector3(horizDir.x * vHoriz, vVert, horizDir.z * vHoriz);
 
-  // Backspin + Sidespin in rad/s (1 RPM = 2π/60 rad/s)
+  // Backspin + Sidespin in rad/s (1 RPM = 2π/60 rad/s), including user scroll-wheel extra backspin!
   const rpmToRad = (2 * Math.PI) / 60;
-  const backspinRpm = input.club.backspinRpm * Math.pow(power, 0.75) * lieProfile.lieSpinMult * shapeSpinMult;
+  const extraBackspin01 = Math.max(0, Math.min(1, input.userBackspin01 ?? 0));
+  const backspinRpm =
+    (input.club.backspinRpm + extraBackspin01 * 3800) *
+    Math.pow(power, 0.75) *
+    lieProfile.lieSpinMult *
+    shapeSpinMult;
   const sidespinRpm = acc * 2100 * Math.pow(power, 0.8);
 
   // In Left-Handed coordinates: Backspin axis points along -right so (omega × v) lifts UP (+Y)!
@@ -198,6 +208,7 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
     startPos: input.startPos.clone(),
     launchSpeedMs: ballSpeed,
     launchSpinRpm: Math.round(backspinRpm),
+    userBackspin01: extraBackspin01,
     restTimer: 0,
     bounceCount: 0,
   };
@@ -326,16 +337,22 @@ export function stepGolfBall(
           const effectiveRestitution = prof.restitution * (1.0 - highTrajStick * 0.56);
           const effectiveTangRet = prof.tangentRetention * (1.0 - highTrajStick * 0.48);
 
-          // Spin-check / bite on receptive greens & fairways!
+          // Spin-check / bite + authentic PGA zip-back on receptive greens & fairways after 1st bounce!
           const tangLen = vTang.length();
           let tangAfter = vTang.scale(effectiveTangRet);
           if (tangLen > 0.2 && state.spinRadS.length() > 70) {
             const rightAxis = Vector3.Cross(n, vTang).normalize();
             const backspinAmt = Math.max(0, -Vector3.Dot(state.spinRadS, rightAxis));
-            const checkImpulse = Math.min(
-              tangLen * (isGreenOrFringe ? 0.96 : 0.88),
-              backspinAmt * BALL_RADIUS_M * (0.16 + highTrajStick * 0.14) * prof.spinBite,
-            );
+            const userSpinBoost = state.userBackspin01 > 0 && state.bounceCount <= 1 ? 1 + state.userBackspin01 * 0.95 : 1;
+            const rawImpulse =
+              backspinAmt * BALL_RADIUS_M * (0.16 + highTrajStick * 0.14) * prof.spinBite * userSpinBoost;
+
+            // Allow strong user-dialed backspin on greens/fringe/fairway to actually zip backward (screwback)!
+            const allowZipBack =
+              state.userBackspin01 > 0.15 &&
+              (ground.surface === 'green' || ground.surface === 'fringe' || ground.surface === 'fairway');
+            const maxCheckRatio = allowZipBack ? 1.0 + state.userBackspin01 * 0.42 : isGreenOrFringe ? 0.96 : 0.88;
+            const checkImpulse = Math.min(tangLen * maxCheckRatio, rawImpulse);
             tangAfter = tangAfter.subtract(vTang.scale(checkImpulse / tangLen));
           }
 
