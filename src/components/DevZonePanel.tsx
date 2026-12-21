@@ -851,14 +851,14 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
-                    <span>Green Roughness</span>
+                    <span>Green Roughness (Matte)</span>
                     <span>{greenTurf.roughness.toFixed(2)}</span>
                   </div>
                   <input
                     type="range"
-                    min={0.42}
-                    max={0.95}
-                    step={0.02}
+                    min={0.75}
+                    max={1.0}
+                    step={0.01}
                     value={greenTurf.roughness}
                     onChange={(e) => onUpdateGreenTurf({ roughness: Number(e.target.value) })}
                     className="w-full accent-lime-400 cursor-pointer"
@@ -935,14 +935,14 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
-                    <span>Fringe Roughness</span>
+                    <span>Fringe Roughness (Matte)</span>
                     <span>{fringeTurf.roughness.toFixed(2)}</span>
                   </div>
                   <input
                     type="range"
-                    min={0.45}
+                    min={0.75}
                     max={1.0}
-                    step={0.02}
+                    step={0.01}
                     value={fringeTurf.roughness}
                     onChange={(e) => onUpdateFringeTurf({ roughness: Number(e.target.value) })}
                     className="w-full accent-emerald-400 cursor-pointer"

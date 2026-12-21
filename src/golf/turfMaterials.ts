@@ -51,24 +51,24 @@ export interface FringeTurfSettings {
 
 export const DEFAULT_GREEN_TURF: GreenTurfSettings = {
   pattern: 'stripes',
-  stripeWidthM: 1.25,
+  stripeWidthM: 1.35,
   mowAngleDeg: 23,
-  stripeContrast: 0.68,
-  crossCutBlend: 0.16,
-  edgeSoftness: 0.09,
-  bladeGrain: 0.72,
-  sheenNormalStrength: 0.74,
-  roughness: 0.7,
-  lightHex: '#7cc232',
-  darkHex: '#569c1c',
+  stripeContrast: 0.78,
+  crossCutBlend: 0.14,
+  edgeSoftness: 0.06,
+  bladeGrain: 0.62,
+  sheenNormalStrength: 0.55,
+  roughness: 0.92,
+  lightHex: '#82c934',
+  darkHex: '#4f961a',
 };
 
 export const DEFAULT_FRINGE_TURF: FringeTurfSettings = {
-  tileMeters: 0.95,
-  normalStrength: 1.35,
-  roughness: 0.86,
-  aoStrength: 0.52,
-  tintHex: '#74bd2c',
+  tileMeters: 1.05,
+  normalStrength: 0.95,
+  roughness: 0.96,
+  aoStrength: 0.55,
+  tintHex: '#6eb826',
 };
 
 export interface GreenTurfPreset {
@@ -88,16 +88,16 @@ export const GREEN_TURF_PRESETS: GreenTurfPreset[] = [
     label: 'Tour Checker',
     settings: {
       pattern: 'checkerboard',
-      stripeWidthM: 1.75,
+      stripeWidthM: 1.65,
       mowAngleDeg: 23,
-      stripeContrast: 0.68,
-      crossCutBlend: 0.85,
-      edgeSoftness: 0.07,
-      bladeGrain: 0.68,
-      sheenNormalStrength: 0.65,
-      roughness: 0.66,
-      lightHex: '#86da30',
-      darkHex: '#51a418',
+      stripeContrast: 0.82,
+      crossCutBlend: 0.92,
+      edgeSoftness: 0.05,
+      bladeGrain: 0.64,
+      sheenNormalStrength: 0.55,
+      roughness: 0.92,
+      lightHex: '#86ce36',
+      darkHex: '#4a9018',
     },
   },
   {
@@ -105,67 +105,101 @@ export const GREEN_TURF_PRESETS: GreenTurfPreset[] = [
     label: 'Links Diamond',
     settings: {
       pattern: 'diamond',
-      stripeWidthM: 1.6,
+      stripeWidthM: 1.55,
       mowAngleDeg: 45,
-      stripeContrast: 0.64,
-      crossCutBlend: 0.78,
-      edgeSoftness: 0.09,
-      bladeGrain: 0.75,
-      sheenNormalStrength: 0.55,
-      roughness: 0.74,
-      lightHex: '#6fc238',
-      darkHex: '#408f1d',
+      stripeContrast: 0.8,
+      crossCutBlend: 0.88,
+      edgeSoftness: 0.06,
+      bladeGrain: 0.7,
+      sheenNormalStrength: 0.5,
+      roughness: 0.94,
+      lightHex: '#72bd34',
+      darkHex: '#3f8419',
     },
   },
   {
     id: 'morning_dew',
-    label: 'Morning Dew',
+    label: 'Morning Velvet',
     settings: {
       pattern: 'stripes',
-      stripeWidthM: 1.35,
+      stripeWidthM: 1.25,
       mowAngleDeg: 18,
-      stripeContrast: 0.74,
-      crossCutBlend: 0.28,
-      edgeSoftness: 0.06,
+      stripeContrast: 0.84,
+      crossCutBlend: 0.18,
+      edgeSoftness: 0.05,
       bladeGrain: 0.55,
-      sheenNormalStrength: 0.85,
-      roughness: 0.52,
-      lightHex: '#94e046',
-      darkHex: '#4ba320',
+      sheenNormalStrength: 0.65,
+      roughness: 0.86,
+      lightHex: '#8cd43c',
+      darkHex: '#478e1b',
     },
   },
 ];
 
 /**
- * Projects clean world-space planar XZ UVs (1 UV unit = 1 metre) rotated to `angleDeg`,
- * removing any stale glTF tangent data so Babylon computes exact matching screen-space
- * tangents with ZERO normal-map shading artifacts!
+ * Projects clean, guaranteed-standalone World-Space Planar XZ UVs (1 UV unit = 1 metre, centered
+ * around the mesh's world centroid!) onto glTF meshes — detaching any non-updatable shared glTF
+ * UV/tangent VertexBuffers so parametric mown stripes & PBR fringe maps ALWAYS render razor-sharp!
  */
 export function applyCleanWorldPlanarUVs(mesh: AbstractMesh, angleDeg: number): void {
   const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
   if (!pos || pos.length < 3) return;
-  // Remove stale tangents from glTF so bump/normal maps never use mismatched tangent basis!
-  if (mesh instanceof Mesh && mesh.isVerticesDataPresent(VertexBuffer.TangentKind)) {
-    mesh.removeVerticesData(VertexBuffer.TangentKind);
+
+  if (mesh instanceof Mesh) {
+    mesh.makeGeometryUnique();
+    if (mesh.isVerticesDataPresent(VertexBuffer.TangentKind)) {
+      mesh.removeVerticesData(VertexBuffer.TangentKind);
+    }
+    if (mesh.isVerticesDataPresent(VertexBuffer.UVKind)) {
+      mesh.removeVerticesData(VertexBuffer.UVKind);
+    }
+    if (mesh.isVerticesDataPresent(VertexBuffer.UV2Kind)) {
+      mesh.removeVerticesData(VertexBuffer.UV2Kind);
+    }
   }
+
   const wasFrozen = mesh.isWorldMatrixFrozen;
   if (wasFrozen) mesh.unfreezeWorldMatrix();
   mesh.computeWorldMatrix(true);
   const wm = mesh.getWorldMatrix();
 
-  const rad = (angleDeg * Math.PI) / 180;
-  const cosA = Math.cos(rad);
-  const sinA = Math.sin(rad);
   const vertCount = pos.length / 3;
-  const uvs = new Float32Array(vertCount * 2);
+  const worldX = new Float32Array(vertCount);
+  const worldZ = new Float32Array(vertCount);
   const tmp = Vector3.Zero();
+  let sumX = 0;
+  let sumZ = 0;
 
   for (let i = 0; i < vertCount; i++) {
     Vector3.TransformCoordinatesFromFloatsToRef(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wm, tmp);
-    uvs[i * 2] = tmp.x * cosA - tmp.z * sinA;
-    uvs[i * 2 + 1] = tmp.x * sinA + tmp.z * cosA;
+    worldX[i] = tmp.x;
+    worldZ[i] = tmp.z;
+    sumX += tmp.x;
+    sumZ += tmp.z;
   }
-  mesh.setVerticesData(VertexBuffer.UVKind, uvs, true);
+  const cx = sumX / vertCount;
+  const cz = sumZ / vertCount;
+
+  const rad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const uvs = new Float32Array(vertCount * 2);
+
+  for (let i = 0; i < vertCount; i++) {
+    const dx = worldX[i] - cx;
+    const dz = worldZ[i] - cz;
+    uvs[i * 2] = dx * cosA - dz * sinA;
+    uvs[i * 2 + 1] = dx * sinA + dz * cosA;
+  }
+
+  if (mesh instanceof Mesh) {
+    const engine = mesh.getScene().getEngine();
+    const uvBuffer = new VertexBuffer(engine, uvs, VertexBuffer.UVKind, true, false, 2);
+    mesh.setVerticesBuffer(uvBuffer);
+  } else {
+    mesh.setVerticesData(VertexBuffer.UVKind, uvs, true);
+  }
+
   if (wasFrozen) mesh.freezeWorldMatrix();
 }
 
@@ -231,7 +265,8 @@ export function createParametricGreenMaterial(
   const mat = new PBRMaterial('wallaceParametricGreenMat', scene);
   mat.metallic = 0.0;
   mat.roughness = initial.roughness;
-  mat.environmentIntensity = 0.45;
+  mat.specularIntensity = 0.1;
+  mat.environmentIntensity = 0.24;
   mat.backFaceCulling = true;
   mat.twoSidedLighting = false;
 
@@ -399,8 +434,8 @@ export function createParametricGreenMaterial(
         nData[idx + 2] = 242;
         nData[idx + 3] = 255;
 
-        // Sunlit mowed-away stripe is slightly smoother (lower roughness) than mowed-toward dark stripe!
-        const baseR = clamp01(cfg.roughness + (0.5 - pass) * 0.14 * cfg.stripeContrast + (hash2(x, y, N_SIZE) - 0.5) * 0.09 * grainAmt);
+        // Natural matte velvet putting green roughness (0.84..0.99 — zero plastic specular shine!)
+        const baseR = clamp01(Math.max(0.82, cfg.roughness) + (0.5 - pass) * 0.08 * cfg.stripeContrast + (hash2(x, y, N_SIZE) - 0.5) * 0.05 * grainAmt);
         const rByte = Math.round(baseR * 255);
         rData[idx] = 255;
         rData[idx + 1] = rByte;
@@ -465,7 +500,8 @@ export function createRealisticFringeMaterial(
   const mat = new PBRMaterial('wallaceRealisticFringePbrMat', scene);
   mat.metallic = 0.0;
   mat.roughness = initial.roughness;
-  mat.environmentIntensity = 0.42;
+  mat.specularIntensity = 0.08;
+  mat.environmentIntensity = 0.22;
   mat.backFaceCulling = true;
   mat.twoSidedLighting = false;
 
@@ -495,8 +531,10 @@ export function createRealisticFringeMaterial(
   mat.ambientTexture = aoTex;
   mat.ambientTextureStrength = initial.aoStrength;
 
-  // Subtle green micro-surface clarity without plastic gloss
-  mat.microSurface = 0.92;
+  // Bind UV coordinates explicitly to channel 0 (clean world-space planar UVs!)
+  for (const t of allTex) {
+    t.coordinatesIndex = 0;
+  }
 
   for (const m of fringeMeshes) {
     m.material = mat;

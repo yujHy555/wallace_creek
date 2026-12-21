@@ -428,6 +428,7 @@ export class WallaceCreekEngine {
   private ballState: BallSimState = createIdleBallState(Vector3.Zero(), 'tee');
   private lastSafePos = Vector3.Zero();
   private lastSafeLie: SurfaceType = 'tee';
+  private greenPitchMarkSpawned = false;
   private windSpeedMs = 3.2;
   private windDirDeg = 135;
 
@@ -1795,8 +1796,9 @@ export class WallaceCreekEngine {
     const mat = new PBRMaterial(`wallaceBlenderMat_${m}`, this.scene);
     mat.albedoColor = Color3.FromHexString(entry.hex);
     mat.metallic = 0.0;
-    mat.roughness = entry.rough;
-    mat.environmentIntensity = 0.44;
+    mat.roughness = Math.max(0.95, entry.rough);
+    mat.specularIntensity = 0.08;
+    mat.environmentIntensity = 0.22;
     // Standard front-facing culling on grass surfaces prevents any grazing shadow-acne or backface artifacts (two-sided on banks only!)
     const isBank = m.includes('banks');
     mat.backFaceCulling = !isBank;
@@ -2904,6 +2906,7 @@ export class WallaceCreekEngine {
     );
 
     this.clearShotTracer();
+    this.greenPitchMarkSpawned = false;
     this.tracerPoints = [this.ballState.pos.clone()];
     this.flightElapsed = 0;
     this.phase = 'flight';
@@ -2970,6 +2973,30 @@ export class WallaceCreekEngine {
       this.tracerPoints.push(new Vector3(this.ballState.pos.x, this.ballState.pos.y + 0.014, this.ballState.pos.z));
       if (events.bounced.surface === 'bunker' && events.bounced.speedMs > 2.8) {
         this.turfImpactFx.triggerBunkerLandingPuff(this.ballState.pos, events.bounced.speedMs);
+      } else if (events.bounced.surface === 'green' && !this.greenPitchMarkSpawned) {
+        // Spawn Next-Gen Parallax Pitch Mark on the green when ball lands from >= 50m out (disappears after 5s)!
+        const shotDistM = Math.hypot(
+          this.ballState.pos.x - this.lastSafePos.x,
+          this.ballState.pos.z - this.lastSafePos.z,
+        );
+        if (shotDistM >= 50) {
+          this.greenPitchMarkSpawned = true;
+          const gHit = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 2);
+          const impactPt = new Vector3(
+            this.ballState.pos.x,
+            gHit.hit ? gHit.y : this.ballState.pos.y - BALL_RADIUS_M,
+            this.ballState.pos.z,
+          );
+          const inDir =
+            this.ballState.vel.lengthSquared() > 0.25 ? this.ballState.vel : this.aimDirXZ;
+          this.turfImpactFx.triggerGreenPitchMark(
+            impactPt,
+            gHit.hit ? gHit.normal : Vector3.Up(),
+            inDir,
+            this.sunLight.direction,
+            this.camera.position,
+          );
+        }
       }
     }
 

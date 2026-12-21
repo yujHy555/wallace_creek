@@ -51,8 +51,9 @@ uniform vec3 uRimColor;
 uniform vec3 uSoilColor;
 uniform vec3 uRootColor;
 uniform float uSeed;
-uniform float uMode; // 0.0 = turf divot, 1.0 = bunker sand blast trench
-uniform float uReveal; // 0..1 fast club-through carve reveal
+uniform float uMode; // 0.0 = turf divot, 1.0 = bunker sand blast trench, 2.0 = green pitch mark
+uniform float uReveal; // 0..1 fast carve reveal
+uniform float uFade; // 1..0 smooth fade-out (used for 5s green pitch mark)
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
@@ -93,26 +94,32 @@ float divotDepth(vec2 uv) {
   // Center coordinates: x in [-1, 1] width, y in [-1, 1] along swing direction (-1 = entry heel, +1 = exit toe)
   vec2 p = uv * 2.0 - 1.0;
 
-  // Club sweep reveal progressively opens from heel (-1) to toe (+1)
-  float revealEdge = mix(-1.15, 1.15, uReveal);
-  float sweepMask = 1.0 - smoothstep(revealEdge - 0.25, revealEdge, p.y);
-
-  // Authentic PGA Tour beaver-pelt dollar-bill profile: slightly narrower heel, wider center, feathered toe!
-  float widthProfile = 0.52 + 0.14 * sin((p.y + 1.0) * 1.57) - 0.10 * max(0.0, p.y);
-  vec2 q = vec2(p.x / max(0.22, widthProfile), p.y * 1.18);
-
-  // Ragged torn grass edge perturbation
-  float edgeNoise = (fbm(uv * vec2(10.0, 14.0)) - 0.5) * 0.42;
-  float fineTear = (noise2(uv * vec2(26.0, 36.0)) - 0.5) * 0.14;
-
-  // Rounded capsule distance
-  float capY = clamp(q.y, -0.46, 0.48);
-  float d = length(vec2(q.x, q.y - capY)) + edgeNoise + fineTear;
+  // Authentic PGA Tour beaver-pelt dollar-bill profile OR circular green ball pitch mark!
+  float d;
+  float sweepMask = 1.0;
+  float scoop = 1.0;
+  if (uMode > 1.5) {
+    // === GREEN BALL PITCH MARK ===
+    // Compact slightly-elongated ball crater shifted slightly backward with raised forward turf lip!
+    vec2 q = vec2(p.x * 1.15, (p.y + 0.08) * 1.05);
+    float edgeNoise = (fbm(uv * vec2(12.0, 12.0)) - 0.5) * 0.28;
+    d = length(q) + edgeNoise;
+    scoop = 0.82 + 0.18 * clamp(-p.y, -1.0, 1.0);
+  } else {
+    // Club sweep reveal progressively opens from heel (-1) to toe (+1)
+    float revealEdge = mix(-1.15, 1.15, uReveal);
+    sweepMask = 1.0 - smoothstep(revealEdge - 0.25, revealEdge, p.y);
+    float widthProfile = 0.52 + 0.14 * sin((p.y + 1.0) * 1.57) - 0.10 * max(0.0, p.y);
+    vec2 q = vec2(p.x / max(0.22, widthProfile), p.y * 1.18);
+    float edgeNoise = (fbm(uv * vec2(10.0, 14.0)) - 0.5) * 0.42;
+    float fineTear = (noise2(uv * vec2(26.0, 36.0)) - 0.5) * 0.14;
+    float capY = clamp(q.y, -0.46, 0.48);
+    d = length(vec2(q.x, q.y - capY)) + edgeNoise + fineTear;
+    scoop = 0.72 + 0.28 * sin(clamp((p.y + 0.85) * 1.8, 0.0, 3.14159));
+  }
 
   // Sharp inner cavity wall with realistic turf thickness lip
   float cavity = (1.0 - smoothstep(0.32, 0.72, d)) * sweepMask;
-  // Slightly deeper scoop in the middle-front of the club path
-  float scoop = 0.72 + 0.28 * sin(clamp((p.y + 0.85) * 1.8, 0.0, 3.14159));
   return clamp(cavity * scoop, 0.0, 1.0);
 }
 
@@ -156,7 +163,18 @@ void main() {
   float micro = noise2(pUv * vec2(58.0, 68.0));
 
   vec3 col;
-  if (uMode > 0.5) {
+  if (uMode > 1.5) {
+    // === GREEN BALL PITCH MARK ===
+    // Bruised bentgrass rim & raised forward turf lip with recessed dark-soil ball indentation!
+    float bruiseRim = smoothstep(0.08, 0.35, finalDepth) * (1.0 - smoothstep(0.40, 0.72, finalDepth));
+    float soilCore = smoothstep(0.32, 0.72, finalDepth);
+    vec3 bruisedGrass = uRimColor * (0.68 + 0.25 * grain);
+    vec3 richSoil = mix(uSoilColor * 0.75, uSoilColor * 1.15, grain) + (micro - 0.5) * 0.05;
+    col = mix(bruisedGrass, uRootColor * 0.85, bruiseRim * 0.48);
+    col = mix(col, richSoil, soilCore);
+    float light = (0.46 + 0.70 * ndl) * cavAO;
+    col *= light;
+  } else if (uMode > 0.5) {
     // === BUNKER SAND BLAST TRENCH ===
     // Bright heaped sand lip transitioning into deeper shadowed golden-tan scoop trench
     vec3 sandBright = uRimColor * (0.95 + 0.14 * grain);
@@ -186,8 +204,8 @@ void main() {
     col *= light;
   }
 
-  // Smooth feathered edge blend onto existing terrain mesh
-  float alpha = smoothstep(0.03, 0.22, finalDepth) * 0.96;
+  // Smooth feathered edge blend onto existing terrain mesh + smooth fade-out for pitch marks
+  float alpha = smoothstep(0.03, 0.22, finalDepth) * 0.96 * uFade;
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -196,6 +214,8 @@ interface CarvedDivotEntry {
   mesh: Mesh;
   mat: ShaderMaterial;
   age: number;
+  /** Optional auto-expire duration in seconds (e.g. 5.0s for green pitch marks) */
+  maxAgeSec: number | null;
 }
 
 interface BurstParticle {
@@ -371,6 +391,107 @@ export class TurfImpactFxSystem {
   }
 
   /**
+   * Spawns a realistic Next-Gen Parallax Green Pitch Mark (ball mark) when a ball lands on the
+   * putting green from >= 50m out — automatically fades out and disappears after 5 seconds!
+   */
+  public triggerGreenPitchMark(
+    groundPos: Vector3,
+    groundNormal: Vector3,
+    incomingDirXZ: Vector3,
+    sunDir: Vector3,
+    cameraPos: Vector3,
+  ): void {
+    const fwd = new Vector3(incomingDirXZ.x, 0, incomingDirXZ.z);
+    if (fwd.lengthSquared() < 1e-4) fwd.set(0, 0, -1);
+    fwd.normalize();
+
+    const size = 0.16; // Realistic ~16cm total decal containing ~8-9cm golf ball indentation + bruised lip
+    const mesh = MeshBuilder.CreateGround(
+      `wallacePitchMark_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      { width: size, height: size * 1.25, subdivisions: 2 },
+      this.scene,
+    );
+    mesh.isPickable = false;
+    mesh.receiveShadows = false;
+
+    const up = groundNormal.lengthSquared() > 0.01 ? groundNormal.clone().normalize() : Vector3.Up();
+    const right = Vector3.Cross(up, fwd);
+    if (right.lengthSquared() < 1e-4) right.set(1, 0, 0);
+    right.normalize();
+    const alignedFwd = Vector3.Cross(right, up).normalize();
+
+    const rotMat = Matrix.Identity();
+    rotMat.setRowFromFloats(0, right.x, right.y, right.z, 0);
+    rotMat.setRowFromFloats(1, up.x, up.y, up.z, 0);
+    rotMat.setRowFromFloats(2, alignedFwd.x, alignedFwd.y, alignedFwd.z, 0);
+    mesh.rotationQuaternion = Quaternion.FromRotationMatrix(rotMat);
+
+    mesh.position.set(
+      groundPos.x + up.x * 0.012,
+      groundPos.y + up.y * 0.012,
+      groundPos.z + up.z * 0.012,
+    );
+
+    const mat = new ShaderMaterial(
+      `wallacePitchMarkMat_${Date.now()}`,
+      this.scene,
+      { vertex: 'wallaceDivot', fragment: 'wallaceDivot' },
+      {
+        attributes: ['position', 'normal', 'uv'],
+        uniforms: [
+          'world',
+          'worldViewProjection',
+          'uSunDir',
+          'uCameraPos',
+          'uRimColor',
+          'uSoilColor',
+          'uRootColor',
+          'uSeed',
+          'uMode',
+          'uReveal',
+          'uFade',
+        ],
+        needAlphaBlending: true,
+      },
+    );
+    mat.backFaceCulling = false;
+    mat.zOffset = -2.5;
+    mat.alphaMode = Engine.ALPHA_COMBINE;
+    mat.setVector3('uSunDir', sunDir);
+    mat.setVector3('uCameraPos', cameraPos);
+    mat.setColor3('uRimColor', Color3.FromHexString('#5da31e'));
+    mat.setColor3('uSoilColor', Color3.FromHexString('#362211'));
+    mat.setColor3('uRootColor', Color3.FromHexString('#877142'));
+    mat.setFloat('uSeed', Math.random() * 100);
+    mat.setFloat('uMode', 2.0);
+    mat.setFloat('uReveal', 1.0);
+    mat.setFloat('uFade', 1.0);
+    mesh.material = mat;
+
+    // Auto-disappears smoothly at 5.0 seconds!
+    this.divots.push({ mesh, mat, age: 0, maxAgeSec: 5.0 });
+
+    // Subtle 6-fleck micro green grass pop right at pitch-mark impact!
+    this.turfBladeMat.diffuseColor = Color3.FromHexString('#6eb826');
+    for (let i = 1; i <= 6; i++) {
+      const p = this.particles[i];
+      if (!p) continue;
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 0.48 + Math.random() * 0.25;
+      p.gravity = 9.81;
+      p.drag = 2.0;
+      p.mesh.isVisible = true;
+      p.mesh.position.set(groundPos.x, groundPos.y + 0.03, groundPos.z);
+      p.baseScale.set(0.55, 0.55, 0.55);
+      p.mesh.scaling.copyFrom(p.baseScale);
+      const ang = (i / 6) * Math.PI * 2 + Math.random() * 0.5;
+      p.vel.set(Math.cos(ang) * (0.9 + Math.random() * 0.8), 1.4 + Math.random() * 1.1, Math.sin(ang) * (0.9 + Math.random() * 0.8));
+      p.rotVel.set(8, 10, 6);
+    }
+  }
+
+  /**
    * Smaller golden sand splash puff when a flying golf ball lands inside a bunker!
    */
   public triggerBunkerLandingPuff(worldPos: Vector3, speedMs: number): void {
@@ -458,6 +579,7 @@ export class TurfImpactFxSystem {
           'uSeed',
           'uMode',
           'uReveal',
+          'uFade',
         ],
         needAlphaBlending: true,
       },
@@ -487,9 +609,11 @@ export class TurfImpactFxSystem {
     mat.setFloat('uSeed', Math.random() * 100);
     mat.setFloat('uMode', isBunker ? 1.0 : 0.0);
     mat.setFloat('uReveal', 0.08);
+    mat.setFloat('uFade', 1.0);
     mesh.material = mat;
 
-    this.divots.push({ mesh, mat, age: 0 });
+    // Auto-fade cleanly after 5.0 seconds (matching green pitch marks!)
+    this.divots.push({ mesh, mat, age: 0, maxAgeSec: 5.0 });
     while (this.divots.length > MAX_CARVED_DIVOTS) {
       const old = this.divots.shift();
       old?.mesh.dispose();
@@ -650,16 +774,28 @@ export class TurfImpactFxSystem {
   }
 
   public update(dt: number, sunDir: Vector3, cameraPos: Vector3, windVecXZ: Vector3): void {
-    // 1) Animate carved parallax divot shader reveal & keep live sun + camera parallax synced!
-    for (let i = 0; i < this.divots.length; i++) {
+    // 1) Animate carved parallax divots & auto-fading 5s green pitch marks!
+    for (let i = this.divots.length - 1; i >= 0; i--) {
       const d = this.divots[i];
       d.age += dt;
+      if (d.maxAgeSec !== null && d.age >= d.maxAgeSec) {
+        d.mesh.dispose();
+        d.mat.dispose();
+        this.divots.splice(i, 1);
+        continue;
+      }
       d.mat.setVector3('uSunDir', sunDir);
       d.mat.setVector3('uCameraPos', cameraPos);
       if (d.age < 0.16) {
         d.mat.setFloat('uReveal', Math.min(1.0, d.age / 0.095));
       } else if (d.age < 0.25) {
         d.mat.setFloat('uReveal', 1.0);
+      }
+      if (d.maxAgeSec !== null) {
+        // Hold crisp until last 1.0s, then fade out smoothly to 0 at 5.0s!
+        const remaining = d.maxAgeSec - d.age;
+        const fade = remaining < 1.0 ? Math.max(0, remaining) : 1.0;
+        d.mat.setFloat('uFade', fade);
       }
     }
 
