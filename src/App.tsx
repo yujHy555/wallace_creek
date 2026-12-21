@@ -135,17 +135,18 @@ export function App() {
     const tickAimKeys = () => {
       const eng = engineRef.current;
       if (eng) {
+        const fine = heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight') ? 0.35 : 1.0;
         if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
-          eng.adjustAimDeg(-1.25, true);
+          eng.adjustAimDeg(-0.45 * fine, true);
         }
         if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) {
-          eng.adjustAimDeg(1.25, true);
+          eng.adjustAimDeg(0.45 * fine, true);
         }
         if (heldKeys.has('ArrowUp') || heldKeys.has('KeyW')) {
-          eng.adjustLaunchHeightDeg(0.32, true);
+          eng.adjustLaunchHeightDeg(0.22 * fine, true);
         }
         if (heldKeys.has('ArrowDown') || heldKeys.has('KeyS')) {
-          eng.adjustLaunchHeightDeg(-0.32, true);
+          eng.adjustLaunchHeightDeg(-0.22 * fine, true);
         }
       }
       aimRaf = window.requestAnimationFrame(tickAimKeys);

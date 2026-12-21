@@ -2631,19 +2631,28 @@ export class WallaceCreekEngine {
   }
 
   private tickAiming(dt: number): void {
-    // Apply buttery-smooth accumulated pointer-drag aim & height deltas at full 100+ FPS!
-    if (Math.abs(this.pendingAimDeltaDeg) > 0.001) {
-      const step = this.pendingAimDeltaDeg;
-      this.pendingAimDeltaDeg = 0;
+    // Silky exponential spring-damped glide for refined, precision-controlled Aim & Height!
+    const followK = 1 - Math.exp(-24 * dt);
+    if (Math.abs(this.pendingAimDeltaDeg) > 0.002) {
+      const step = this.pendingAimDeltaDeg * followK;
+      this.pendingAimDeltaDeg -= step;
       this.adjustAimDeg(step, true);
+    } else if (this.pendingAimDeltaDeg !== 0) {
+      this.adjustAimDeg(this.pendingAimDeltaDeg, true);
+      this.pendingAimDeltaDeg = 0;
     }
-    if (Math.abs(this.pendingHeightDeltaDeg) > 0.001) {
-      const stepH = this.pendingHeightDeltaDeg;
-      this.pendingHeightDeltaDeg = 0;
+
+    if (Math.abs(this.pendingHeightDeltaDeg) > 0.002) {
+      const stepH = this.pendingHeightDeltaDeg * followK;
+      this.pendingHeightDeltaDeg -= stepH;
       this.adjustLaunchHeightDeg(stepH, true);
+    } else if (this.pendingHeightDeltaDeg !== 0) {
+      this.adjustLaunchHeightDeg(this.pendingHeightDeltaDeg, true);
+      this.pendingHeightDeltaDeg = 0;
     }
-    // Debounced exact minimap preview (only 240ms AFTER user finishes aiming/adjusting -> ZERO stutter!)
-    if (!this.isDragging && this.previewDirty && performance.now() - this.lastPreviewSimMs > 240) {
+
+    // Debounced exact minimap preview (only 220ms AFTER user finishes aiming/adjusting -> ZERO stutter!)
+    if (!this.isDragging && this.previewDirty && performance.now() - this.lastPreviewSimMs > 220) {
       this.previewDirty = false;
       this.alignGolferToBallAndAim(true);
       this.updateShotPreview();
@@ -3219,12 +3228,19 @@ export class WallaceCreekEngine {
 
     if (this.phase === 'setup_height') {
       if (Math.abs(dy) > 0.05) {
-        // Immediate direct WebGL height update on pointermove (zero frame delay!)
-        this.adjustLaunchHeightDeg(-dy * 0.16, true);
+        // Refined vertical drag sensitivity (smoothly sweeps full -5°..+6° loft range with precision!)
+        const fineMult = e.shiftKey ? 0.35 : 1.0;
+        this.pendingHeightDeltaDeg += -dy * 0.075 * fineMult;
       }
     } else if (this.phase === 'setup_direction' || this.phase === 'aiming') {
       if (Math.abs(dx) > 0.05) {
-        this.adjustAimDeg(dx * 0.36, true);
+        // Distance-adaptive precision sensitivity: surgical on putts & chips, refined & controlled on full shots!
+        const isPutting = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter' || this.ballState.surface === 'green';
+        const baseSens = isPutting ? 0.055 : 0.095;
+        const fineMult = e.shiftKey ? 0.35 : 1.0;
+        // Clamp extreme single-event spikes so mouse flicks stay silky & controlled
+        const clampedDx = Math.max(-60, Math.min(60, dx));
+        this.pendingAimDeltaDeg += clampedDx * baseSens * fineMult;
       }
     }
   };
