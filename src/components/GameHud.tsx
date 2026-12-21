@@ -13,6 +13,7 @@ import {
   Minimize2,
   Pause,
   Plane,
+  RefreshCw,
   RotateCcw,
   Settings,
   Sun,
@@ -409,10 +410,18 @@ export const GameHud: React.FC<GameHudProps> = ({
                       <button
                         onClick={onMulligan}
                         className="arcade-pill px-3 py-1 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer text-white arcade-text-shadow hover:brightness-110"
-                        title="Mulligan / Re-hit (R)"
+                        title="Mulligan / Re-hit from previous lie (R)"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         {!vp.isShortLandscape && 'MULLIGAN'}
+                      </button>
+                      <button
+                        onClick={onResetHole}
+                        className="arcade-pill px-3 py-1 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer text-white arcade-text-shadow hover:brightness-110"
+                        title="Restart Hole 1 from Tee with fresh wind"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-yellow-300" />
+                        {!vp.isShortLandscape && 'RESTART'}
                       </button>
                       <button
                         onClick={onToggleFullscreen}
@@ -496,6 +505,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                 title="Mulligan"
               >
                 <RotateCcw className="w-4 h-4" />
+              </button>
+              <button
+                onClick={onResetHole}
+                className="arcade-pill w-10 h-10 rounded-xl flex items-center justify-center text-yellow-300 shadow-lg cursor-pointer"
+                title="Restart Hole"
+              >
+                <RefreshCw className="w-4 h-4" />
               </button>
               <button
                 onClick={onToggleFullscreen}
