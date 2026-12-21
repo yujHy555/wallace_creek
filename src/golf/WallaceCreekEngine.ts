@@ -1117,6 +1117,18 @@ export class WallaceCreekEngine {
             mesh.freezeWorldMatrix();
             const isSkyCloud = lowerName.includes('cloud');
             const isDistantMountain = lowerName.includes('mountain');
+            if (isSkyCloud) {
+              // Crisp pure emissive white cartoon cloud material (always bright & clean in all lighting!)
+              const cloudMat = new StandardMaterial(`wallaceEmissiveCloudMat_${mesh.name}`, this.scene);
+              cloudMat.emissiveColor = new Color3(0.98, 0.99, 1.0);
+              cloudMat.diffuseColor = Color3.White();
+              cloudMat.specularColor = Color3.Black();
+              cloudMat.disableLighting = true;
+              cloudMat.fogEnabled = false;
+              mesh.material = cloudMat;
+              mesh.receiveShadows = false;
+              mesh.applyFog = false;
+            }
             if (this.shadowGen && !isSkyCloud) {
               this.shadowGen.addShadowCaster(mesh, false);
             }
@@ -1564,6 +1576,7 @@ export class WallaceCreekEngine {
   public randomizeWind(): void {
     this.windSpeedMs = Math.round((1.2 + Math.random() * 7.4) * 10) / 10;
     this.windDirDeg = Math.floor(Math.random() * 360);
+    golfAudio.setAmbientWindSpeed(this.windSpeedMs);
   }
 
   public startPlayHole1(): void {
@@ -2197,6 +2210,7 @@ export class WallaceCreekEngine {
   public setWind(speedMs: number, dirDeg: number): void {
     this.windSpeedMs = Math.max(0, Math.min(14, speedMs));
     this.windDirDeg = ((dirDeg % 360) + 360) % 360;
+    golfAudio.setAmbientWindSpeed(this.windSpeedMs);
     if (this.phase === 'aiming') {
       this.updateShotPreview();
     }
