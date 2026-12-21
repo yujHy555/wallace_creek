@@ -16,6 +16,7 @@ const SURFACE_MINIMAP_COLORS: Record<SurfaceType, string> = {
   rough: '#5d7422',
   banks: '#d58b58',
   bridge: '#a87644',
+  rock: '#8a95a5',
   water: '#33b1f5',
   outOfBounds: '#2e5920',
 };

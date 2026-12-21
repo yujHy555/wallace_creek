@@ -97,12 +97,13 @@ class GolfAudioManager {
     }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'triangle';
-    const baseFreq = surface === 'bridge' ? 210 : surface === 'green' ? 120 : 145;
+    osc.type = surface === 'rock' ? 'square' : 'triangle';
+    const baseFreq =
+      surface === 'rock' ? 540 : surface === 'bridge' ? 245 : surface === 'green' ? 115 : 145;
     osc.frequency.setValueAtTime(baseFreq, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(48, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.22 * intensity, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(surface === 'rock' ? 180 : 48, ctx.currentTime + 0.075);
+    gain.gain.setValueAtTime((surface === 'rock' ? 0.28 : 0.22) * intensity, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.085);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();

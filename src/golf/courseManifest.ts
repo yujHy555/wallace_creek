@@ -8,6 +8,7 @@ export type SurfaceType =
   | 'banks'
   | 'water'
   | 'bridge'
+  | 'rock'
   | 'outOfBounds';
 
 export interface SurfacePhysicsProfile {
@@ -61,36 +62,36 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
   green: {
     label: 'GREEN',
     colorHex: '#4be05c',
-    restitution: 0.34,
-    tangentRetention: 0.70,
-    rollingFriction: 0.046, // Stimp ~10.5 crisp PGA tournament green roll!
-    spinBite: 0.96, // Receptive PGA green checks up high-spin wedges realistically!
+    restitution: 0.2, // Low receptive PGA bounce — sticks cleanly from high trajectories!
+    tangentRetention: 0.64,
+    rollingFriction: 0.036, // Fastest rolling surface on the course (Stimp ~11.5 tour green!)
+    spinBite: 1.25, // High-spin wedges & lofted irons check & stick realistically
     liePowerMult: 1.0,
     lieSpinMult: 1.0,
   },
   bunker: {
     label: 'BUNKER',
     colorHex: '#e8c97b',
-    restitution: 0.09, // Soft deadened sand impact
-    tangentRetention: 0.34,
-    rollingFriction: 0.78, // Plugs/stops fast in sand!
-    spinBite: 0.18,
+    restitution: 0.05, // Heavy deadened sand thud
+    tangentRetention: 0.22,
+    rollingFriction: 0.96, // Very high sand friction — stops quickly!
+    spinBite: 0.14,
     liePowerMult: 0.64,
     lieSpinMult: 0.72,
   },
   rough: {
     label: 'ROUGH',
     colorHex: '#4f8c26',
-    restitution: 0.24,
-    tangentRetention: 0.52,
-    rollingFriction: 0.42, // Thick rough grabs the ball quickly
-    spinBite: 0.25,
+    restitution: 0.16,
+    tangentRetention: 0.4,
+    rollingFriction: 0.58, // Thick rough grass grabs and slows the ball down rapidly!
+    spinBite: 0.22,
     liePowerMult: 0.79,
-    lieSpinMult: 0.60,
+    lieSpinMult: 0.6,
   },
   banks: {
     label: 'CREEK BANK',
-    colorHex: '#6b7e34',
+    colorHex: '#d8884e',
     restitution: 0.22,
     tangentRetention: 0.48,
     rollingFriction: 0.46,
@@ -101,12 +102,22 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
   bridge: {
     label: 'TIMBER BRIDGE',
     colorHex: '#9c6e42',
-    restitution: 0.58,
-    tangentRetention: 0.85,
-    rollingFriction: 0.08,
-    spinBite: 0.12,
+    restitution: 0.78, // Lively hard timber plank bounce — ball skips far off the wooden bridge!
+    tangentRetention: 0.92,
+    rollingFriction: 0.06,
+    spinBite: 0.08,
     liePowerMult: 0.92,
     lieSpinMult: 0.85,
+  },
+  rock: {
+    label: 'GRANITE ROCK',
+    colorHex: '#8a95a5',
+    restitution: 0.86, // Super bouncy real-life stone ricochet!
+    tangentRetention: 0.9,
+    rollingFriction: 0.06,
+    spinBite: 0.05,
+    liePowerMult: 0.82,
+    lieSpinMult: 0.6,
   },
   water: {
     label: 'WATER HAZARD',

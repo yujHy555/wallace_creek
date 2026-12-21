@@ -315,31 +315,42 @@ export function stepGolfBall(
         if (vn < 0) {
           const prof = SURFACE_PHYSICS[ground.surface] ?? SURFACE_PHYSICS.rough;
           const impactSpeed = Math.abs(vn);
+          const totalImpactSpeed = Math.max(0.5, state.vel.length());
+          const steepness = Math.min(1, impactSpeed / totalImpactSpeed); // 1.0 = straight down, 0.3 = shallow
           const vNormal = n.scale(vn);
           const vTang = state.vel.subtract(vNormal);
 
+          // High-trajectory landings on receptive greens/fringe absorb bounce & stick cleanly!
+          const isGreenOrFringe = ground.surface === 'green' || ground.surface === 'fringe';
+          const highTrajStick = isGreenOrFringe ? Math.max(0, (steepness - 0.48) / 0.45) : 0;
+          const effectiveRestitution = prof.restitution * (1.0 - highTrajStick * 0.56);
+          const effectiveTangRet = prof.tangentRetention * (1.0 - highTrajStick * 0.48);
+
           // Spin-check / bite on receptive greens & fairways!
           const tangLen = vTang.length();
-          let tangAfter = vTang.scale(prof.tangentRetention);
-          if (tangLen > 0.25 && state.spinRadS.length() > 80) {
+          let tangAfter = vTang.scale(effectiveTangRet);
+          if (tangLen > 0.2 && state.spinRadS.length() > 70) {
             const rightAxis = Vector3.Cross(n, vTang).normalize();
-            // Positive backspin aligns with -rightAxis
             const backspinAmt = Math.max(0, -Vector3.Dot(state.spinRadS, rightAxis));
-            const checkImpulse = Math.min(tangLen * 0.92, backspinAmt * BALL_RADIUS_M * 0.14 * prof.spinBite);
+            const checkImpulse = Math.min(
+              tangLen * (isGreenOrFringe ? 0.96 : 0.88),
+              backspinAmt * BALL_RADIUS_M * (0.16 + highTrajStick * 0.14) * prof.spinBite,
+            );
             tangAfter = tangAfter.subtract(vTang.scale(checkImpulse / tangLen));
           }
 
-          const newVn = -vn * prof.restitution;
+          const newVn = -vn * effectiveRestitution;
           state.vel = tangAfter.add(n.scale(newVn));
-          state.spinRadS.scaleInPlace(0.45);
+          state.spinRadS.scaleInPlace(isGreenOrFringe ? 0.38 : 0.45);
           state.bounceCount++;
 
           if (impactSpeed > 0.7 && !events.bounced) {
             events.bounced = { surface: ground.surface, speedMs: impactSpeed, pos: state.pos.clone() };
           }
 
-          // Transition cleanly into rolling phase once vertical hop settles
-          if (newVn < 0.72) {
+          // Transition cleanly into rolling phase once vertical hop settles (sooner on soft greens/bunkers!)
+          const rollThresh = ground.surface === 'rock' || ground.surface === 'bridge' ? 0.5 : 0.85;
+          if (newVn < rollThresh) {
             state.rolling = true;
             state.vel.y = 0;
           }

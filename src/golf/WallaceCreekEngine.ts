@@ -4,6 +4,7 @@ import {
   CascadedShadowGenerator,
   Color3,
   Color4,
+  Curve3,
   DefaultRenderingPipeline,
   DirectionalLight,
   DynamicTexture,
@@ -45,6 +46,7 @@ import {
   type TerrainSample,
 } from './golfPhysics';
 import { GreenBreakGrid } from './greenGrid';
+import { createStylizedWater, type StylizedWaterRig } from './stylizedWater';
 
 export type GamePhase =
   | 'loading'
@@ -204,8 +206,12 @@ export class WallaceCreekEngine {
   private flagNode: TransformNode | AbstractMesh | null = null;
   private flagBasePos = Vector3.Zero();
   private golferPivot: TransformNode | null = null;
+  private golferStanceOffsetLocal = new Vector3(-0.6, 0, 0.48);
   private mixamoAnim: AnimationGroup | null = null;
   private golferNaturalHitDirXZ = new Vector3(0, 0, -1);
+  private currentBallGroundY = 0;
+  private currentBallNormal = Vector3.Up();
+  private currentGolferSec = MIXAMO_T_ADDRESS;
   private aimPreviewLines: LinesMesh | null = null;
   private landingRing: Mesh;
   private directionArrowRoot: TransformNode;
@@ -219,6 +225,7 @@ export class WallaceCreekEngine {
   private tracerMat: StandardMaterial;
   private tracerPoints: Vector3[] = [];
   private greenGrid: GreenBreakGrid;
+  private stylizedWater: StylizedWaterRig | null = null;
 
   // Gameplay State
   private phase: GamePhase = 'loading';
@@ -244,7 +251,6 @@ export class WallaceCreekEngine {
   private meterAccuracyPos = 0; // -1..+1
   private meterLockedAccuracy: number | null = null;
   private swingAnimSec = MIXAMO_T_ADDRESS;
-  private swingStartSec = MIXAMO_T_BACKSWING_MAX;
   private swingTargetFinishSec = MIXAMO_T_FINISH_MAX;
   private impactTriggered = false;
   private lastShotQuality: string | null = null;
@@ -409,18 +415,19 @@ export class WallaceCreekEngine {
     this.hemiLight.intensity = 0.24;
 
     try {
-      // Crisp 2048px 3-cascade shadow map covering the entire 220m Hole 1 valley at 100 FPS!
+      // AAA Soft-Edged 2048px 3-cascade shadow map (high-quality PCF + tight lambda = zero jagged edges at 100 FPS!)
       const csm = new CascadedShadowGenerator(2048, this.sunLight);
       csm.numCascades = 3;
-      csm.shadowMaxZ = 220;
-      csm.lambda = 0.78;
-      csm.cascadeBlendPercentage = 0.14;
+      csm.shadowMaxZ = 185;
+      csm.lambda = 0.9;
+      csm.cascadeBlendPercentage = 0.22;
       csm.stabilizeCascades = true;
-      csm.bias = 0.0005;
-      csm.normalBias = 0.015;
+      csm.bias = 0.0007;
+      csm.normalBias = 0.024;
       csm.darkness = 0.0;
+      csm.penumbraDarkness = 0.55;
       csm.usePercentageCloserFiltering = true;
-      csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
+      csm.filteringQuality = ShadowGenerator.QUALITY_HIGH;
       this.shadowGen = csm;
     } catch {
       this.shadowGen = null;
@@ -874,13 +881,35 @@ export class WallaceCreekEngine {
 
         if (mesh.getTotalVertices() > 0) {
           mesh.receiveShadows = true;
+          const isRockMesh =
+            lowerName.startsWith('object_104') ||
+            lowerName.startsWith('object_106') ||
+            lowerName === 'object_108' ||
+            lowerName === 'object_110' ||
+            lowerName.startsWith('object_112') ||
+            lowerName.includes('rock');
+
           if (!isCourseTerrain) {
-            mesh.isPickable = false;
             mesh.freezeWorldMatrix();
             const isSkyCloud = lowerName.includes('cloud');
             const isDistantMountain = lowerName.includes('mountain');
             if (this.shadowGen && !isSkyCloud) {
               this.shadowGen.addShadowCaster(mesh, false);
+            }
+            // Make every boulder & rock a real super-bouncy 'rock' physics collider!
+            if (isRockMesh) {
+              mesh.isPickable = true;
+              const bb = mesh.getBoundingInfo().boundingBox;
+              this.pickableSurfaces.push({
+                mesh,
+                surface: 'rock',
+                minX: bb.minimumWorld.x - 0.6,
+                maxX: bb.maximumWorld.x + 0.6,
+                minZ: bb.minimumWorld.z - 0.6,
+                maxZ: bb.maximumWorld.z + 0.6,
+              });
+            } else {
+              mesh.isPickable = false;
             }
             // Register all trees, bushes, rocks, logs & props for AAA camera sightline fade-through!
             if (!isSkyCloud && !isDistantMountain) {
@@ -894,20 +923,29 @@ export class WallaceCreekEngine {
               }
             }
           } else {
-            // Restore exact Blender Toon BSDF colors & clean water shader
+            // Restore exact Blender Toon BSDF colors; replace static water plane with custom animated stylized water!
             this.upgradeProceduralCourseMaterial(mesh, matName);
             const surface = classifyMaterialToSurface(matName, mesh.name);
-            if (mesh.material && surface === 'water') {
-              const wMat = mesh.material as PBRMaterial;
-              wMat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
-              wMat.backFaceCulling = false;
-              wMat.roughness = 0.22;
-              wMat.metallic = 0.05;
-              wMat.environmentIntensity = 0.85;
-            }
             mesh.isPickable = true;
             mesh.freezeWorldMatrix();
             const bb = mesh.getBoundingInfo().boundingBox;
+
+            if (surface === 'water') {
+              // Hide the old static water plane (keeping it as an invisible exact water hazard collider!)
+              mesh.isVisible = false;
+              if (!this.stylizedWater) {
+                const waterCenter = bb.centerWorld.clone();
+                const waterW = Math.max(180, bb.maximumWorld.x - bb.minimumWorld.x + 80);
+                const waterD = Math.max(240, bb.maximumWorld.z - bb.minimumWorld.z + 100);
+                this.stylizedWater = createStylizedWater(
+                  this.scene,
+                  new Vector3(waterCenter.x, bb.maximumWorld.y, waterCenter.z),
+                  waterW,
+                  waterD,
+                );
+              }
+            }
+
             this.pickableSurfaces.push({
               mesh,
               surface,
@@ -991,6 +1029,13 @@ export class WallaceCreekEngine {
       if (armatureNode) {
         // Keep golfClubMesh ref unused-safe while preserving exact Blender world transform on Armature.001
         void golfClubMesh;
+        armatureNode.computeWorldMatrix(true);
+        const armWorld = armatureNode.getAbsolutePosition().clone();
+        this.golferStanceOffsetLocal = new Vector3(
+          armWorld.x - this.teePos.x,
+          0,
+          armWorld.z - this.teePos.z,
+        );
         this.golferPivot = new TransformNode('golferPivot', this.scene);
         this.golferPivot.position.set(this.teePos.x, this.teePos.y - BALL_RADIUS_M, this.teePos.z);
         this.golferPivot.rotation.set(0, 0, 0);
@@ -1247,22 +1292,40 @@ export class WallaceCreekEngine {
 
   public resetHole(withFlyover = false): void {
     this.strokeNumber = 1;
+    this.settleTimer = 0;
+    this.impactTriggered = false;
+    this.isDragging = false;
+    this.activePointerId = null;
+    this.pendingAimDeltaDeg = 0;
+    this.pendingHeightDeltaDeg = 0;
+    this.previewDirty = false;
     this.ballState = createIdleBallState(this.teePos, 'tee');
     this.lastSafePos = this.teePos.clone();
     this.lastSafeLie = 'tee';
     this.clearShotTracer();
     this.banner = null;
+    this.bannerTimer = 0;
     this.lastShotQuality = null;
     this.greenGrid.setVisible(false);
     this.prepareForNextShot(withFlyover);
   }
 
   public mulligan(): void {
-    if (this.phase === 'loading') return;
+    if (this.phase === 'loading' || this.phase === 'menu') return;
     golfAudio.playUiClick(480);
+    this.settleTimer = 0;
+    this.impactTriggered = false;
+    this.isDragging = false;
+    this.activePointerId = null;
+    this.pendingAimDeltaDeg = 0;
+    this.pendingHeightDeltaDeg = 0;
+    this.previewDirty = false;
+    // Restore ball cleanly to the previous shot's safe starting lie & snap camera straight back!
     this.ballState = createIdleBallState(this.lastSafePos, this.lastSafeLie);
     this.clearShotTracer();
     this.banner = null;
+    this.bannerTimer = 0;
+    this.lastShotQuality = null;
     this.prepareForNextShot(false);
   }
 
@@ -1293,10 +1356,16 @@ export class WallaceCreekEngine {
     this.shotShape = 'standard';
     this.launchHeightDeltaDeg = 0;
 
+    // Cache exact ground Y & surface normal under the ball ONCE so mouse-drag aiming does ZERO raycasts!
+    const gBall = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 6);
+    this.currentBallGroundY = gBall.hit ? gBall.y : this.ballState.pos.y - BALL_RADIUS_M;
+    this.currentBallNormal =
+      gBall.hit && gBall.normal.lengthSquared() > 0.1 ? gBall.normal.normalize() : Vector3.Up();
+
     // Update golf ball & golfer stance
     this.golfBallMesh.position.copyFrom(this.ballState.pos);
     this.golfBallMesh.scaling.setAll(1);
-    this.alignGolferToBallAndAim();
+    this.alignGolferToBallAndAim(true);
     this.scrubGolferToSeconds(MIXAMO_T_ADDRESS);
 
     // Automatically activate putting camera + 3D Green Break Grid on green!
@@ -1330,19 +1399,60 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
-  private alignGolferToBallAndAim(): void {
+  /**
+   * Aligns the golfer to the current aim direction AND terrain slope so his feet stay cleanly
+   * planted on hills, sidehills, and downhill lies without ever clipping through the ground!
+   */
+  private alignGolferToBallAndAim(exactRaycastFeet = false): void {
     if (!this.golferPivot) return;
-    const ground = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 3);
-    const footY = ground.hit ? ground.y : this.ballState.pos.y - BALL_RADIUS_M;
-    this.golferPivot.position.set(this.ballState.pos.x, footY, this.ballState.pos.z);
 
-    // Compute exact signed yaw angle in Babylon LH XZ plane from golferNaturalHitDirXZ to aimDirXZ
+    // 1. Signed yaw angle in Babylon LH XZ plane from default Blender tee-to-pin direction to aimDirXZ
     const a = this.golferNaturalHitDirXZ;
     const b = this.aimDirXZ;
     const crossY = a.z * b.x - a.x * b.z;
     const dot = a.x * b.x + a.z * b.z;
     const yaw = Math.atan2(crossY, dot);
-    this.golferPivot.rotation.y = yaw;
+
+    // 2. Compute exact rotated world XZ of the golfer's feet around the ball!
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const ox = this.golferStanceOffsetLocal.x;
+    const oz = this.golferStanceOffsetLocal.z;
+    const rotOffX = ox * cosY + oz * sinY;
+    const rotOffZ = -ox * sinY + oz * cosY;
+    const footWorldX = this.ballState.pos.x + rotOffX;
+    const footWorldZ = this.ballState.pos.z + rotOffZ;
+
+    // 3. Evaluate terrain height under the golfer's feet (fast plane math during drag, exact raycast on stop!)
+    const n = this.currentBallNormal;
+    const ny = Math.max(0.35, n.y);
+    let footGroundY = this.currentBallGroundY - (n.x * rotOffX + n.z * rotOffZ) / ny;
+    let slopeN = n;
+
+    if (exactRaycastFeet) {
+      const gFoot = this.sampleTerrain(footWorldX, footWorldZ, this.ballState.pos.y + 6);
+      if (gFoot.hit) {
+        footGroundY = gFoot.y;
+        if (gFoot.normal.lengthSquared() > 0.1) {
+          slopeN = gFoot.normal.normalize();
+        }
+      }
+    }
+
+    // 4. Gently conform golfer stance tilt to terrain slope (capped at ±14° so he stays balanced & athletic)
+    // and add slight uphill heel clearance so shoes NEVER sink into steep grass slopes!
+    const slopeTiltMag = Math.hypot(slopeN.x, slopeN.z);
+    const footClearance = Math.min(0.14, slopeTiltMag * 0.22);
+    this.golferPivot.position.set(this.ballState.pos.x, footGroundY + footClearance, this.ballState.pos.z);
+
+    // Project terrain normal into golfer's yaw frame to apply smooth pitch/roll tilt (45% natural athletic blend)
+    const localNx = slopeN.x * cosY - slopeN.z * sinY;
+    const localNz = slopeN.x * sinY + slopeN.z * cosY;
+    const maxTiltRad = (14 * Math.PI) / 180;
+    const tiltX = Math.max(-maxTiltRad, Math.min(maxTiltRad, Math.atan2(localNz, Math.max(0.35, slopeN.y)) * 0.45));
+    const tiltZ = Math.max(-maxTiltRad, Math.min(maxTiltRad, -Math.atan2(localNx, Math.max(0.35, slopeN.y)) * 0.45));
+
+    this.golferPivot.rotation.set(tiltX, yaw, tiltZ);
   }
 
   /**
@@ -1353,6 +1463,7 @@ export class WallaceCreekEngine {
     if (!this.mixamoAnim) return;
     const minSec = 0.041666;
     const clampedSec = Math.max(minSec, Math.min(MIXAMO_TOTAL_SEC, sec));
+    this.currentGolferSec = clampedSec;
     const u = (clampedSec - minSec) / (MIXAMO_TOTAL_SEC - minSec);
     const frame = this.mixamoAnim.from + Math.max(0, Math.min(1, u)) * (this.mixamoAnim.to - this.mixamoAnim.from);
 
@@ -1423,8 +1534,7 @@ export class WallaceCreekEngine {
 
   private updateSetupArrows(): void {
     const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
-    const ground = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 6);
-    const baseY = ground.hit ? ground.y : this.ballState.pos.y - BALL_RADIUS_M;
+    const baseY = this.currentBallGroundY;
 
     // 1. AAA 3D Direction Arrow right in front of the ball
     const showDirArrow =
@@ -1617,11 +1727,10 @@ export class WallaceCreekEngine {
 
     const club = PGA_TOUR_CLUBS[this.clubIndex];
     const isPutt = club.category === 'putter';
-    const peakScale = isPutt ? 0.22 * lockedPower : 0.18 + 0.82 * Math.min(1, lockedPower);
-    this.swingStartSec = MIXAMO_T_ADDRESS + (MIXAMO_T_BACKSWING_MAX - MIXAMO_T_ADDRESS) * peakScale;
-    this.swingAnimSec = this.swingStartSec;
+    // Start downswing smoothly from the EXACT current held backswing timestamp (ZERO snap or sudden jump!)
+    this.swingAnimSec = this.currentGolferSec;
     this.swingTargetFinishSec =
-      MIXAMO_T_IMPACT + (MIXAMO_T_FINISH_MAX - MIXAMO_T_IMPACT) * (isPutt ? 0.22 : 0.3 + 0.7 * Math.min(1, lockedPower));
+      MIXAMO_T_IMPACT + (MIXAMO_T_FINISH_MAX - MIXAMO_T_IMPACT) * (isPutt ? 0.22 : 0.32 + 0.68 * Math.min(1, lockedPower));
 
     // Hide aiming guide once committed
     if (this.aimPreviewLines) this.aimPreviewLines.isVisible = false;
@@ -1629,7 +1738,7 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
-  public adjustAimDeg(deltaDeg: number, deferPreviewSim = false): void {
+  public adjustAimDeg(deltaDeg: number, fastDrag = false): void {
     if (this.phase !== 'setup_direction' && this.phase !== 'aiming') return;
     const rad = (deltaDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
@@ -1639,7 +1748,14 @@ export class WallaceCreekEngine {
     this.aimDirXZ.set(nx, 0, nz).normalize();
     this.alignGolferToBallAndAim();
     this.updateSetupArrows();
-    if (deferPreviewSim) {
+    if (fastDrag) {
+      // O(1) instant geometric landing estimate during drag -> ZERO raycasts, silky 100+ FPS!
+      const estLen = this.predictedCarryM || PGA_TOUR_CLUBS[this.clubIndex].carryM;
+      this.predictedLandingPos.set(
+        this.ballState.pos.x + this.aimDirXZ.x * estLen,
+        this.pinPos.y,
+        this.ballState.pos.z + this.aimDirXZ.z * estLen,
+      );
       this.previewDirty = true;
     } else {
       this.updateShotPreview();
@@ -1740,6 +1856,9 @@ export class WallaceCreekEngine {
       this.smoothedFps = this.smoothedFps * 0.88 + rawFps * 0.12;
     }
     this.greenGrid.update(dt);
+    if (this.stylizedWater) {
+      this.stylizedWater.update(this.elapsedTotal, this.sunLight.direction, this.camera.position);
+    }
 
     // Subtle pulsing on landing ring & flag breeze
     if (this.landingRing.isVisible) {
@@ -1866,8 +1985,8 @@ export class WallaceCreekEngine {
       this.pendingHeightDeltaDeg = 0;
       this.adjustLaunchHeightDeg(stepH, true);
     }
-    // Throttled minimap landing prediction (max every 140ms) so dragging NEVER stutters!
-    if (this.previewDirty && performance.now() - this.lastPreviewSimMs > 140) {
+    // Only run exact terrain landing preview AFTER drag ends (ZERO mid-drag raycast stutter!)
+    if (!this.isDragging && this.previewDirty && performance.now() - this.lastPreviewSimMs > 180) {
       this.previewDirty = false;
       this.lastPreviewSimMs = performance.now();
       this.updateShotPreview();
@@ -1920,14 +2039,13 @@ export class WallaceCreekEngine {
     this.meterPointerU -= this.meterAccuracyReturnSpeedU * dt;
     this.meterAccuracyPos = Math.max(-1, Math.min(1, (this.meterPointerU - ARC_SWEET_U) / 0.14));
 
-    // Smooth golfer transition from top of backswing toward pre-impact as needle approaches sweet spot
+    // Golfer HOLDS poised calmly at the top of the backswing until Click 3 — ZERO premature jerk!
     const lockedPower = this.meterLockedPower01 ?? 0.85;
     const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
     const peakScale = isPutt ? 0.22 * lockedPower : 0.18 + 0.82 * Math.min(1, lockedPower);
     const peakSec = MIXAMO_T_ADDRESS + (MIXAMO_T_BACKSWING_MAX - MIXAMO_T_ADDRESS) * peakScale;
-    const startU = powerToArcU(lockedPower);
-    const travelFrac = Math.max(0, Math.min(1, (startU - this.meterPointerU) / Math.max(0.05, startU - ARC_SWEET_U)));
-    this.scrubGolferToSeconds(peakSec + travelFrac * (MIXAMO_T_IMPACT - 0.12 - peakSec));
+    const subtleHoldCoil = Math.sin(this.elapsedTotal * 3.0) * 0.006;
+    this.scrubGolferToSeconds(peakSec + subtleHoldCoil);
 
     if (this.meterPointerU <= ARC_MIN_U) {
       this.meterPointerU = ARC_MIN_U;
@@ -1938,7 +2056,8 @@ export class WallaceCreekEngine {
 
   private tickDownswing(dt: number): void {
     const club = PGA_TOUR_CLUBS[this.clubIndex];
-    const downswingRate = club.category === 'putter' ? 1.45 : 2.15;
+    // Smooth, natural tour-tempo downswing from held backswing apex cleanly through impact!
+    const downswingRate = club.category === 'putter' ? 1.05 : 1.32;
     this.swingAnimSec += downswingRate * dt;
     this.scrubGolferToSeconds(this.swingAnimSec);
 
@@ -2003,15 +2122,13 @@ export class WallaceCreekEngine {
     const visScale = Math.max(1.0, Math.min(2.6, 1.0 + (camDist - 8) * 0.04));
     this.golfBallMesh.scaling.setAll(visScale);
 
-    // Update silky-smooth in-place 3D Shot Tracer every frame ONLY after the ball is hit!
-    if (!this.ballState.rolling || this.tracerPoints.length < 4) {
+    // Record evenly-spaced control points (>= 1.25m) so spline curves stay 100% silky round with zero kinks!
+    if (!this.ballState.rolling || this.tracerPoints.length < 3) {
       const lastPt = this.tracerPoints[this.tracerPoints.length - 1];
-      if (!lastPt || Vector3.DistanceSquared(lastPt, this.ballState.pos) > 0.04) {
+      if (!lastPt || Vector3.DistanceSquared(lastPt, this.ballState.pos) >= 1.55) {
         this.tracerPoints.push(this.ballState.pos.clone());
-      } else {
-        lastPt.copyFrom(this.ballState.pos);
       }
-      this.rebuildShotTracerMesh();
+      this.rebuildShotTracerMesh(this.ballState.pos);
     }
 
     if (events.bounced) {
@@ -2285,44 +2402,60 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Resamples raw ball flight points into a fixed 64-point Catmull-Rom smooth curve and
-   * updates a single persistent GPU tube mesh in-place (zero allocations, zero stutter!).
+   * Generates a mathematically smooth, arc-length resampled 128-point Catmull-Rom parabolic curve
+   * and updates a single persistent GPU tube mesh in-place (ZERO jagged kinks, ZERO stutter!).
    */
-  private rebuildShotTracerMesh(): void {
-    const rawCount = this.tracerPoints.length;
-    if (rawCount < 2) return;
-
-    const SAMPLES = 64;
-    const smoothPath: Vector3[] = new Array(SAMPLES);
-
-    for (let i = 0; i < SAMPLES; i++) {
-      const u = (i / (SAMPLES - 1)) * (rawCount - 1);
-      const idx = Math.min(rawCount - 2, Math.floor(u));
-      const t = u - idx;
-
-      const p0 = this.tracerPoints[Math.max(0, idx - 1)];
-      const p1 = this.tracerPoints[idx];
-      const p2 = this.tracerPoints[Math.min(rawCount - 1, idx + 1)];
-      const p3 = this.tracerPoints[Math.min(rawCount - 1, idx + 2)];
-
-      smoothPath[i] = Vector3.CatmullRom(p0, p1, p2, p3, t);
+  private rebuildShotTracerMesh(liveTipPos?: Vector3): void {
+    const ctrlPts = this.tracerPoints.slice();
+    if (liveTipPos) {
+      const last = ctrlPts[ctrlPts.length - 1];
+      if (!last || Vector3.DistanceSquared(last, liveTipPos) > 0.02) {
+        ctrlPts.push(liveTipPos.clone());
+      }
     }
+    if (ctrlPts.length < 2) return;
+    if (Vector3.DistanceSquared(ctrlPts[0], ctrlPts[ctrlPts.length - 1]) < 0.01) return;
 
-    // Ensure tiny non-zero length so tube normals stay well-defined at frame 1
-    if (Vector3.DistanceSquared(smoothPath[0], smoothPath[SAMPLES - 1]) < 0.002) {
-      return;
+    const SAMPLES = 128;
+    let densePts: Vector3[];
+    if (ctrlPts.length === 2) {
+      densePts = [];
+      for (let i = 0; i < SAMPLES; i++) {
+        densePts.push(Vector3.Lerp(ctrlPts[0], ctrlPts[1], i / (SAMPLES - 1)));
+      }
+    } else {
+      // Smooth Catmull-Rom spline with high subdivision, then evenly resampled by arc length!
+      const rawSpline = Curve3.CreateCatmullRomSpline(ctrlPts, 10, false).getPoints();
+      const cumLen: number[] = [0];
+      for (let i = 1; i < rawSpline.length; i++) {
+        cumLen.push(cumLen[i - 1] + Vector3.Distance(rawSpline[i - 1], rawSpline[i]));
+      }
+      const totalLen = cumLen[cumLen.length - 1];
+      if (totalLen < 0.05) return;
+
+      densePts = new Array(SAMPLES);
+      let seg = 0;
+      for (let i = 0; i < SAMPLES; i++) {
+        const targetDist = (i / (SAMPLES - 1)) * totalLen;
+        while (seg < cumLen.length - 2 && cumLen[seg + 1] < targetDist) {
+          seg++;
+        }
+        const segLen = Math.max(1e-6, cumLen[seg + 1] - cumLen[seg]);
+        const frac = (targetDist - cumLen[seg]) / segLen;
+        densePts[i] = Vector3.Lerp(rawSpline[seg], rawSpline[seg + 1], frac);
+      }
     }
 
     // Sleek shot tracer radius strictly slightly smaller than the real golf ball radius (0.0213m)!
     const maxTracerRadius = BALL_RADIUS_M * 0.82; // ~0.0175m radius (35mm diameter vs 42.67mm ball!)
-    const minTracerRadius = BALL_RADIUS_M * 0.34;
+    const minTracerRadius = BALL_RADIUS_M * 0.32;
 
     if (!this.tracerMesh) {
       this.tracerMesh = MeshBuilder.CreateTube(
         'shotTracerTube',
         {
-          path: smoothPath,
-          tessellation: 10,
+          path: densePts,
+          tessellation: 12,
           updatable: true,
           radiusFunction: (i) => {
             const t = i / (SAMPLES - 1);
@@ -2336,7 +2469,7 @@ export class WallaceCreekEngine {
       this.tracerMesh.isPickable = false;
     } else {
       MeshBuilder.CreateTube('shotTracerTube', {
-        path: smoothPath,
+        path: densePts,
         instance: this.tracerMesh,
         radiusFunction: (i) => {
           const t = i / (SAMPLES - 1);
@@ -2409,6 +2542,7 @@ export class WallaceCreekEngine {
     if (this.previewDirty) {
       this.previewDirty = false;
       this.lastPreviewSimMs = performance.now();
+      this.alignGolferToBallAndAim(true);
       this.updateShotPreview();
     }
   };
@@ -2498,6 +2632,7 @@ export class WallaceCreekEngine {
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
     this.greenGrid.dispose();
+    this.stylizedWater?.dispose();
     this.clearShotTracer();
     this.scene.dispose();
     this.engine.dispose();
