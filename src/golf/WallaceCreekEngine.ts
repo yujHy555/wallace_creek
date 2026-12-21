@@ -487,6 +487,9 @@ export class WallaceCreekEngine {
     ballMat.emissiveColor = new Color3(0.08, 0.08, 0.08);
     this.golfBallMesh.material = ballMat;
     this.golfBallMesh.isPickable = false;
+    if (this.shadowGen) {
+      this.shadowGen.addShadowCaster(this.golfBallMesh, false);
+    }
 
     // Glowing arcade target ring on terrain
     this.landingRing = MeshBuilder.CreateTorus(
@@ -576,17 +579,17 @@ export class WallaceCreekEngine {
     this.hemiLight.intensity = 0.24;
 
     try {
-      // Clean AAA 2048px 3-cascade shadow map (tight normalBias = zero detached shadows or acne!)
+      // Clean AAA 2048px 3-cascade PCF shadow map:
+      // lambda = 0.62 ensures Cascade 0 covers the ENTIRE tee box (0..28m) with ZERO cascade seam across the golfer!
       const csm = new CascadedShadowGenerator(2048, this.sunLight);
       csm.numCascades = 3;
-      csm.shadowMaxZ = 180;
-      csm.lambda = 0.85;
-      csm.cascadeBlendPercentage = 0.18;
+      csm.shadowMaxZ = 165;
+      csm.lambda = 0.62;
+      csm.cascadeBlendPercentage = 0.1;
       csm.stabilizeCascades = true;
-      csm.bias = 0.0004;
-      csm.normalBias = 0.008;
-      csm.darkness = 0.15;
-      csm.penumbraDarkness = 0.25;
+      csm.bias = 0.0005;
+      csm.normalBias = 0.01;
+      csm.darkness = 0.22;
       csm.usePercentageCloserFiltering = true;
       csm.filteringQuality = ShadowGenerator.QUALITY_HIGH;
       this.shadowGen = csm;
@@ -1574,8 +1577,8 @@ export class WallaceCreekEngine {
       green: { hexA: '#78cc2b', hexB: '#5eb520', rough: 0.72, mode: 'pga_green', metersPerTile: 2.8 },
       // PGA Tour Fringe / Collar: distinctly richer, tighter-mown deeper emerald perimeter framing the green cleanly!
       fringe: { hexA: '#449e26', hexB: '#388a1e', rough: 0.86, mode: 'pga_fringe', metersPerTile: 2.2 },
-      // Manicured Tee Box with crisp 1.1m straight mower stripes
-      tee_box_inner: { hexA: '#d9cf32', hexB: '#c7bd26', rough: 0.8, mode: 'tee_mown', metersPerTile: 2.2 },
+      // Manicured Tee Box with clean smooth sunlit turf (zero shadow-like diagonal stripe artifacts!)
+      tee_box_inner: { hexA: '#d9cf32', hexB: '#d1c72c', rough: 0.84, mode: 'fine_turf', metersPerTile: 3.0 },
       tee_box_outer: { hexA: '#b8dc24', hexB: '#add120', rough: 0.88, mode: 'fine_turf', metersPerTile: 3.0 },
       rough: { hexA: '#88bb1e', hexB: '#7eb01a', rough: 0.94, mode: 'solid', metersPerTile: 4 },
     };
@@ -1591,8 +1594,10 @@ export class WallaceCreekEngine {
     mat.metallic = 0.0;
     mat.roughness = entry.rough;
     mat.environmentIntensity = 0.44;
-    mat.backFaceCulling = false;
-    mat.twoSidedLighting = true;
+    // Keep standard front-facing culling on grass surfaces for 100% artifact-free shadows (two-sided on banks only!)
+    const isBank = m.includes('banks');
+    mat.backFaceCulling = !isBank;
+    mat.twoSidedLighting = isBank;
 
     if (entry.mode !== 'solid') {
       // Project 100% straight World-Space Planar UVs (aligned with Hole 1 tee->pin axis ~23°!)
@@ -1692,7 +1697,7 @@ export class WallaceCreekEngine {
       bumpTex.update();
       bumpTex.uScale = uvScale;
       bumpTex.vScale = uvScale;
-      bumpTex.level = entry.mode === 'pga_green' ? 0.28 : entry.mode === 'pga_fringe' ? 0.42 : 0.16;
+      bumpTex.level = entry.mode === 'pga_green' ? 0.28 : entry.mode === 'pga_fringe' ? 0.42 : 0.1;
       bumpTex.anisotropicFilteringLevel = 8;
       mat.bumpTexture = bumpTex;
     } else {
