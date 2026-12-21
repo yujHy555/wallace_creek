@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'WallaceCartoon';
+  src: url('/assets/fonts/SimpleCartoon.otf') format('opentype');
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-arcade: 'WallaceCartoon', 'Trebuchet MS', 'Arial Rounded MT Bold', system-ui, sans-serif;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  font-family: var(--font-arcade);
+}
+
+.safe-hud {
+  padding-top: max(0.65rem, env(safe-area-inset-top));
+  padding-right: max(0.65rem, env(safe-area-inset-right));
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
+  padding-left: max(0.65rem, env(safe-area-inset-left));
+}
+
+.arcade-text-shadow {
+  text-shadow:
+    0 2px 0 rgba(10, 22, 46, 0.95),
+    -1px -1px 0 rgba(10, 22, 46, 0.9),
+    1px -1px 0 rgba(10, 22, 46, 0.9),
+    -1px 1px 0 rgba(10, 22, 46, 0.9),
+    1px 1px 0 rgba(10, 22, 46, 0.9);
+}
+
+.arcade-pill {
+  background: linear-gradient(180deg, #4f7ad8 0%, #2c4c96 52%, #1d356e 100%);
+  border: 2.5px solid #162650;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -3px 0 rgba(10, 22, 52, 0.65),
+    0 4px 10px rgba(0, 0, 0, 0.42);
+}
+
+.arcade-card {
+  background: linear-gradient(180deg, #5c8be8 0%, #3761be 50%, #24458f 100%);
+  border: 3px solid #152754;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.45),
+    inset 0 -4px 0 rgba(11, 24, 58, 0.65),
+    0 6px 14px rgba(0, 0, 0, 0.48);
+}
+
+.arcade-menu-panel {
+  background: linear-gradient(180deg, rgba(132, 178, 245, 0.94) 0%, rgba(65, 114, 204, 0.95) 48%, rgba(42, 79, 158, 0.96) 100%);
+  border: 3.5px solid #e6f2ff;
+  box-shadow:
+    0 0 0 3px #142754,
+    inset 0 3px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -5px 0 rgba(15, 32, 74, 0.68),
+    0 14px 32px rgba(0, 0, 0, 0.55);
+}
+
+.arcade-btn-green {
+  background: linear-gradient(180deg, #95ea3d 0%, #55c420 52%, #3a9c11 100%);
+  border: 3px solid #193e0c;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.58),
+    inset 0 -5px 0 rgba(22, 74, 8, 0.72),
+    0 6px 12px rgba(0, 0, 0, 0.45);
+}
+.arcade-btn-green:active {
+  transform: translateY(2px) scale(0.985);
+}
+
+.arcade-btn-red {
+  background: linear-gradient(180deg, #ff6c5c 0%, #e5352d 54%, #b5181b 100%);
+  border: 3px solid #590a17;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.48),
+    inset 0 -4px 0 rgba(102, 10, 22, 0.7),
+    0 5px 10px rgba(0, 0, 0, 0.42);
+}
+.arcade-btn-red:active {
+  transform: translateY(2px) scale(0.975);
+}
+
+.arcade-btn-blue {
+  background: linear-gradient(180deg, #53c8ff 0%, #1d86e5 54%, #115db5 100%);
+  border: 3px solid #0d2b66;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.52),
+    inset 0 -4px 0 rgba(9, 41, 97, 0.72),
+    0 5px 10px rgba(0, 0, 0, 0.42);
+}
+.arcade-btn-blue:active {
+  transform: translateY(2px) scale(0.975);
+}
+
+.arcade-btn-slate {
+  background: linear-gradient(180deg, #93b0d4 0%, #5b79a3 54%, #3c547a 100%);
+  border: 3px solid #192b4c;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.45),
+    inset 0 -4px 0 rgba(16, 28, 54, 0.72),
+    0 5px 10px rgba(0, 0, 0, 0.4);
+}
+.arcade-btn-slate:active {
+  transform: translateY(2px) scale(0.975);
+}
+
+.arcade-btn-gold {
+  background: linear-gradient(180deg, #ffe75c 0%, #ffaf1a 54%, #e57a0b 100%);
+  border: 2.5px solid #152754;
+  box-shadow:
+    inset 0 2.5px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -3.5px 0 rgba(128, 56, 4, 0.68),
+    0 4px 10px rgba(0, 0, 0, 0.45);
+}
+.arcade-btn-gold:active {
+  transform: translateY(2px) scale(0.975);
+}

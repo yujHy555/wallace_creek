@@ -1,0 +1,236 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GameHud } from './components/GameHud';
+import { PGA_TOUR_CLUBS } from './golf/clubs';
+import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
+import { WallaceCreekEngine, type GameHudSnapshot, type LightingSettings } from './golf/WallaceCreekEngine';
+
+const INITIAL_SNAPSHOT: GameHudSnapshot = {
+  phase: 'loading',
+  loadProgress: 5,
+  loadMessage: 'Booting Wallace Creek 3D Engine...',
+  hole: WALLACE_CREEK_COURSE[0],
+  holeDistanceM: 128,
+  strokeNumber: 1,
+  distanceToPinM: 128,
+  elevationDeltaM: -11.4,
+  playsLikeM: 118,
+  lie: 'tee',
+  lieLabel: 'TEE BOX',
+  clubIndex: 10,
+  club: PGA_TOUR_CLUBS[10],
+  shotShape: 'standard',
+  launchHeightDeltaDeg: 0,
+  windSpeedMs: 3.2,
+  windDirDeg: 135,
+  windRelativeDeg: 45,
+  meterPower01: 0,
+  meterLockedPower01: null,
+  meterAccuracyPos: 0,
+  meterLockedAccuracy: null,
+  lastShotQuality: null,
+  lastCarryM: 0,
+  lastTotalM: 0,
+  lastApexM: 0,
+  cameraMode: 'address',
+  greenGridVisible: false,
+  muted: false,
+  lighting: {
+    sunAzimuthDeg: 28,
+    sunElevationDeg: 38,
+    sunIntensity: 3.1,
+    hdriIntensity: 0.95,
+    exposure: 1.06,
+  },
+  minimap: null,
+  ballXZ: { x: 0, z: 0 },
+  aimDirXZ: { x: 0, z: -1 },
+  predictedLandingXZ: { x: -50, z: -117 },
+  predictedCarryM: 124,
+  banner: null,
+  scoreLabel: null,
+  fps: 60,
+};
+
+export function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<WallaceCreekEngine | null>(null);
+  const phaseRef = useRef<GameHudSnapshot['phase']>('loading');
+  const [snap, setSnap] = useState<GameHudSnapshot>(INITIAL_SNAPSHOT);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [quitScreenOpen, setQuitScreenOpen] = useState(false);
+
+  const fullscreenSupported =
+    typeof document !== 'undefined' &&
+    Boolean(
+      document.documentElement.requestFullscreen ||
+        (document.documentElement as unknown as { webkitRequestFullscreen?: () => Promise<void> })
+          .webkitRequestFullscreen,
+    );
+
+  const handleToggleFullscreen = useCallback(async () => {
+    try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element;
+        webkitExitFullscreen?: () => Promise<void>;
+      };
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void>;
+      };
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } else {
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Gracefully ignore if browser restricts fullscreen
+    }
+  }, []);
+
+  const handleQuitGame = useCallback(() => {
+    setQuitScreenOpen(true);
+    try {
+      window.close();
+    } catch {
+      // Expected in normal tabs; quit overlay remains visible cleanly
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const engine = new WallaceCreekEngine(canvas, (nextSnap) => {
+      phaseRef.current = nextSnap.phase;
+      setSnap(nextSnap);
+    });
+    engineRef.current = engine;
+
+    const heldKeys = new Set<string>();
+    let aimRaf = 0;
+
+    const tickAimKeys = () => {
+      const eng = engineRef.current;
+      if (eng) {
+        if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
+          eng.adjustAimDeg(-0.65);
+        }
+        if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) {
+          eng.adjustAimDeg(0.65);
+        }
+      }
+      aimRaf = window.requestAnimationFrame(tickAimKeys);
+    };
+    aimRaf = window.requestAnimationFrame(tickAimKeys);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      heldKeys.add(e.code);
+
+      const eng = engineRef.current;
+      if (!eng) return;
+
+      if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
+        e.preventDefault();
+        if (phaseRef.current === 'menu') {
+          eng.startPlayHole1();
+        } else {
+          eng.triggerSwingClick();
+        }
+      } else if (e.code === 'KeyF' && !e.repeat) {
+        void handleToggleFullscreen();
+      } else if (e.code === 'KeyQ' && !e.repeat) {
+        eng.cycleClub(-1);
+      } else if (e.code === 'KeyE' && !e.repeat) {
+        eng.cycleClub(1);
+      } else if ((e.code === 'KeyW' || e.code === 'ArrowUp') && !e.repeat) {
+        eng.adjustLaunchHeightDeg(1.5);
+      } else if ((e.code === 'KeyS' || e.code === 'ArrowDown') && !e.repeat) {
+        eng.adjustLaunchHeightDeg(-1.5);
+      } else if ((e.code === 'KeyC' || e.code === 'Tab') && !e.repeat) {
+        e.preventDefault();
+        eng.toggleCameraScout();
+      } else if (e.code === 'KeyV' && !e.repeat) {
+        eng.toggleFlyover();
+      } else if (e.code === 'KeyG' && !e.repeat) {
+        eng.toggleGreenGrid();
+      } else if (e.code === 'KeyR' && !e.repeat) {
+        eng.mulligan();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      heldKeys.delete(e.code);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
+    return () => {
+      window.cancelAnimationFrame(aimRaf);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [handleToggleFullscreen]);
+
+  return (
+    <div className="relative w-screen h-[100dvh] overflow-hidden bg-sky-900">
+      <canvas
+        ref={canvasRef}
+        className="w-full h-full block outline-none touch-none cursor-grab active:cursor-grabbing"
+      />
+      <GameHud
+        snap={snap}
+        isFullscreen={isFullscreen}
+        fullscreenSupported={fullscreenSupported}
+        quitScreenOpen={quitScreenOpen}
+        onPlayHole1={() => {
+          setQuitScreenOpen(false);
+          engineRef.current?.startPlayHole1();
+        }}
+        onReturnToMenu={() => {
+          setQuitScreenOpen(false);
+          engineRef.current?.enterMenu();
+        }}
+        onQuitGame={handleQuitGame}
+        onReturnFromQuit={() => {
+          setQuitScreenOpen(false);
+          engineRef.current?.enterMenu();
+        }}
+        onToggleFullscreen={() => void handleToggleFullscreen()}
+        onSwingClick={() => engineRef.current?.triggerSwingClick()}
+        onSetSetupStep={(step) => engineRef.current?.setSetupStep(step)}
+        onAdjustAimDeg={(d) => engineRef.current?.adjustAimDeg(d)}
+        onAdjustLaunchHeightDeg={(d) => engineRef.current?.adjustLaunchHeightDeg(d)}
+        onCycleClub={(d) => engineRef.current?.cycleClub(d)}
+        onSetShotShape={(s) => engineRef.current?.setShotShape(s)}
+        onToggleScout={() => engineRef.current?.toggleCameraScout()}
+        onToggleFlyover={() => engineRef.current?.toggleFlyover()}
+        onToggleGreenGrid={() => engineRef.current?.toggleGreenGrid()}
+        onMulligan={() => engineRef.current?.mulligan()}
+        onResetHole={() => engineRef.current?.resetHole(false)}
+        onToggleMute={() => engineRef.current?.toggleMute()}
+        onUpdateLighting={(p: Partial<LightingSettings>) => engineRef.current?.updateLighting(p)}
+        onUpdateWind={(spd, dir) => engineRef.current?.setWind(spd, dir)}
+      />
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,448 @@
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
+import type { GolfClub, ShotShapeMode } from './clubs';
+import { SURFACE_PHYSICS, type SurfaceType } from './courseManifest';
+
+// Real-world metric physical constants (SI units: metres, kg, seconds)
+export const BALL_RADIUS_M = 0.021335; // 42.67mm R&A / USGA standard diameter
+export const CUP_RADIUS_M = 0.054; // 108mm R&A / USGA standard hole diameter
+const BALL_MASS_KG = 0.04593;
+const BALL_AREA_M2 = Math.PI * BALL_RADIUS_M * BALL_RADIUS_M;
+const AIR_DENSITY = 1.205; // kg/m^3
+const GRAVITY = 9.81; // m/s^2
+
+export interface TerrainSample {
+  hit: boolean;
+  y: number;
+  normal: Vector3;
+  surface: SurfaceType;
+}
+
+export type TerrainSampler = (x: number, z: number, refY?: number) => TerrainSample;
+
+export interface ShotLaunchInput {
+  startPos: Vector3;
+  aimDirXZ: Vector3; // Normalized horizontal aim direction
+  club: GolfClub;
+  power01: number; // 0.05 .. 1.05
+  accuracyOffset: number; // -1 (hook/left) .. 0 (pure) .. +1 (slice/right)
+  shotShape: ShotShapeMode;
+  /** Fine continuous height/loft adjustment in degrees (-5 = low stinger .. 0 = standard .. +6 = high loft) */
+  launchHeightDeltaDeg?: number;
+  lie: SurfaceType;
+  windVecXZ: Vector3; // Wind velocity vector in m/s (X, 0, Z)
+}
+
+export interface BallSimState {
+  pos: Vector3;
+  vel: Vector3;
+  /** Angular velocity vector (rad/s) in world space */
+  spinRadS: Vector3;
+  active: boolean;
+  rolling: boolean;
+  hasBounced: boolean;
+  holed: boolean;
+  inWater: boolean;
+  outOfBounds: boolean;
+  surface: SurfaceType;
+  carryM: number;
+  totalDistM: number;
+  apexM: number;
+  startPos: Vector3;
+  launchSpeedMs: number;
+  launchSpinRpm: number;
+  restTimer: number;
+  bounceCount: number;
+}
+
+export interface StepEvents {
+  bounced?: { surface: SurfaceType; speedMs: number; pos: Vector3 };
+  holed?: boolean;
+  waterHazard?: boolean;
+  stopped?: boolean;
+}
+
+export function createIdleBallState(pos: Vector3, surface: SurfaceType): BallSimState {
+  return {
+    pos: pos.clone(),
+    vel: Vector3.Zero(),
+    spinRadS: Vector3.Zero(),
+    active: false,
+    rolling: false,
+    hasBounced: false,
+    holed: false,
+    inWater: false,
+    outOfBounds: false,
+    surface,
+    carryM: 0,
+    totalDistM: 0,
+    apexM: 0,
+    startPos: pos.clone(),
+    launchSpeedMs: 0,
+    launchSpinRpm: 0,
+    restTimer: 0,
+    bounceCount: 0,
+  };
+}
+
+/**
+ * Computes physically calibrated launch velocity & 3D spin vector matching PGA Tour TrackMan carry distances in metres.
+ */
+export function launchGolfBall(input: ShotLaunchInput): BallSimState {
+  const dir = new Vector3(input.aimDirXZ.x, 0, input.aimDirXZ.z).normalize();
+  const right = Vector3.Cross(Vector3.Up(), dir).normalize(); // Left-handed Babylon: Up × Fwd = Right
+
+  const lieProfile = SURFACE_PHYSICS[input.lie] ?? SURFACE_PHYSICS.rough;
+  const power = Math.max(0.06, Math.min(1.06, input.power01));
+  const acc = Math.max(-1, Math.min(1, input.accuracyOffset));
+
+  // Bunker sand wedges escape much cleaner than long irons!
+  const bunkerClubBonus =
+    input.lie === 'bunker' && (input.club.id === 'SW' || input.club.id === 'LW') ? 1.28 : 1.0;
+
+  if (input.club.category === 'putter') {
+    // Calibrated putting distance formula: v = sqrt(2 * mu * g * dist), max 32m at 100% power on Stimp 10.5 green
+    const targetPuttDist = input.club.totalM * Math.pow(power, 1.38);
+    const muGreen = SURFACE_PHYSICS.green.rollingFriction;
+    const puttSpeed = Math.sqrt(2 * muGreen * GRAVITY * Math.max(0.25, targetPuttDist));
+    // Slight push/pull from Click-3 accuracy miss (±4.5°)
+    const yawRad = acc * (4.5 * Math.PI) / 180;
+    const cosY = Math.cos(yawRad);
+    const sinY = Math.sin(yawRad);
+    const launchDir = new Vector3(
+      dir.x * cosY + right.x * sinY,
+      0,
+      dir.z * cosY + right.z * sinY,
+    ).normalize();
+
+    return {
+      pos: input.startPos.clone(),
+      vel: launchDir.scale(puttSpeed),
+      spinRadS: Vector3.Zero(),
+      active: true,
+      rolling: true,
+      hasBounced: true,
+      holed: false,
+      inWater: false,
+      outOfBounds: false,
+      surface: input.lie,
+      carryM: 0,
+      totalDistM: 0,
+      apexM: 0,
+      startPos: input.startPos.clone(),
+      launchSpeedMs: puttSpeed,
+      launchSpinRpm: 120,
+      restTimer: 0,
+      bounceCount: 0,
+    };
+  }
+
+  // Full / Partial Swing Launch Calibration (supports exact continuous Height Arrow adjustment!)
+  const shapeLaunchDelta =
+    input.launchHeightDeltaDeg !== undefined
+      ? input.launchHeightDeltaDeg
+      : input.shotShape === 'high'
+        ? 4.2
+        : input.shotShape === 'low'
+          ? -3.8
+          : 0;
+  const heightNorm = shapeLaunchDelta / 6.0; // -0.83 .. +1.0
+  const shapeSpinMult = 1.0 + heightNorm * 0.24;
+  const shapeSpeedMult = 1.0 - Math.max(0, heightNorm) * 0.045 + Math.max(0, -heightNorm) * 0.025;
+
+  // Accuracy mishit loses slight speed & adds realistic face-path push/pull + sidespin curve
+  const mishitPenalty = 1.0 - Math.abs(acc) * 0.08;
+  const speedScale = Math.pow(power, 0.86) * Math.min(1.0, lieProfile.liePowerMult * bunkerClubBonus) * shapeSpeedMult * mishitPenalty;
+  const ballSpeed = input.club.ballSpeedMs * speedScale;
+
+  // Partial shots launch slightly higher on wedges, slightly lower on woods
+  const launchDeg = Math.max(4.5, Math.min(48, input.club.launchDeg + shapeLaunchDelta));
+  const launchRad = (launchDeg * Math.PI) / 180;
+
+  // Slight initial push/pull angle from accuracy miss (±5.5° max)
+  const yawErrRad = acc * (5.5 * Math.PI) / 180;
+  const cosY = Math.cos(yawErrRad);
+  const sinY = Math.sin(yawErrRad);
+  const horizDir = new Vector3(
+    dir.x * cosY + right.x * sinY,
+    0,
+    dir.z * cosY + right.z * sinY,
+  ).normalize();
+
+  const vHoriz = ballSpeed * Math.cos(launchRad);
+  const vVert = ballSpeed * Math.sin(launchRad);
+  const vel = new Vector3(horizDir.x * vHoriz, vVert, horizDir.z * vHoriz);
+
+  // Backspin + Sidespin in rad/s (1 RPM = 2π/60 rad/s)
+  const rpmToRad = (2 * Math.PI) / 60;
+  const backspinRpm = input.club.backspinRpm * Math.pow(power, 0.75) * lieProfile.lieSpinMult * shapeSpinMult;
+  const sidespinRpm = acc * 2100 * Math.pow(power, 0.8);
+
+  // In Left-Handed coordinates: Backspin axis points along -right so (omega × v) lifts UP (+Y)!
+  // Sidespin axis points along +Up for slice (curves right) or -Up for draw/hook (curves left)
+  const spinRadS = right.scale(-backspinRpm * rpmToRad).add(Vector3.Up().scale(sidespinRpm * rpmToRad));
+
+  return {
+    pos: input.startPos.clone().add(new Vector3(0, BALL_RADIUS_M + 0.015, 0)),
+    vel,
+    spinRadS,
+    active: true,
+    rolling: false,
+    hasBounced: false,
+    holed: false,
+    inWater: false,
+    outOfBounds: false,
+    surface: input.lie,
+    carryM: 0,
+    totalDistM: 0,
+    apexM: 0,
+    startPos: input.startPos.clone(),
+    launchSpeedMs: ballSpeed,
+    launchSpinRpm: Math.round(backspinRpm),
+    restTimer: 0,
+    bounceCount: 0,
+  };
+}
+
+/**
+ * Advances the golf ball simulation by dt seconds using sub-stepped 240Hz integration
+ * for rock-solid accuracy on slopes, fast bounces, and cup capture.
+ */
+export function stepGolfBall(
+  state: BallSimState,
+  dtSec: number,
+  windVecXZ: Vector3,
+  pinPos: Vector3,
+  sampleTerrain: TerrainSampler,
+): StepEvents {
+  const events: StepEvents = {};
+  if (!state.active) return events;
+
+  const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
+  const subSteps = Math.max(2, Math.ceil(clampedDt * 240));
+  const h = clampedDt / subSteps;
+
+  for (let s = 0; s < subSteps; s++) {
+    if (!state.active) break;
+
+    // 1. Cup capture check (real 108mm diameter cup with realistic speed threshold!)
+    const dxPin = state.pos.x - pinPos.x;
+    const dzPin = state.pos.z - pinPos.z;
+    const horizPinDist = Math.hypot(dxPin, dzPin);
+    const dyPin = Math.abs(state.pos.y - pinPos.y);
+    const horizSpeed = Math.hypot(state.vel.x, state.vel.z);
+
+    if (horizPinDist <= CUP_RADIUS_M * 1.35 && dyPin < 0.22) {
+      if (horizSpeed <= 2.35 && Math.abs(state.vel.y) < 2.2) {
+        // Ball drops cleanly into the cup!
+        state.pos.set(pinPos.x, pinPos.y - 0.04, pinPos.z);
+        state.vel.set(0, 0, 0);
+        state.spinRadS.set(0, 0, 0);
+        state.active = false;
+        state.holed = true;
+        state.totalDistM = Math.hypot(state.pos.x - state.startPos.x, state.pos.z - state.startPos.z);
+        events.holed = true;
+        events.stopped = true;
+        break;
+      } else if (horizPinDist <= CUP_RADIUS_M * 1.1 && state.rolling) {
+        // Realistic lip-out deflection when hitting the cup too fast!
+        const outDir = new Vector3(dxPin, 0, dzPin).normalize();
+        state.vel.x = state.vel.x * 0.45 + outDir.x * 0.7;
+        state.vel.z = state.vel.z * 0.45 + outDir.z * 0.7;
+      }
+    }
+
+    if (!state.rolling) {
+      // === AERODYNAMIC FLIGHT PHASE (Drag + Magnus Lift & Curve + Gravity + 3D Wind) ===
+      const vRel = state.vel.subtract(windVecXZ);
+      const speed = vRel.length();
+      const accel = new Vector3(0, -GRAVITY, 0);
+
+      if (speed > 0.2) {
+        const omegaMag = state.spinRadS.length();
+        const spinRatio = Math.min(0.45, (omegaMag * BALL_RADIUS_M) / speed);
+        // Empirically calibrated dimpled golf ball Cd & Cl matching TrackMan PGA carry curves
+        const cd = 0.215 + 0.14 * spinRatio;
+        const cl = Math.min(0.32, 0.07 + 0.68 * spinRatio);
+        const qAreaOverM = (0.5 * AIR_DENSITY * BALL_AREA_M2) / BALL_MASS_KG;
+
+        // Drag opposes relative velocity
+        const dragMag = qAreaOverM * cd * speed * speed;
+        accel.addInPlace(vRel.scale(-dragMag / speed));
+
+        // Magnus force = cross(omega, vRel) (left-handed: (-right) × fwd = +Up lift!)
+        if (omegaMag > 1.0) {
+          const magnusDir = Vector3.Cross(state.spinRadS, vRel);
+          const mLen = magnusDir.length();
+          if (mLen > 1e-5) {
+            const liftMag = qAreaOverM * cl * speed * speed;
+            accel.addInPlace(magnusDir.scale(liftMag / mLen));
+          }
+        }
+      }
+
+      state.vel.addInPlace(accel.scale(h));
+      state.pos.addInPlace(state.vel.scale(h));
+      // Gentle aerodynamic spin decay during flight
+      state.spinRadS.scaleInPlace(Math.pow(0.92, h));
+
+      const relApex = state.pos.y - state.startPos.y;
+      if (relApex > state.apexM) state.apexM = relApex;
+
+      // Ground collision check against real Blender course geometry (always raycast from safely above terrain)
+      const ground = sampleTerrain(state.pos.x, state.pos.z, Math.max(state.pos.y + 12.0, 28.0));
+      if (ground.hit && state.pos.y <= ground.y + BALL_RADIUS_M) {
+        state.pos.y = ground.y + BALL_RADIUS_M;
+        state.surface = ground.surface;
+
+        if (!state.hasBounced) {
+          state.hasBounced = true;
+          state.carryM = Math.hypot(state.pos.x - state.startPos.x, state.pos.z - state.startPos.z);
+        }
+
+        if (ground.surface === 'water') {
+          const splashSpeed = Math.max(4, state.vel.length());
+          state.active = false;
+          state.inWater = true;
+          state.vel.set(0, 0, 0);
+          events.waterHazard = true;
+          events.bounced = { surface: 'water', speedMs: splashSpeed, pos: state.pos.clone() };
+          events.stopped = true;
+          break;
+        }
+
+        const n = ground.normal.lengthSquared() > 0.1 ? ground.normal.normalize() : Vector3.Up();
+        const vn = Vector3.Dot(state.vel, n);
+        if (vn < 0) {
+          const prof = SURFACE_PHYSICS[ground.surface] ?? SURFACE_PHYSICS.rough;
+          const impactSpeed = Math.abs(vn);
+          const vNormal = n.scale(vn);
+          const vTang = state.vel.subtract(vNormal);
+
+          // Spin-check / bite on receptive greens & fairways!
+          const tangLen = vTang.length();
+          let tangAfter = vTang.scale(prof.tangentRetention);
+          if (tangLen > 0.25 && state.spinRadS.length() > 80) {
+            const rightAxis = Vector3.Cross(n, vTang).normalize();
+            // Positive backspin aligns with -rightAxis
+            const backspinAmt = Math.max(0, -Vector3.Dot(state.spinRadS, rightAxis));
+            const checkImpulse = Math.min(tangLen * 0.92, backspinAmt * BALL_RADIUS_M * 0.14 * prof.spinBite);
+            tangAfter = tangAfter.subtract(vTang.scale(checkImpulse / tangLen));
+          }
+
+          const newVn = -vn * prof.restitution;
+          state.vel = tangAfter.add(n.scale(newVn));
+          state.spinRadS.scaleInPlace(0.45);
+          state.bounceCount++;
+
+          if (impactSpeed > 0.7 && !events.bounced) {
+            events.bounced = { surface: ground.surface, speedMs: impactSpeed, pos: state.pos.clone() };
+          }
+
+          // Transition cleanly into rolling phase once vertical hop settles
+          if (newVn < 0.72) {
+            state.rolling = true;
+            state.vel.y = 0;
+          }
+        }
+      } else if (!ground.hit && state.pos.y < -35) {
+        // Fell completely off the map bounds
+        state.active = false;
+        state.outOfBounds = true;
+        events.stopped = true;
+        break;
+      }
+    } else {
+      // === TRUE SURFACE ROLLING & GREEN BREAK SLOPE PHYSICS ===
+      const ground = sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 3.0);
+      if (!ground.hit) {
+        state.rolling = false;
+        continue;
+      }
+      state.surface = ground.surface;
+      if (ground.surface === 'water') {
+        state.active = false;
+        state.inWater = true;
+        state.vel.set(0, 0, 0);
+        events.waterHazard = true;
+        events.bounced = { surface: 'water', speedMs: 4, pos: state.pos.clone() };
+        events.stopped = true;
+        break;
+      }
+
+      const n = ground.normal.lengthSquared() > 0.1 ? ground.normal.normalize() : Vector3.Up();
+      const prof = SURFACE_PHYSICS[ground.surface] ?? SURFACE_PHYSICS.rough;
+
+      // Gravity component projected onto the exact tangent plane of the green/fairway slope!
+      const gVec = new Vector3(0, -GRAVITY, 0);
+      const gNormal = n.scale(Vector3.Dot(gVec, n));
+      const gSlope = gVec.subtract(gNormal);
+
+      // Project current velocity onto surface plane
+      const vn = Vector3.Dot(state.vel, n);
+      if (vn < 0) state.vel.subtractInPlace(n.scale(vn));
+
+      // Apply slope acceleration (5/7 factor for solid rolling sphere inertia I = 2/5 m r^2!)
+      const rollingSlopeFactor = 5 / 7;
+      state.vel.addInPlace(gSlope.scale(rollingSlopeFactor * h));
+
+      // Apply surface rolling resistance opposing velocity
+      const spd = state.vel.length();
+      const fricDecel = prof.rollingFriction * GRAVITY * Math.max(0.3, n.y);
+      if (spd > 1e-4) {
+        const drop = fricDecel * h;
+        if (drop >= spd && gSlope.length() * rollingSlopeFactor < fricDecel * 1.05) {
+          state.vel.set(0, 0, 0);
+        } else {
+          state.vel.scaleInPlace(Math.max(0, (spd - drop) / spd));
+        }
+      }
+
+      state.pos.addInPlace(state.vel.scale(h));
+      const nextGround = sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 2.5);
+      if (nextGround.hit) {
+        state.pos.y = nextGround.y + BALL_RADIUS_M;
+        state.surface = nextGround.surface;
+      }
+
+      // Check if ball has come to rest
+      if (state.vel.length() < 0.045) {
+        state.restTimer += h;
+        if (state.restTimer >= 0.24) {
+          state.vel.set(0, 0, 0);
+          state.active = false;
+          events.stopped = true;
+          break;
+        }
+      } else {
+        state.restTimer = 0;
+      }
+    }
+
+    state.totalDistM = Math.hypot(state.pos.x - state.startPos.x, state.pos.z - state.startPos.z);
+  }
+
+  return events;
+}
+
+/**
+ * Simulates a fast preview arc (calm / current wind) for the circular minimap & landing target marker.
+ */
+export function predictShotLanding(
+  input: ShotLaunchInput,
+  sampleTerrain: TerrainSampler,
+): { landingPos: Vector3; carryM: number; path: Vector3[] } {
+  const sim = launchGolfBall(input);
+  const path: Vector3[] = [sim.pos.clone()];
+  const dummyPin = new Vector3(99999, 99999, 99999);
+  for (let i = 0; i < 180; i++) {
+    stepGolfBall(sim, 0.045, input.windVecXZ, dummyPin, sampleTerrain);
+    if (i % 2 === 0) path.push(sim.pos.clone());
+    if (sim.hasBounced || !sim.active) break;
+  }
+  path.push(sim.pos.clone());
+  return {
+    landingPos: sim.pos.clone(),
+    carryM: sim.carryM || Math.hypot(sim.pos.x - sim.startPos.x, sim.pos.z - sim.startPos.z),
+    path,
+  };
+}
