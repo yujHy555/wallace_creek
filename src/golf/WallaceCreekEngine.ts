@@ -1838,8 +1838,24 @@ export class WallaceCreekEngine {
    * Generates a fresh realistic alpine breeze (1.2 – 8.6 m/s, full 360° compass heading)
    * every time the hole is played so no two rounds play identically!
    */
+  /**
+   * Generates realistic, playable alpine golf wind conditions (mostly calm to gentle 0.0–3.4 m/s,
+   * occasionally up to a moderate 4.8 m/s breeze — no overly drastic gale fluctuations).
+   */
   public randomizeWind(notify = false): void {
-    this.windSpeedMs = Math.round((1.2 + Math.random() * 7.4) * 10) / 10;
+    const r = Math.random();
+    let spd: number;
+    if (r < 0.2) {
+      // Calm / whisper conditions (0.0 – 1.2 m/s)
+      spd = Math.random() * 1.2;
+    } else if (r < 0.8) {
+      // Classic gentle tournament breeze (1.2 – 3.4 m/s)
+      spd = 1.2 + Math.random() * 2.2;
+    } else {
+      // Moderate tactical breeze (3.4 – 4.8 m/s)
+      spd = 3.4 + Math.random() * 1.4;
+    }
+    this.windSpeedMs = Math.round(spd * 10) / 10;
     this.windDirDeg = Math.floor(Math.random() * 360);
     golfAudio.setAmbientWindSpeed(this.windSpeedMs);
     if (notify) {

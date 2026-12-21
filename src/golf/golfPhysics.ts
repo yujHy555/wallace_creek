@@ -285,11 +285,11 @@ export function stepGolfBall(
         const dragMag = qAreaOverM * cd * speed * speed;
         accel.addInPlace(vRel.scale(-dragMag / speed));
 
-        // Additional realistic wind-gust aerodynamic coupling on high-flying balls (TrackMan ~1.6m drift per m/s on wedges)
+        // Additional realistic wind-gust aerodynamic coupling on high-flying balls (balanced, predictable drift)
         const windSpeed = effectiveWind.length();
         if (windSpeed > 0.2) {
-          const loftSensitivity = 0.32 + 0.38 * Math.min(1, altAboveStart / 20);
-          accel.addInPlace(effectiveWind.scale(loftSensitivity * 0.28));
+          const loftSensitivity = 0.28 + 0.32 * Math.min(1, altAboveStart / 22);
+          accel.addInPlace(effectiveWind.scale(loftSensitivity * 0.18));
         }
 
         // Magnus force = cross(omega, vRel) (headwinds increase relative airspeed -> authentic ballooning!)
