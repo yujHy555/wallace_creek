@@ -1197,6 +1197,9 @@ export class WallaceCreekEngine {
                   waterW,
                   waterD,
                 );
+                this.stylizedWater.mesh.computeWorldMatrix(true);
+                this.stylizedWater.mesh.refreshBoundingInfo();
+                this.stylizedWater.mesh.freezeWorldMatrix();
                 this.stylizedWater.mesh.isPickable = true;
                 const wbb = this.stylizedWater.mesh.getBoundingInfo().boundingBox;
                 this.pickableSurfaces.push({
