@@ -2542,6 +2542,9 @@ export class WallaceCreekEngine {
     }
 
     if (events.waterHazard || this.ballState.outOfBounds) {
+      if (events.waterHazard) {
+        this.stylizedWater?.triggerSplash(this.ballState.pos);
+      }
       this.phase = 'settling';
       this.settleTimer = 1.65;
       this.strokeNumber += 1; // +1 penalty stroke

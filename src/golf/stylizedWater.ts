@@ -5,6 +5,7 @@ import {
   MeshBuilder,
   Scene,
   ShaderMaterial,
+  StandardMaterial,
   Vector3,
 } from '@babylonjs/core';
 
@@ -15,6 +16,8 @@ attribute vec2 uv;
 uniform mat4 world;
 uniform mat4 worldViewProjection;
 uniform float uTime;
+uniform vec3 uRippleOrigin;
+uniform float uRippleAge;
 
 varying vec3 vWorldPos;
 varying vec2 vUv;
@@ -23,6 +26,12 @@ void main() {
   vec4 wp = world * vec4(position, 1.0);
   // Subtle gentle surface undulation (keeps waterline stable near banks!)
   float wave = sin(wp.x * 0.42 + uTime * 1.45) * 0.025 + cos(wp.z * 0.38 - uTime * 1.15) * 0.025;
+  if (uRippleAge >= 0.0 && uRippleAge < 3.6) {
+    float distR = length(wp.xz - uRippleOrigin.xz);
+    float front = uRippleAge * 2.8;
+    float env = exp(-abs(distR - front) * 0.9) * exp(-uRippleAge * 0.85);
+    wave += sin((distR - front) * 6.5) * 0.12 * env;
+  }
   wp.y += wave;
   vWorldPos = wp.xyz;
   vUv = uv;
@@ -41,6 +50,8 @@ uniform vec3 uDeepColor;
 uniform vec3 uFoamColor;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform vec3 uRippleOrigin;
+uniform float uRippleAge;
 
 varying vec3 vWorldPos;
 varying vec2 vUv;
@@ -104,6 +115,18 @@ void main() {
   // Add stylized bright crisp caustic lines
   col = mix(col, uFoamColor, causticLine * 0.42 + softRibbon * 0.12);
 
+  // Expanding concentric stylized splash ripple rings when golf ball enters the water hazard!
+  if (uRippleAge >= 0.0 && uRippleAge < 3.8) {
+    float rDist = length(vWorldPos.xz - uRippleOrigin.xz);
+    float fade = 1.0 - smoothstep(0.4, 3.8, uRippleAge);
+    float ring1 = 1.0 - smoothstep(0.05, 0.24, abs(rDist - (0.35 + uRippleAge * 2.6)));
+    float ring2 = 1.0 - smoothstep(0.05, 0.22, abs(rDist - max(0.0, (uRippleAge - 0.28) * 2.3)));
+    float ring3 = 1.0 - smoothstep(0.04, 0.20, abs(rDist - max(0.0, (uRippleAge - 0.56) * 2.0)));
+    float coreSplash = (1.0 - smoothstep(0.0, 0.85, rDist)) * (1.0 - smoothstep(0.0, 0.65, uRippleAge));
+    float rippleFoam = clamp((ring1 + ring2 * 0.8 + ring3 * 0.6) * fade + coreSplash, 0.0, 1.0);
+    col = mix(col, vec3(0.96, 1.0, 1.0), rippleFoam * 0.92);
+  }
+
   // Crisp animated sun sparkle highlights
   vec3 sunL = normalize(-uSunDir);
   vec3 halfVec = normalize(sunL + viewDir);
@@ -122,6 +145,7 @@ void main() {
 
 export interface StylizedWaterRig {
   mesh: Mesh;
+  triggerSplash: (worldPos: Vector3) => void;
   update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3, fogColor?: Color3, fogDensity?: number) => void;
   dispose: () => void;
 }
@@ -161,6 +185,8 @@ export function createStylizedWater(
         'uFoamColor',
         'uFogColor',
         'uFogDensity',
+        'uRippleOrigin',
+        'uRippleAge',
       ],
     },
   );
@@ -173,19 +199,83 @@ export function createStylizedWater(
   mat.setFloat('uTime', 0);
   mat.setVector3('uSunDir', new Vector3(0, -1, 0));
   mat.setVector3('uCameraPos', Vector3.Zero());
+  mat.setVector3('uRippleOrigin', Vector3.Zero());
+  mat.setFloat('uRippleAge', -1);
 
   mesh.material = mat;
 
+  // 3D stylized splash plume droplets bursting upward at the exact impact spot!
+  let splashStartTime = -100;
+  let lastTimeSec = 0;
+  const splashOrigin = Vector3.Zero();
+  const dropletCount = 14;
+  const splashDropMat = new StandardMaterial('wallaceSplashDropMat', scene);
+  splashDropMat.emissiveColor = Color3.FromHexString('#e8fbff');
+  splashDropMat.diffuseColor = Color3.FromHexString('#b5f0ff');
+  splashDropMat.disableLighting = true;
+  splashDropMat.alpha = 0.92;
+
+  const droplets: Array<{ mesh: Mesh; vel: Vector3 }> = [];
+  for (let i = 0; i < dropletCount; i++) {
+    const d = MeshBuilder.CreateSphere(`splashDrop_${i}`, { diameter: 0.14 + (i % 3) * 0.06, segments: 6 }, scene);
+    d.material = splashDropMat;
+    d.isVisible = false;
+    d.isPickable = false;
+    droplets.push({ mesh: d, vel: Vector3.Zero() });
+  }
+
   return {
     mesh,
+    triggerSplash: (worldPos: Vector3) => {
+      splashOrigin.set(worldPos.x, center.y + 0.05, worldPos.z);
+      splashStartTime = lastTimeSec;
+      mat.setVector3('uRippleOrigin', splashOrigin);
+      mat.setFloat('uRippleAge', 0);
+      for (let i = 0; i < droplets.length; i++) {
+        const ang = (i / droplets.length) * Math.PI * 2 + (i % 2) * 0.25;
+        const speedR = 0.7 + (i % 4) * 0.45;
+        const speedY = 2.8 + (i % 5) * 0.65;
+        droplets[i].vel.set(Math.cos(ang) * speedR, speedY, Math.sin(ang) * speedR);
+        droplets[i].mesh.position.copyFrom(splashOrigin);
+        droplets[i].mesh.scaling.setAll(1);
+        droplets[i].mesh.isVisible = true;
+      }
+    },
     update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3, fogColor?: Color3, fogDensity?: number) => {
+      lastTimeSec = timeSec;
       mat.setFloat('uTime', timeSec);
       mat.setVector3('uSunDir', sunDir);
       mat.setVector3('uCameraPos', cameraPos);
       if (fogColor) mat.setColor3('uFogColor', fogColor);
       if (fogDensity !== undefined) mat.setFloat('uFogDensity', fogDensity);
+
+      const age = timeSec - splashStartTime;
+      if (age >= 0 && age < 3.9) {
+        mat.setFloat('uRippleAge', age);
+        for (let i = 0; i < droplets.length; i++) {
+          const drop = droplets[i];
+          if (age < 1.15) {
+            const x = splashOrigin.x + drop.vel.x * age;
+            const y = splashOrigin.y + drop.vel.y * age - 4.905 * age * age;
+            const z = splashOrigin.z + drop.vel.z * age;
+            if (y >= center.y - 0.15) {
+              drop.mesh.position.set(x, y, z);
+              drop.mesh.scaling.setAll(Math.max(0.15, 1 - age * 0.75));
+              drop.mesh.isVisible = true;
+            } else {
+              drop.mesh.isVisible = false;
+            }
+          } else {
+            drop.mesh.isVisible = false;
+          }
+        }
+      } else {
+        mat.setFloat('uRippleAge', -1);
+      }
     },
     dispose: () => {
+      splashDropMat.dispose();
+      for (const d of droplets) d.mesh.dispose();
       mat.dispose();
       mesh.dispose();
     },
