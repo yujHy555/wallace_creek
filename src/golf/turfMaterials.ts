@@ -51,24 +51,24 @@ export interface FringeTurfSettings {
 
 export const DEFAULT_GREEN_TURF: GreenTurfSettings = {
   pattern: 'stripes',
-  stripeWidthM: 1.5,
+  stripeWidthM: 1.25,
   mowAngleDeg: 23,
-  stripeContrast: 0.78,
-  crossCutBlend: 0.2,
-  edgeSoftness: 0.07,
-  bladeGrain: 0.68,
-  sheenNormalStrength: 0.72,
-  roughness: 0.68,
-  lightHex: '#8ae034',
-  darkHex: '#3f9614',
+  stripeContrast: 0.68,
+  crossCutBlend: 0.16,
+  edgeSoftness: 0.09,
+  bladeGrain: 0.72,
+  sheenNormalStrength: 0.74,
+  roughness: 0.7,
+  lightHex: '#7cc232',
+  darkHex: '#569c1c',
 };
 
 export const DEFAULT_FRINGE_TURF: FringeTurfSettings = {
-  tileMeters: 1.35,
-  normalStrength: 1.2,
+  tileMeters: 0.95,
+  normalStrength: 1.35,
   roughness: 0.86,
-  aoStrength: 0.72,
-  tintHex: '#7ad43a',
+  aoStrength: 0.52,
+  tintHex: '#74bd2c',
 };
 
 export interface GreenTurfPreset {
@@ -511,8 +511,13 @@ export function createRealisticFringeMaterial(
     normalTex.level = cfg.normalStrength;
     mat.roughness = cfg.roughness;
     mat.ambientTextureStrength = cfg.aoStrength;
-    // Tint photographic short-grass cleanly so its lush deeper emerald collar frames the green!
-    mat.albedoColor = Color3.FromHexString(cfg.tintHex);
+    // Natural balanced sunlit lift for photographic Grass004 short grass so it harmonizes smoothly without eye-glare!
+    const baseTint = Color3.FromHexString(cfg.tintHex);
+    mat.albedoColor = new Color3(
+      Math.min(1.55, baseTint.r * 1.42),
+      Math.min(1.65, baseTint.g * 1.46),
+      Math.min(1.25, baseTint.b * 1.18),
+    );
   };
 
   update(initial);

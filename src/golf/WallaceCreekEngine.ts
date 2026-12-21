@@ -55,6 +55,7 @@ import {
 } from './golfPhysics';
 import { GreenBreakGrid } from './greenGrid';
 import { createStylizedWater, type StylizedWaterRig } from './stylizedWater';
+import { TurfImpactFxSystem } from './turfImpactFx';
 import {
   createParametricGreenMaterial,
   createRealisticFringeMaterial,
@@ -118,10 +119,10 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       timeOfDayHour: 7.5,
       sunAzimuthDeg: 118,
       sunElevationDeg: 19,
-      sunIntensity: 2.95,
-      hdriIntensity: 0.9,
-      exposure: 1.05,
-      fogDensity: 0.00145,
+      sunIntensity: 2.05,
+      hdriIntensity: 0.72,
+      exposure: 0.94,
+      fogDensity: 0.0044,
     },
   },
   {
@@ -129,16 +130,16 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
     label: 'Midday PureSky (2K)',
     clockLabel: '12:30',
     hdrUrl: '/assets/hdri/wallace_puresky_2k.hdr',
-    fogHex: '#8bd3fa',
+    fogHex: '#c2d8ea',
     settings: {
       hdriPreset: 'puresky_2k',
       timeOfDayHour: 12.5,
       sunAzimuthDeg: 172,
       sunElevationDeg: 40,
-      sunIntensity: 3.45,
-      hdriIntensity: 0.82,
-      exposure: 1.04,
-      fogDensity: 0.00095,
+      sunIntensity: 2.35,
+      hdriIntensity: 0.68,
+      exposure: 0.93,
+      fogDensity: 0.0038,
     },
   },
   {
@@ -146,16 +147,16 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
     label: 'Golden Hour (2K)',
     clockLabel: '17:15',
     hdrUrl: '/assets/hdri/wallace_golden_2k.hdr',
-    fogHex: '#eab984',
+    fogHex: '#e8c49c',
     settings: {
       hdriPreset: 'golden',
       timeOfDayHour: 17.25,
       sunAzimuthDeg: 238,
       sunElevationDeg: 17,
-      sunIntensity: 3.2,
-      hdriIntensity: 0.78,
-      exposure: 1.06,
-      fogDensity: 0.00125,
+      sunIntensity: 2.25,
+      hdriIntensity: 0.64,
+      exposure: 0.95,
+      fogDensity: 0.0042,
     },
   },
   {
@@ -163,16 +164,16 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
     label: 'Alpine Sunset (2K)',
     clockLabel: '18:45',
     hdrUrl: '/assets/hdri/wallace_sunset_2k.hdr',
-    fogHex: '#d99384',
+    fogHex: '#d8a08c',
     settings: {
       hdriPreset: 'sunset',
       timeOfDayHour: 18.75,
       sunAzimuthDeg: 266,
       sunElevationDeg: 10,
-      sunIntensity: 2.75,
-      hdriIntensity: 0.86,
-      exposure: 1.08,
-      fogDensity: 0.00135,
+      sunIntensity: 1.95,
+      hdriIntensity: 0.68,
+      exposure: 0.97,
+      fogDensity: 0.0046,
     },
   },
   {
@@ -180,16 +181,16 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
     label: 'Anime Sky (4K)',
     clockLabel: '11:00',
     hdrUrl: '/assets/hdri/animestyled_hdr.hdr',
-    fogHex: '#8cd6ff',
+    fogHex: '#b8d6ee',
     settings: {
       hdriPreset: 'anime_sky',
       timeOfDayHour: 11.0,
       sunAzimuthDeg: 168,
       sunElevationDeg: 36,
-      sunIntensity: 3.35,
-      hdriIntensity: 0.76,
-      exposure: 1.05,
-      fogDensity: 0.00085,
+      sunIntensity: 2.25,
+      hdriIntensity: 0.64,
+      exposure: 0.94,
+      fogDensity: 0.0035,
     },
   },
 ];
@@ -406,6 +407,7 @@ export class WallaceCreekEngine {
   private tracerMat: StandardMaterial;
   private tracerPoints: Vector3[] = [];
   private greenGrid: GreenBreakGrid;
+  private turfImpactFx: TurfImpactFxSystem;
   private stylizedWater: StylizedWaterRig | null = null;
   private waterLevelY = -16.65;
   private hasWaterPlane = false;
@@ -549,6 +551,7 @@ export class WallaceCreekEngine {
     this.tracerMat.alpha = 0.94;
 
     this.greenGrid = new GreenBreakGrid(this.scene);
+    this.turfImpactFx = new TurfImpactFxSystem(this.scene);
 
     this.bindInputEvents();
 
@@ -602,8 +605,8 @@ export class WallaceCreekEngine {
 
     this.hemiLight = new HemisphericLight('skyFill', new Vector3(0, 1, 0), this.scene);
     this.hemiLight.diffuse = new Color3(0.72, 0.86, 1.0);
-    this.hemiLight.groundColor = new Color3(0.26, 0.34, 0.14);
-    this.hemiLight.intensity = 0.24;
+    this.hemiLight.groundColor = new Color3(0.24, 0.31, 0.14);
+    this.hemiLight.intensity = 0.18;
 
     try {
       // Clean AAA 2048px 3-cascade PCF shadow map:
@@ -637,10 +640,10 @@ export class WallaceCreekEngine {
       pipe.imageProcessing.toneMappingEnabled = true;
       pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_KHR_PBR_NEUTRAL;
       pipe.imageProcessing.exposure = this.lighting.exposure;
-      pipe.imageProcessing.contrast = 1.09;
+      pipe.imageProcessing.contrast = 1.04;
       pipe.imageProcessing.colorCurvesEnabled = true;
       if (pipe.imageProcessing.colorCurves) {
-        pipe.imageProcessing.colorCurves.globalSaturation = 14;
+        pipe.imageProcessing.colorCurves.globalSaturation = 4;
       }
       // All post-processing effects start OFF by default — controllable live in Dev Zone!
       pipe.bloomEnabled = false;
@@ -1778,10 +1781,10 @@ export class WallaceCreekEngine {
   private upgradeProceduralCourseMaterial(mesh: AbstractMesh, matNameRaw: string): void {
     const m = matNameRaw.toLowerCase();
     const BLENDER_PALETTE: Record<string, { hex: string; rough: number }> = {
-      'banks.001': { hex: '#d8884e', rough: 0.92 },
-      tee_box_inner: { hex: '#d9cf32', rough: 0.88 },
-      tee_box_outer: { hex: '#b8dc24', rough: 0.9 },
-      rough: { hex: '#88bb1e', rough: 0.94 },
+      'banks.001': { hex: '#c77c48', rough: 0.92 },
+      tee_box_inner: { hex: '#c4ba2e', rough: 0.9 },
+      tee_box_outer: { hex: '#9ec226', rough: 0.92 },
+      rough: { hex: '#76a31d', rough: 0.95 },
     };
 
     const entry =
@@ -1909,6 +1912,7 @@ export class WallaceCreekEngine {
     this.lastSafePos = this.teePos.clone();
     this.lastSafeLie = 'tee';
     this.clearShotTracer();
+    this.turfImpactFx.clearDivots();
     this.banner = null;
     this.lastShotQuality = null;
     this.greenGrid.setVisible(false);
@@ -2006,6 +2010,7 @@ export class WallaceCreekEngine {
     this.lastSafePos = this.teePos.clone();
     this.lastSafeLie = 'tee';
     this.clearShotTracer();
+    this.turfImpactFx.clearDivots();
     this.banner = null;
     this.bannerTimer = 0;
     this.lastShotQuality = null;
@@ -2027,6 +2032,7 @@ export class WallaceCreekEngine {
     // Restore ball cleanly to the previous shot's safe starting lie & snap camera straight back!
     this.ballState = createIdleBallState(this.lastSafePos, this.lastSafeLie);
     this.clearShotTracer();
+    this.turfImpactFx.clearDivots();
     this.banner = null;
     this.bannerTimer = 0;
     this.lastShotQuality = null;
@@ -2624,6 +2630,7 @@ export class WallaceCreekEngine {
     }
     this.greenGrid.update(dt);
     this.syncSunFlareToCamera();
+    this.turfImpactFx.update(dt, this.sunLight.direction, this.camera.position, this.getWindVecXZ());
     if (this.stylizedWater) {
       this.stylizedWater.update(
         this.elapsedTotal,
@@ -2883,6 +2890,19 @@ export class WallaceCreekEngine {
 
     golfAudio.playClubStrike(club, power, this.lastSafeLie);
 
+    // Next-Gen Parallax Shader Divot + Flying Sod/Grass (all turf lies) OR Bunker Sand Explosion (bunkers)!
+    const impactGround = new Vector3(this.lastSafePos.x, this.currentBallGroundY, this.lastSafePos.z);
+    this.turfImpactFx.triggerShotImpact(
+      impactGround,
+      this.currentBallNormal,
+      this.aimDirXZ,
+      this.lastSafeLie,
+      club,
+      power,
+      this.sunLight.direction,
+      this.camera.position,
+    );
+
     this.clearShotTracer();
     this.tracerPoints = [this.ballState.pos.clone()];
     this.flightElapsed = 0;
@@ -2931,20 +2951,32 @@ export class WallaceCreekEngine {
     const visScale = Math.max(1.0, Math.min(2.6, 1.0 + (camDist - 8) * 0.04));
     this.golfBallMesh.scaling.setAll(visScale);
 
-    // Record evenly-spaced control points (>= 1.25m) so spline curves stay 100% silky round with zero kinks!
-    if (!this.ballState.rolling || this.tracerPoints.length < 3) {
+    // Continuous smooth ball tracer: tracks through flight, bounces, green/fairway roll & putts until ball stops while in play!
+    if (!this.ballState.inWater && !this.ballState.outOfBounds) {
+      const tracerPt = this.ballState.rolling
+        ? new Vector3(this.ballState.pos.x, this.ballState.pos.y + 0.012, this.ballState.pos.z)
+        : this.ballState.pos.clone();
+      const minStepSq = this.ballState.rolling ? 0.055 : 1.35;
       const lastPt = this.tracerPoints[this.tracerPoints.length - 1];
-      if (!lastPt || Vector3.DistanceSquared(lastPt, this.ballState.pos) >= 1.55) {
-        this.tracerPoints.push(this.ballState.pos.clone());
+      if (!lastPt || Vector3.DistanceSquared(lastPt, tracerPt) >= minStepSq) {
+        this.tracerPoints.push(tracerPt);
       }
-      this.rebuildShotTracerMesh(this.ballState.pos);
+      this.rebuildShotTracerMesh(tracerPt);
     }
 
     if (events.bounced) {
       golfAudio.playBallBounce(events.bounced.surface, events.bounced.speedMs);
+      // Record exact bounce apex point so tracer hugs the bounce sharply without cutting underground!
+      this.tracerPoints.push(new Vector3(this.ballState.pos.x, this.ballState.pos.y + 0.014, this.ballState.pos.z));
+      if (events.bounced.surface === 'bunker' && events.bounced.speedMs > 2.8) {
+        this.turfImpactFx.triggerBunkerLandingPuff(this.ballState.pos, events.bounced.speedMs);
+      }
     }
 
     if (events.holed) {
+      const cupPt = new Vector3(this.pinPos.x, this.pinPos.y + 0.015, this.pinPos.z);
+      this.tracerPoints.push(cupPt);
+      this.rebuildShotTracerMesh(cupPt);
       golfAudio.playHoleDrop();
       this.phase = 'holed';
       const label = this.getScoreCallout(this.strokeNumber, this.currentHole.par);
@@ -2975,6 +3007,9 @@ export class WallaceCreekEngine {
     }
 
     if (events.stopped) {
+      const stopPt = new Vector3(this.ballState.pos.x, this.ballState.pos.y + 0.012, this.ballState.pos.z);
+      this.tracerPoints.push(stopPt);
+      this.rebuildShotTracerMesh(stopPt);
       this.phase = 'settling';
       this.settleTimer = 1.25;
       const distPin = Math.hypot(this.pinPos.x - this.ballState.pos.x, this.pinPos.z - this.ballState.pos.z);
@@ -3246,7 +3281,7 @@ export class WallaceCreekEngine {
     if (ctrlPts.length < 2) return;
     if (Vector3.DistanceSquared(ctrlPts[0], ctrlPts[ctrlPts.length - 1]) < 0.01) return;
 
-    const SAMPLES = 128;
+    const SAMPLES = 160;
     let densePts: Vector3[];
     if (ctrlPts.length === 2) {
       densePts = [];
@@ -3492,6 +3527,7 @@ export class WallaceCreekEngine {
     window.removeEventListener('pointercancel', this.onPointerUp);
     window.removeEventListener('blur', this.onWindowBlur);
     this.greenGrid.dispose();
+    this.turfImpactFx.dispose();
     this.greenTurfRig?.dispose();
     this.fringeTurfRig?.dispose();
     this.stylizedWater?.dispose();
