@@ -99,9 +99,9 @@ export const DEFAULT_TEE_OUTER_TURF: GreenTurfSettings = {
 
 export const DEFAULT_FRINGE_TURF: FringeTurfSettings = {
   tileMeters: 1.05,
-  normalStrength: 0.95,
-  roughness: 0.96,
-  aoStrength: 0.55,
+  normalStrength: 0.65,
+  roughness: 0.99,
+  aoStrength: 0.58,
   tintHex: '#6eb826',
 };
 
@@ -517,18 +517,17 @@ export function createRealisticFringeMaterial(
 
   const mat = new PBRMaterial('wallaceRealisticFringePbrMat', scene);
   mat.metallic = 0.0;
-  mat.roughness = Math.max(0.75, initial.roughness);
-  mat.specularIntensity = 0.08;
-  mat.environmentIntensity = 0.22;
+  mat.roughness = Math.max(0.92, initial.roughness);
+  mat.specularIntensity = 0.015;
+  mat.environmentIntensity = 0.16;
   mat.backFaceCulling = true;
   mat.twoSidedLighting = false;
 
   const albedoTex = new Texture('/assets/textures/fringe/fringe_albedo.jpg', scene);
   const normalTex = new Texture('/assets/textures/fringe/fringe_normal.jpg', scene);
-  const roughTex = new Texture('/assets/textures/fringe/fringe_roughness.jpg', scene);
   const aoTex = new Texture('/assets/textures/fringe/fringe_ao.jpg', scene);
 
-  const allTex = [albedoTex, normalTex, roughTex, aoTex];
+  const allTex = [albedoTex, normalTex, aoTex];
   for (const t of allTex) {
     t.wrapU = Texture.WRAP_ADDRESSMODE;
     t.wrapV = Texture.WRAP_ADDRESSMODE;
@@ -540,11 +539,6 @@ export function createRealisticFringeMaterial(
   mat.bumpTexture = normalTex;
   mat.invertNormalMapX = false;
   mat.invertNormalMapY = false;
-
-  mat.metallicTexture = roughTex;
-  mat.useRoughnessFromMetallicTextureAlpha = false;
-  mat.useRoughnessFromMetallicTextureGreen = true;
-  mat.useMetallnessFromMetallicTextureBlue = false;
 
   mat.ambientTexture = aoTex;
   mat.ambientTextureStrength = initial.aoStrength;

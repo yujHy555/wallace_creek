@@ -540,6 +540,22 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     className="w-full accent-sky-300 cursor-pointer"
                   />
                 </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span className="text-sky-200">HDRI Sky Vertical Shift</span>
+                    <span>{lighting.skyVerticalOffset >= 0 ? `+${Math.round(lighting.skyVerticalOffset * 100)}%` : `${Math.round(lighting.skyVerticalOffset * 100)}%`}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-0.2}
+                    max={0.32}
+                    step={0.01}
+                    value={lighting.skyVerticalOffset}
+                    onChange={(e) => onUpdateLighting({ skyVerticalOffset: Number(e.target.value) })}
+                    className="w-full accent-sky-300 cursor-pointer"
+                  />
+                </label>
               </div>
 
               <div className="mt-3 bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 text-[11px] font-bold space-y-2">

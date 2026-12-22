@@ -128,6 +128,8 @@ export interface LightingSettings {
   fogDensity: number;
   /** Sky dome vertical UV cloud zoom (0.45 = giant dramatic clouds .. 1.0 = original, IBL untouched!) */
   skyCloudScale: number;
+  /** Pulls higher HDRI clouds downward into view (-0.20 .. +0.30, IBL lighting completely unchanged!) */
+  skyVerticalOffset: number;
 }
 
 export interface TimeOfDayPresetConfig {
@@ -156,6 +158,7 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       exposure: 0.96,
       fogDensity: 0.0044,
       skyCloudScale: 0.62,
+      skyVerticalOffset: 0.13,
     },
   },
   {
@@ -174,6 +177,7 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       exposure: 1.0,
       fogDensity: 0.0034,
       skyCloudScale: 0.62,
+      skyVerticalOffset: 0.14,
     },
   },
   {
@@ -192,6 +196,7 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       exposure: 0.97,
       fogDensity: 0.0042,
       skyCloudScale: 0.64,
+      skyVerticalOffset: 0.12,
     },
   },
   {
@@ -210,6 +215,7 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       exposure: 0.99,
       fogDensity: 0.0046,
       skyCloudScale: 0.64,
+      skyVerticalOffset: 0.11,
     },
   },
   {
@@ -228,6 +234,7 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       exposure: 0.96,
       fogDensity: 0.0035,
       skyCloudScale: 0.62,
+      skyVerticalOffset: 0.13,
     },
   },
 ];
@@ -1597,11 +1604,12 @@ export class WallaceCreekEngine {
             uniform vec3 uFogColor;
             uniform float uFogStrength;
             uniform float uSkyCloudScale;
+            uniform float uSkyVerticalOffset;
             varying vec2 vUv;
             varying vec3 vLocalDir;
             void main() {
-              // Seamless horizon-anchored vertical UV cloud enlargement (zero 360° seam, IBL untouched!)
-              float zoomV = clamp(0.5 + (vUv.y - 0.5) * uSkyCloudScale, 0.004, 0.996);
+              // Seamless vertical UV zoom & downward sky shift (pulls higher clouds cleanly into view; IBL untouched!)
+              float zoomV = clamp(0.5 + (vUv.y - 0.5) * uSkyCloudScale - uSkyVerticalOffset, 0.004, 0.996);
               vec3 sky = texture2D(uSkyTex, vec2(vUv.x, zoomV)).rgb;
               if (uFogStrength > 0.001) {
                 float elev = vLocalDir.y;
@@ -1621,7 +1629,7 @@ export class WallaceCreekEngine {
           { vertex: 'wallaceSkyDome', fragment: 'wallaceSkyDome' },
           {
             attributes: ['position', 'uv'],
-            uniforms: ['worldViewProjection', 'uFogColor', 'uFogStrength', 'uSkyCloudScale'],
+            uniforms: ['worldViewProjection', 'uFogColor', 'uFogStrength', 'uSkyCloudScale', 'uSkyVerticalOffset'],
             samplers: ['uSkyTex'],
           },
         );
@@ -1632,6 +1640,7 @@ export class WallaceCreekEngine {
           this.postProcess.fogEnabled ? Math.min(1, this.postProcess.fogDensity / 0.0085) : 0,
         );
         mat.setFloat('uSkyCloudScale', this.lighting.skyCloudScale);
+        mat.setFloat('uSkyVerticalOffset', this.lighting.skyVerticalOffset);
         mat.backFaceCulling = false;
         this.skyDomeMat = mat;
 
@@ -1730,6 +1739,7 @@ export class WallaceCreekEngine {
     }
     if (this.skyDomeMat) {
       this.skyDomeMat.setFloat('uSkyCloudScale', this.lighting.skyCloudScale);
+      this.skyDomeMat.setFloat('uSkyVerticalOffset', this.lighting.skyVerticalOffset);
     }
     if (this.pipeline?.imageProcessing) {
       this.pipeline.imageProcessing.exposure = this.lighting.exposure;
