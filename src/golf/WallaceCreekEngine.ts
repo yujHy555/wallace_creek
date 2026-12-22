@@ -48,6 +48,7 @@ import {
   type CourseSeamBlendController,
 } from './materialSeamBlender';
 import { createMenuFlybyClouds, type MenuFlybyCloudsRig } from './menuFlybyClouds';
+import { createChunkedPineForestScatter, type PineForestScatterRig } from './pineForestScatter';
 import {
   createPlayerCustomizer,
   DEFAULT_PLAYER_APPEARANCE,
@@ -540,6 +541,7 @@ export class WallaceCreekEngine {
   private golfBallMesh: Mesh;
   private flagNode: TransformNode | AbstractMesh | null = null;
   private animatedFlagstick: AnimatedFlagstickRig | null = null;
+  private pineForestScatter: PineForestScatterRig | null = null;
   private flagBasePos = Vector3.Zero();
   private golferPivot: TransformNode | null = null;
   private golferStanceOffsetLocal = new Vector3(-0.6, 0, 0.48);
@@ -2308,7 +2310,7 @@ export class WallaceCreekEngine {
         engine: this,
       };
 
-      // Seat BOTH tee-box marker logs, the glossy HOLE 7 3D sign, AND any floating/slope-gapped trees cleanly into terrain!
+      // Seat BOTH tee-box marker logs, the glossy HOLE 7 3D sign, AND any floating/slope-gapped trees & bushes cleanly into terrain!
       for (const logMesh of teeMarkerLogMeshes) {
         this.groundTeeMarkerLogs(logMesh);
       }
@@ -2317,8 +2319,20 @@ export class WallaceCreekEngine {
       }
       this.groundFloatingTreesToTerrain(result.meshes);
 
-      // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, bush, rock, log, HOLE 7 & flag!
-      this.contactShadows.bakeStaticSceneContacts(result.meshes, this.sampleTerrain);
+      // Enforce tight hardware camera frustum culling on ALL static course/environment meshes so off-screen geometry costs 0 GPU!
+      for (const mesh of result.meshes) {
+        if (mesh.skeleton || mesh.getTotalVertices() <= 0) continue;
+        const nLow = mesh.name.toLowerCase();
+        if (nLow.includes('golf_game_with_characters') || nLow.includes('man_low') || nLow.includes('mixamo') || nLow.includes('golfclub')) {
+          continue;
+        }
+        mesh.alwaysSelectAsActiveMesh = false;
+        mesh.cullingStrategy = AbstractMesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
+        mesh.computeWorldMatrix(true);
+        mesh.refreshBoundingInfo({});
+        mesh.freezeWorldMatrix();
+        mesh.doNotSyncBoundingInfo = true;
+      }
 
       // Locate Armature transform node
       for (const tn of result.transformNodes) {
@@ -2369,6 +2383,26 @@ export class WallaceCreekEngine {
           this.shadowGen,
         );
       }
+
+      // Scatter lush spatially-chunked ThinInstance pine forest across the open right-side rough hillside
+      // (per-chunk hardware camera frustum culling -> off-screen chunks cost ZERO GPU processing!)
+      this.pineForestScatter?.dispose();
+      this.pineForestScatter = createChunkedPineForestScatter(
+        this.scene,
+        result.meshes,
+        this.teePos,
+        this.pinPos,
+        this.sampleTerrain,
+        this.shadowGen,
+        this.isMobile,
+      );
+
+      // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, scattered pine, bush, rock, log, HOLE 7 & flag!
+      this.contactShadows.bakeStaticSceneContacts(
+        result.meshes,
+        this.sampleTerrain,
+        this.pineForestScatter.treeBases,
+      );
 
       this.holeDistanceM = Math.round(Math.hypot(this.pinPos.x - this.teePos.x, this.pinPos.z - this.teePos.z));
 
@@ -2697,12 +2731,12 @@ export class WallaceCreekEngine {
       if (probes.length === 0) continue;
       const lowestGroundY = Math.min(...probes.map((p) => p.y));
 
-      // Require every tree trunk base to penetrate cleanly at least 38cm below the downhill ground!
-      const desiredPenetration = 0.38;
+      // Require every tree trunk base to penetrate cleanly at least 55cm below the lowest downhill ground slope!
+      const desiredPenetration = 0.55;
       const targetMinY = lowestGroundY - desiredPenetration;
       const deltaWorldY = targetMinY - trunkMinY;
       // Only sink trees that are floating or barely kissing the ground (never pull deeply buried trees upward!)
-      if (deltaWorldY >= -0.02 || deltaWorldY < -4.5) continue;
+      if (deltaWorldY >= -0.01 || deltaWorldY < -4.5) continue;
 
       // Apply exact world-Y shift in the parent node's local coordinate frame (preserves scale/rotation/children!)
       node.unfreezeWorldMatrix();
@@ -4873,6 +4907,7 @@ export class WallaceCreekEngine {
     this.playerCustomizer?.dispose();
     this.animatedFlagstick?.dispose();
     this.coastalSeaScenery?.dispose();
+    this.pineForestScatter?.dispose();
     this.materialInspector.dispose();
     this.stylizedWater?.dispose();
     this.lensFlareSystem?.dispose();

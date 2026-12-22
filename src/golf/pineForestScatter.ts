@@ -1,0 +1,384 @@
+import {
+  AbstractMesh,
+  Matrix,
+  Mesh,
+  Quaternion,
+  Scene,
+  ShadowGenerator,
+  TransformNode,
+  Vector3,
+  VertexBuffer,
+  VertexData,
+} from '@babylonjs/core';
+import type { TerrainSample } from './golfPhysics';
+
+export interface ScatteredPineBase {
+  x: number;
+  z: number;
+  refY: number;
+  radius: number;
+}
+
+export interface PineForestScatterRig {
+  meshes: Mesh[];
+  treeBases: ScatteredPineBase[];
+  treeCount: number;
+  chunkCount: number;
+  dispose: () => void;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Extracts a clean world-baked, base-centered template VertexData from a source GLB pine primitive
+ * (normalized so its trunk base sits cleanly at (0, 0, 0) upright in +Y!).
+ */
+function buildCenteredPineTemplate(
+  srcMesh: AbstractMesh,
+  pivotX: number,
+  pivotY: number,
+  pivotZ: number,
+  invScaleY: number,
+): VertexData | null {
+  const pos = srcMesh.getVerticesData(VertexBuffer.PositionKind);
+  const norm = srcMesh.getVerticesData(VertexBuffer.NormalKind);
+  const indices = srcMesh.getIndices();
+  if (!pos || !indices || pos.length < 9) return null;
+
+  srcMesh.computeWorldMatrix(true);
+  const wm = srcMesh.getWorldMatrix();
+  const det = wm.determinant();
+  const vertCount = pos.length / 3;
+  const outPos = new Float32Array(pos.length);
+  const outNorm = new Float32Array(pos.length);
+
+  for (let i = 0; i < vertCount; i++) {
+    const wp = Vector3.TransformCoordinates(new Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]), wm);
+    outPos[i * 3] = (wp.x - pivotX) * invScaleY;
+    outPos[i * 3 + 1] = (wp.y - pivotY) * invScaleY;
+    outPos[i * 3 + 2] = (wp.z - pivotZ) * invScaleY;
+
+    if (norm && norm.length === pos.length) {
+      const wn = Vector3.TransformNormal(new Vector3(norm[i * 3], norm[i * 3 + 1], norm[i * 3 + 2]), wm).normalize();
+      outNorm[i * 3] = wn.x;
+      outNorm[i * 3 + 1] = wn.y;
+      outNorm[i * 3 + 2] = wn.z;
+    } else {
+      outNorm[i * 3] = 0;
+      outNorm[i * 3 + 1] = 1;
+      outNorm[i * 3 + 2] = 0;
+    }
+  }
+
+  // Preserve proper front-face triangle winding if source GLB had negative-Z mirror root determinant!
+  const outIdx = new Uint32Array(indices.length);
+  if (det < 0) {
+    for (let t = 0; t < indices.length; t += 3) {
+      outIdx[t] = indices[t];
+      outIdx[t + 1] = indices[t + 2];
+      outIdx[t + 2] = indices[t + 1];
+    }
+  } else {
+    for (let t = 0; t < indices.length; t++) {
+      outIdx[t] = indices[t];
+    }
+  }
+
+  const vd = new VertexData();
+  vd.positions = outPos;
+  vd.normals = outNorm;
+  vd.indices = outIdx;
+  const uv = srcMesh.getVerticesData(VertexBuffer.UVKind);
+  if (uv && uv.length === vertCount * 2) {
+    vd.uvs = new Float32Array(uv);
+  }
+  return vd;
+}
+
+/**
+ * Scatters a lush, dense alpine pine forest across the open right-side rough hillside
+ * using spatially-chunked GPU ThinInstances (~24m x 24m frustum-culled cells) so:
+ *  - ~95+ varied pine trees cost ONLY a handful of draw calls
+ *  - Any forest chunk outside the camera frustum is 100% CULLED (0 vertices & 0 pixels processed!)
+ *  - Shares the exact GLB pine materials (`Material.014` & `Material.013`) so lighting & Dev Zone edits match 1:1!
+ */
+export function createChunkedPineForestScatter(
+  scene: Scene,
+  sourceMeshes: AbstractMesh[],
+  teePos: Vector3,
+  pinPos: Vector3,
+  sampleTerrain: (x: number, z: number, refY?: number) => TerrainSample,
+  shadowGen: ShadowGenerator | null,
+  isMobile: boolean,
+): PineForestScatterRig {
+  const empty: PineForestScatterRig = {
+    meshes: [],
+    treeBases: [],
+    treeCount: 0,
+    chunkCount: 0,
+    dispose: () => {},
+  };
+
+  // 1. Locate a canonical GLB pine parent node containing BOTH foliage (Material.014) and trunk (Material.013)
+  let foliageSrc: AbstractMesh | null = null;
+  let trunkSrc: AbstractMesh | null = null;
+  const existingTreeCenters: Array<{ x: number; z: number }> = [];
+
+  const byParent = new Map<TransformNode, { foliage: AbstractMesh | null; trunk: AbstractMesh | null }>();
+  for (const m of sourceMeshes) {
+    if (!m.isVisible || !m.isEnabled() || m.getTotalVertices() < 6) continue;
+    const matLower = (m.material?.name ?? '').toLowerCase();
+    const isPineFoliage = matLower.includes('material.014');
+    const isPineTrunk = matLower.includes('material.013');
+    const isAnyTreeTrunk =
+      isPineTrunk ||
+      matLower.includes('material tree 2') ||
+      matLower.includes('material.016') ||
+      matLower.includes('material.003');
+
+    if (isAnyTreeTrunk) {
+      m.computeWorldMatrix(true);
+      const bb = m.getBoundingInfo().boundingBox;
+      existingTreeCenters.push({ x: bb.centerWorld.x, z: bb.centerWorld.z });
+    }
+
+    if ((isPineFoliage || isPineTrunk) && m.parent instanceof TransformNode) {
+      let entry = byParent.get(m.parent);
+      if (!entry) {
+        entry = { foliage: null, trunk: null };
+        byParent.set(m.parent, entry);
+      }
+      if (isPineFoliage) entry.foliage = m;
+      if (isPineTrunk) entry.trunk = m;
+    }
+  }
+
+  for (const entry of byParent.values()) {
+    if (entry.foliage && entry.trunk) {
+      foliageSrc = entry.foliage;
+      trunkSrc = entry.trunk;
+      break;
+    }
+  }
+
+  if (!foliageSrc || !trunkSrc) return empty;
+
+  foliageSrc.computeWorldMatrix(true);
+  trunkSrc.computeWorldMatrix(true);
+  const fBB = foliageSrc.getBoundingInfo().boundingBox;
+  const tBB = trunkSrc.getBoundingInfo().boundingBox;
+  const pivotX = tBB.centerWorld.x;
+  const pivotZ = tBB.centerWorld.z;
+  const pivotY = Math.min(tBB.minimumWorld.y, fBB.minimumWorld.y);
+  const rawHeight = Math.max(2.0, Math.max(fBB.maximumWorld.y, tBB.maximumWorld.y) - pivotY);
+  // Normalize template height to 1.0m unit pine so instance scale directly equals real height in metres!
+  const invScaleY = 1.0 / rawHeight;
+
+  const foliageVd = buildCenteredPineTemplate(foliageSrc, pivotX, pivotY, pivotZ, invScaleY);
+  const trunkVd = buildCenteredPineTemplate(trunkSrc, pivotX, pivotY, pivotZ, invScaleY);
+  if (!foliageVd || !trunkVd) return empty;
+
+  // 2. Scatter lush multi-scale alpine pine groves across the big open RIGHT-SIDE rough hillside
+  //    using exact coordinate-invariant (teePos -> pinPos) forward & right basis vectors!
+  const rand = mulberry32(482917);
+  const targetCount = isMobile ? 76 : 135;
+  const minSpacingM = isMobile ? 4.2 : 3.35;
+  const minSpacingSq = minSpacingM * minSpacingM;
+
+  const fwd = new Vector3(pinPos.x - teePos.x, 0, pinPos.z - teePos.z);
+  const holeLen = Math.max(20, fwd.length());
+  fwd.scaleInPlace(1 / holeLen);
+  // Left-Handed Babylon: Up × Forward = Right (points straight into the sprawling open right-side hillside!)
+  const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
+
+  interface PlacedPine {
+    x: number;
+    y: number;
+    z: number;
+    heightM: number;
+    widthMult: number;
+    yaw: number;
+    leanX: number;
+    leanZ: number;
+    chunkKey: string;
+  }
+
+  const placed: PlacedPine[] = [];
+  const chunkSizeM = 24;
+
+  // Primary scatter region: the ENTIRE open right-side rough hillside (foreground-right, mid-right & far-right
+  // slope behind the creek/bridge all the way out to the right-side grey coastal boulders!)
+  const zones = [
+    { minAlong: 18, maxAlong: holeLen + 26, minSide: 12, maxSide: 96, weight: 0.88 },
+    { minAlong: holeLen - 12, maxAlong: holeLen + 45, minSide: -8, maxSide: 72, weight: 0.12 },
+  ];
+
+  const maxAttempts = targetCount * 24;
+  for (let attempt = 0; attempt < maxAttempts && placed.length < targetCount; attempt++) {
+    const zPick = rand() < zones[0].weight ? zones[0] : zones[1];
+    const alongM = zPick.minAlong + rand() * (zPick.maxAlong - zPick.minAlong);
+    const sideM = zPick.minSide + rand() * (zPick.maxSide - zPick.minSide);
+    const x = teePos.x + fwd.x * alongM + right.x * sideM;
+    const z = teePos.z + fwd.z * alongM + right.z * sideM;
+
+    // Keep clear of tee box, pin island, and main Hole 1 shot sightline!
+    if (Math.hypot(x - teePos.x, z - teePos.z) < 16) continue;
+    if (Math.hypot(x - pinPos.x, z - pinPos.z) < 20) continue;
+    if (alongM > 10 && alongM < holeLen + 8 && Math.abs(sideM) < 12.0) continue;
+
+    // Sample exact terrain surface: must be strictly 'rough' at center, trunk rim (±0.7m), AND wide apron (±2.3m)
+    const centerSample = sampleTerrain(x, z, 32);
+    if (!centerSample.hit || centerSample.surface !== 'rough') continue;
+
+    let safeGround = true;
+    let lowestTrunkY = centerSample.y;
+    for (const [ox, oz, checkTrunk] of [
+      [0.7, 0, true],
+      [-0.7, 0, true],
+      [0, 0.7, true],
+      [0, -0.7, true],
+      [2.3, 0, false],
+      [-2.3, 0, false],
+      [0, 2.3, false],
+      [0, -2.3, false],
+    ] as const) {
+      const s = sampleTerrain(x + ox, z + oz, centerSample.y + 8);
+      if (!s.hit || s.surface !== 'rough') {
+        safeGround = false;
+        break;
+      }
+      if (checkTrunk && s.y < lowestTrunkY) lowestTrunkY = s.y;
+    }
+    if (!safeGround) continue;
+
+    // Enforce clean Poisson-disc spacing from existing GLB trees & already-placed scattered pines
+    let tooClose = false;
+    for (let i = 0; i < existingTreeCenters.length; i++) {
+      const ex = existingTreeCenters[i];
+      const dx = x - ex.x;
+      const dz = z - ex.z;
+      if (dx * dx + dz * dz < 3.8 * 3.8) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    for (let i = 0; i < placed.length; i++) {
+      const pl = placed[i];
+      const dx = x - pl.x;
+      const dz = z - pl.z;
+      if (dx * dx + dz * dz < minSpacingSq) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    // Natural varied pine heights (5.2m saplings up to 11.4m hero pines!) + gentle organic lean
+    const sizeRoll = rand();
+    const heightM = 5.4 + Math.pow(sizeRoll, 1.15) * 6.0;
+    const widthMult = 0.86 + rand() * 0.28;
+    const yaw = rand() * Math.PI * 2;
+    const leanX = (rand() - 0.5) * 0.085;
+    const leanZ = (rand() - 0.5) * 0.085;
+
+    const cx = Math.floor(x / chunkSizeM);
+    const cz = Math.floor(z / chunkSizeM);
+    placed.push({
+      x,
+      // Sink 0.52m below the lowest downhill trunk-edge terrain probe so EVERY pine trunk intersects the terrain solidly!
+      y: lowestTrunkY - 0.52,
+      z,
+      heightM,
+      widthMult,
+      yaw,
+      leanX,
+      leanZ,
+      chunkKey: `${cx}_${cz}`,
+    });
+  }
+
+  if (placed.length === 0) return empty;
+
+  // 3. Build spatially-chunked ThinInstance meshes for true per-chunk camera frustum culling!
+  const chunks = new Map<string, PlacedPine[]>();
+  for (const p of placed) {
+    let arr = chunks.get(p.chunkKey);
+    if (!arr) {
+      arr = [];
+      chunks.set(p.chunkKey, arr);
+    }
+    arr.push(p);
+  }
+
+  const root = new TransformNode('wallaceScatteredPineForestRoot', scene);
+  const createdMeshes: Mesh[] = [];
+  const treeBases: ScatteredPineBase[] = [];
+
+  let chunkIdx = 0;
+  for (const [key, group] of chunks) {
+    const matrices = new Float32Array(group.length * 16);
+    for (let i = 0; i < group.length; i++) {
+      const p = group[i];
+      const scale = new Vector3(p.heightM * p.widthMult, p.heightM, p.heightM * p.widthMult);
+      const rot = Quaternion.FromEulerAngles(p.leanX, p.yaw, p.leanZ);
+      const pos = new Vector3(p.x, p.y, p.z);
+      const mat = Matrix.Compose(scale, rot, pos);
+      mat.copyToArray(matrices, i * 16);
+
+      treeBases.push({
+        x: p.x,
+        z: p.z,
+        refY: p.y + 4.0,
+        radius: Math.max(1.2, Math.min(3.4, p.heightM * 0.25)),
+      });
+    }
+
+    const setupChunk = (name: string, vd: VertexData, material: AbstractMesh['material'], castShadow: boolean) => {
+      const m = new Mesh(name, scene);
+      vd.applyToMesh(m, false);
+      m.material = material;
+      m.parent = root;
+      m.isPickable = false;
+      m.receiveShadows = true;
+      // Strict per-chunk hardware frustum culling: off-screen chunks process ZERO vertices & ZERO fragments!
+      m.alwaysSelectAsActiveMesh = false;
+      m.cullingStrategy = AbstractMesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
+      m.thinInstanceSetBuffer('matrix', matrices, 16, true);
+      m.thinInstanceRefreshBoundingInfo(true, true);
+      m.computeWorldMatrix(true);
+      m.freezeWorldMatrix();
+      m.doNotSyncBoundingInfo = true;
+      if (shadowGen && castShadow) {
+        shadowGen.addShadowCaster(m, false);
+      }
+      createdMeshes.push(m);
+    };
+
+    // Cast shadows on desktop chunks (mobile uses baked 1-draw-call ContactShadowSystem for blazing FPS!)
+    setupChunk(`pineForestFoliageChunk_${chunkIdx}_${key}`, foliageVd, foliageSrc.material, !isMobile);
+    setupChunk(`pineForestTrunkChunk_${chunkIdx}_${key}`, trunkVd, trunkSrc.material, !isMobile);
+    chunkIdx++;
+  }
+
+  return {
+    meshes: createdMeshes,
+    treeBases,
+    treeCount: placed.length,
+    chunkCount: chunks.size,
+    dispose: () => {
+      for (const m of createdMeshes) m.dispose();
+      root.dispose();
+    },
+  };
+}

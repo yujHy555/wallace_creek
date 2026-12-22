@@ -1,4 +1,5 @@
 import {
+  AbstractMesh,
   Color3,
   DynamicTexture,
   Matrix,
@@ -84,7 +85,9 @@ export function createCoastalSeaScenery(
     rock.material = mat;
     rock.isPickable = false;
     rock.receiveShadows = true;
-    rock.alwaysSelectAsActiveMesh = true;
+    // Strict camera frustum culling so off-screen coastal rock batches cost ZERO GPU work!
+    rock.alwaysSelectAsActiveMesh = false;
+    rock.cullingStrategy = AbstractMesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
     return rock;
   };
 
@@ -135,13 +138,17 @@ export function createCoastalSeaScenery(
 
   if (darkMats.length > 0) {
     darkRockMaster.thinInstanceSetBuffer('matrix', new Float32Array(darkMats), 16, true);
+    darkRockMaster.thinInstanceRefreshBoundingInfo(true, true);
     darkRockMaster.freezeWorldMatrix();
+    darkRockMaster.doNotSyncBoundingInfo = true;
   } else {
     darkRockMaster.isVisible = false;
   }
   if (lightMats.length > 0) {
     lightRockMaster.thinInstanceSetBuffer('matrix', new Float32Array(lightMats), 16, true);
+    lightRockMaster.thinInstanceRefreshBoundingInfo(true, true);
     lightRockMaster.freezeWorldMatrix();
+    lightRockMaster.doNotSyncBoundingInfo = true;
   } else {
     lightRockMaster.isVisible = false;
   }

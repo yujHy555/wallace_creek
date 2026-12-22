@@ -141,6 +141,7 @@ export class ContactShadowSystem {
   public bakeStaticSceneContacts(
     meshes: AbstractMesh[],
     sampleTerrain: (x: number, z: number, refY?: number) => TerrainSample,
+    extraTargets?: Array<{ x: number; z: number; refY: number; radius: number }>,
   ): void {
     const targets: StaticContactShadowTarget[] = [];
     const seenPositions: Array<{ x: number; z: number; r: number }> = [];
@@ -279,12 +280,19 @@ export class ContactShadowSystem {
       }
     }
 
+    if (extraTargets && extraTargets.length > 0) {
+      for (const et of extraTargets) {
+        addIfUnique({ x: et.x, z: et.z, refY: et.refY, radiusX: et.radius, radiusZ: et.radius });
+      }
+    }
+
     const matrices: number[] = [];
     const up = Vector3.Up();
 
     for (const t of targets) {
       const g = sampleTerrain(t.x, t.z, t.refY);
-      if (!g.hit || g.surface === 'water') continue;
+      // NEVER place a grounded contact AO disc on water OR on top of a rock/boulder!
+      if (!g.hit || g.surface === 'water' || g.surface === 'rock') continue;
 
       const n = g.normal.lengthSquared() > 0.1 ? g.normal.normalize() : up;
       // Compute minimal quaternion aligning +Y ground quad cleanly onto the exact terrain slope normal!

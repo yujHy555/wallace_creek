@@ -55,6 +55,10 @@ export interface BallSimState {
   userBackspin01: number;
   restTimer: number;
   bounceCount: number;
+  /** Anti-stall crease watchdog: tracks ball displacement anchor so oscillating V-creases settle cleanly! */
+  anchorPos: Vector3;
+  anchorTimer: number;
+  flightAgeSec: number;
 }
 
 export interface StepEvents {
@@ -85,6 +89,9 @@ export function createIdleBallState(pos: Vector3, surface: SurfaceType): BallSim
     userBackspin01: 0,
     restTimer: 0,
     bounceCount: 0,
+    anchorPos: pos.clone(),
+    anchorTimer: 0,
+    flightAgeSec: 0,
   };
 }
 
@@ -160,6 +167,9 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
       userBackspin01: 0,
       restTimer: 0,
       bounceCount: 0,
+      anchorPos: input.startPos.clone(),
+      anchorTimer: 0,
+      flightAgeSec: 0,
     };
   }
 
@@ -233,6 +243,9 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
     userBackspin01: extraBackspin01,
     restTimer: 0,
     bounceCount: 0,
+    anchorPos: input.startPos.clone(),
+    anchorTimer: 0,
+    flightAgeSec: 0,
   };
 }
 
@@ -490,17 +503,27 @@ export function stepGolfBall(
         state.pos.y = nextGround.y + BALL_RADIUS_M;
       }
 
-      // Check if ball has come to rest
-      if (state.vel.length() < 0.045) {
+      // Check if ball has come to rest (including anti-oscillation crease anchor watchdog!)
+      state.flightAgeSec += h;
+      const distFromAnchor = Vector3.Distance(state.pos, state.anchorPos);
+      if (distFromAnchor < 0.14) {
+        state.anchorTimer += h;
+      } else {
+        state.anchorPos.copyFrom(state.pos);
+        state.anchorTimer = 0;
+      }
+
+      if (state.vel.length() < 0.085) {
         state.restTimer += h;
-        if (state.restTimer >= 0.24) {
-          state.vel.set(0, 0, 0);
-          state.active = false;
-          events.stopped = true;
-          break;
-        }
       } else {
         state.restTimer = 0;
+      }
+
+      if (state.restTimer >= 0.22 || state.anchorTimer >= 1.15 || state.flightAgeSec >= 18.0) {
+        state.vel.set(0, 0, 0);
+        state.active = false;
+        events.stopped = true;
+        break;
       }
     }
 

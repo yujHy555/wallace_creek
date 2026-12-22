@@ -27,23 +27,25 @@ varying float vWaveCrease;
 
 void main() {
   vec3 pos = position;
-  // uv.x = 0 at flagpole sleeve (100% pinned!), uv.x = 1 at fluttering outer pennant tip!
-  float pinFactor = pow(clamp(uv.x, 0.0, 1.0), 1.35);
-  float spd = max(0.8, uWindSpeed);
-  float freq = 3.2 + spd * 0.95;
-  float amp = (0.045 + min(0.16, spd * 0.024)) * pinFactor;
+  // uv.x = 0 at flagpole sleeve (100% pinned!), uv.x = 1 at outer flag edge!
+  float pinFactor = pow(clamp(uv.x, 0.0, 1.0), 1.5);
+  float spd = max(0.4, uWindSpeed);
+  // Realistic heavyweight tournament nylon wave speed & restrained amplitude (never exaggerated!)
+  float freq = 1.9 + spd * 0.58;
+  float amp = (0.014 + min(0.052, spd * 0.0082)) * pinFactor;
 
-  float w1 = sin(uv.x * 7.5 - uTime * freq + uv.y * 1.4);
-  float w2 = sin(uv.x * 13.0 - uTime * (freq * 1.55) - uv.y * 2.2) * 0.35;
+  float w1 = sin(uv.x * 4.2 - uTime * freq + uv.y * 0.75);
+  float w2 = sin(uv.x * 8.0 - uTime * (freq * 1.38) - uv.y * 1.15) * 0.22;
   float wave = (w1 + w2) * amp;
 
-  // Natural gentle gravity droop when wind is very calm, snapping taut in stronger breeze!
-  float calmDroop = (1.0 - smoothstep(0.4, 3.8, uWindSpeed)) * 0.09 * pinFactor;
+  // Natural gentle gravity hang when wind is calm, straightening taut in a brisk breeze!
+  float calmDroop = (1.0 - smoothstep(0.5, 4.2, uWindSpeed)) * 0.048 * pinFactor;
   pos.z += wave;
-  pos.y -= calmDroop + abs(wave) * 0.16;
+  pos.x -= abs(wave) * 0.14;
+  pos.y -= calmDroop + abs(wave) * 0.08;
 
   vUv = uv;
-  vWaveCrease = (w1 * 0.7 + w2 * 0.3) * pinFactor;
+  vWaveCrease = (w1 * 0.78 + w2 * 0.22) * pinFactor;
   gl_Position = worldViewProjection * vec4(pos, 1.0);
 }
 `;
@@ -62,8 +64,8 @@ void main() {
   vec4 texCol = texture2D(uFlagTex, vUv);
   if (texCol.a < 0.15) discard;
 
-  // Dynamic sunlit silk cloth fold highlights & shadow troughs synced to the live vertex ripples!
-  float clothShade = clamp(0.92 + vWaveCrease * 0.24, 0.68, 1.18);
+  // Subtle realistic nylon cloth fold highlights & shadow creases synced to the gentle breeze ripples!
+  float clothShade = clamp(0.95 + vWaveCrease * 0.14, 0.80, 1.10);
   vec3 col = texCol.rgb * clothShade;
 
   gl_FragColor = vec4(col, 1.0);
