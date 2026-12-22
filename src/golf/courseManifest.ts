@@ -54,7 +54,7 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
     colorHex: '#63c732',
     restitution: 0.28,
     tangentRetention: 0.68,
-    rollingFriction: 0.082, // Slightly slower collar roll than the fast 0.036 green!
+    rollingFriction: 0.092, // Slightly slower collar roll than the green!
     spinBite: 0.82,
     liePowerMult: 0.96,
     lieSpinMult: 0.92,
@@ -64,7 +64,7 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
     colorHex: '#4be05c',
     restitution: 0.2, // Low receptive PGA bounce — sticks cleanly from high trajectories!
     tangentRetention: 0.64,
-    rollingFriction: 0.036, // Fastest rolling surface on the course (Stimp ~11.5 tour green!)
+    rollingFriction: 0.048, // Calm, approachable Championship green speed (Stimp ~9.8) for smoother, easier putting!
     spinBite: 1.25, // High-spin wedges & lofted irons check & stick realistically
     liePowerMult: 1.0,
     lieSpinMult: 1.0,
@@ -82,9 +82,9 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
   rough: {
     label: 'ROUGH',
     colorHex: '#4f8c26',
-    restitution: 0.16,
-    tangentRetention: 0.4,
-    rollingFriction: 0.58, // Thick rough grass grabs and slows the ball down rapidly!
+    restitution: 0.22,
+    tangentRetention: 0.58,
+    rollingFriction: 0.2, // Realistic roll on slopes — balls landing on the sloped rough hill around the green roll naturally toward the creek!
     spinBite: 0.22,
     liePowerMult: 0.79,
     lieSpinMult: 0.6,
@@ -92,10 +92,10 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
   banks: {
     label: 'CREEK BANK',
     colorHex: '#d8884e',
-    restitution: 0.22,
-    tangentRetention: 0.48,
-    rollingFriction: 0.46,
-    spinBite: 0.22,
+    restitution: 0.24,
+    tangentRetention: 0.62,
+    rollingFriction: 0.14, // Sloped river banks funnel balls cleanly down into the creek water!
+    spinBite: 0.2,
     liePowerMult: 0.74,
     lieSpinMult: 0.55,
   },

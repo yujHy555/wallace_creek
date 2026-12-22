@@ -166,24 +166,44 @@ export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRa
       <button
         type="button"
         onClick={onRandomizeWind}
-        className={`arcade-pill rounded-full flex items-center text-white cursor-pointer hover:brightness-110 active:scale-95 transition ${
-          compact ? 'px-2.5 py-0.5 gap-1.5' : 'px-4 py-1.5 gap-2.5'
+        className={`arcade-pill flex items-center text-white cursor-pointer hover:brightness-110 active:scale-95 transition ${
+          compact ? 'px-3.5 py-1.5 gap-2.5 rounded-xl' : 'px-5 py-2.5 gap-3.5 rounded-2xl'
         }`}
         title="Click to randomize wind speed & direction"
       >
-        <span className={`${compact ? 'text-[10px]' : 'text-xs sm:text-sm'} font-black tracking-wide arcade-text-shadow whitespace-nowrap`}>
-          {compact ? `${windSpeedMs.toFixed(1)} M/S` : `WIND: ${windSpeedMs.toFixed(1)} M/S`}
+        <span
+          className={`${
+            compact ? 'text-xs sm:text-sm' : 'text-base sm:text-lg lg:text-xl'
+          } font-black tracking-wide arcade-text-shadow whitespace-nowrap tabular-nums`}
+        >
+          {compact ? (
+            <>
+              <span className="text-sky-200">WIND </span>
+              <span className="text-yellow-300">{windSpeedMs.toFixed(1)}</span>
+              <span className="text-white/90"> M/S</span>
+            </>
+          ) : (
+            <>
+              <span className="text-sky-200">WIND: </span>
+              <span className="text-yellow-300">{windSpeedMs.toFixed(1)}</span>
+              <span className="text-white/95"> M/S</span>
+            </>
+          )}
         </span>
         <div
-          className={`${compact ? 'w-4 h-4' : 'w-6 h-6'} rounded-full flex items-center justify-center bg-sky-950/60 border border-sky-300/60`}
+          className={`${
+            compact ? 'w-7 h-7 border-2' : 'w-11 h-11 sm:w-12 sm:h-12 border-[2.5px]'
+          } rounded-full flex items-center justify-center bg-sky-950/75 border-yellow-300/80 shadow-inner shrink-0`}
           title={`Wind direction relative to aim (${Math.round(windRelativeDeg)}°)`}
         >
           <svg
             viewBox="0 0 24 24"
-            className={`${compact ? 'w-3 h-3' : 'w-4 h-4'} text-yellow-300 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]`}
+            className={`${
+              compact ? 'w-5 h-5' : 'w-7 h-7 sm:w-8 sm:h-8'
+            } text-yellow-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]`}
             style={{ transform: `rotate(${windRelativeDeg}deg)`, transition: 'transform 160ms ease-out' }}
           >
-            <path fill="currentColor" d="M12 2L19 13H14.5V21H9.5V13H5L12 2Z" />
+            <path fill="currentColor" d="M12 1.5L20 13.5H15V22H9V13.5H4L12 1.5Z" />
           </svg>
         </div>
       </button>

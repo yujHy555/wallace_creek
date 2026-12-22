@@ -67,6 +67,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   lastTotalM: 0,
   lastApexM: 0,
   cameraMode: 'address',
+  pullbackActive: false,
   greenGridVisible: false,
   ballGridVisible: false,
   muted: false,
@@ -300,6 +301,7 @@ export function App() {
         onCycleClub={(d) => engineRef.current?.cycleClub(d)}
         onSetShotShape={(s) => engineRef.current?.setShotShape(s)}
         onToggleScout={() => engineRef.current?.toggleCameraScout()}
+        onTogglePullback={() => engineRef.current?.toggleCameraPullback()}
         onToggleFlyover={() => engineRef.current?.toggleFlyover()}
         onToggleGreenGrid={() => engineRef.current?.toggleGreenGrid()}
         onToggleBallGrid={() => engineRef.current?.toggleBallGrid()}

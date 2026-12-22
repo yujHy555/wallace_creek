@@ -1,4 +1,5 @@
 import {
+  AbstractEngine,
   AbstractMesh,
   Color3,
   MaterialDefines,
@@ -7,6 +8,7 @@ import {
   PBRMaterial,
   Scene,
   ShaderLanguage,
+  SubMesh,
   Texture,
   UniformBuffer,
   Vector3,
@@ -1144,9 +1146,13 @@ class StylizedBankPlugin extends MaterialPluginBase {
   public mossBlend = 0.48;
   public styleId = 0.0;
   public waterLevelY = -16.65;
+  public detailTex: Texture;
+  public normalTex: Texture;
 
-  constructor(material: PBRMaterial) {
+  constructor(material: PBRMaterial, detailTex: Texture, normalTex: Texture) {
     super(material, 'StylizedCreekBank', 202, { STYLIZED_CREEK_BANK: true }, true, true);
+    this.detailTex = detailTex;
+    this.normalTex = normalTex;
     this._enable(true);
   }
 
@@ -1160,6 +1166,10 @@ class StylizedBankPlugin extends MaterialPluginBase {
 
   public override prepareDefines(defines: MaterialDefines): void {
     defines['STYLIZED_CREEK_BANK'] = true;
+  }
+
+  public override getSamplers(samplers: string[]): void {
+    samplers.push('uBankDetailTex', 'uBankNormalTex');
   }
 
   public override getUniforms() {
@@ -1183,7 +1193,12 @@ class StylizedBankPlugin extends MaterialPluginBase {
     };
   }
 
-  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+  public override bindForSubMesh(
+    uniformBuffer: UniformBuffer,
+    _scene: Scene,
+    _engine: AbstractEngine,
+    subMesh: SubMesh,
+  ): void {
     uniformBuffer.updateColor3('uBankTopCol', this.topLinear);
     uniformBuffer.updateColor3('uBankDeepCol', this.deepLinear);
     uniformBuffer.updateColor3('uBankMossCol', this.mossLinear);
@@ -1195,6 +1210,8 @@ class StylizedBankPlugin extends MaterialPluginBase {
       this.wetnessDarken,
     );
     uniformBuffer.updateFloat4('uBankParamsB', this.mossBlend, this.styleId, this.waterLevelY, 0.0);
+    subMesh.effect?.setTexture('uBankDetailTex', this.detailTex);
+    subMesh.effect?.setTexture('uBankNormalTex', this.normalTex);
   }
 
   public override getCustomCode(shaderType: string) {
@@ -1202,6 +1219,9 @@ class StylizedBankPlugin extends MaterialPluginBase {
     return {
       CUSTOM_FRAGMENT_DEFINITIONS: `
         #ifdef STYLIZED_CREEK_BANK
+          uniform sampler2D uBankDetailTex;
+          uniform sampler2D uBankNormalTex;
+
           float bankHash(vec2 p) {
             p = fract(p * vec2(211.34, 389.17));
             p += dot(p, p + 29.41);
@@ -1230,53 +1250,23 @@ class StylizedBankPlugin extends MaterialPluginBase {
             return v;
           }
 
-          // True triplanar noise sampling — ZERO vertical wall stretching on steep creek banks!
-          float bankTriNoise(vec3 wp, vec3 tw, float freq) {
-            return bankNoise(wp.zy * freq) * tw.x +
-                   bankNoise(wp.xz * freq) * tw.y +
-                   bankNoise(wp.xy * freq) * tw.z;
+          // True 3D Triplanar 1024x1024 Sculpted Detail Map Sampling (R=strata, G=cobbles, B=edgeWear, A=cavityAO)
+          vec4 bankSampleTriDetail(vec3 wp, vec3 tw, float freq) {
+            vec4 dx = texture2D(uBankDetailTex, wp.zy * freq);
+            vec4 dy = texture2D(uBankDetailTex, wp.xz * freq);
+            vec4 dz = texture2D(uBankDetailTex, wp.xy * freq);
+            return dx * tw.x + dy * tw.y + dz * tw.z;
           }
 
-          float bankTriFbm(vec3 wp, vec3 tw, float freq) {
-            return bankFbm(wp.zy * freq) * tw.x +
-                   bankFbm(wp.xz * freq) * tw.y +
-                   bankFbm(wp.xy * freq) * tw.z;
-          }
-
-          // Voronoi cobble/stone cell evaluator: returns vec3(domeHeight, creviceEdge, cellIdHash)
-          vec3 bankVoronoiStone(vec2 x) {
-            vec2 n = floor(x);
-            vec2 f = fract(x);
-            float f1 = 8.0;
-            float f2 = 8.0;
-            float cid = 0.0;
-            for (int j = -1; j <= 1; j++) {
-              for (int i = -1; i <= 1; i++) {
-                vec2 g = vec2(float(i), float(j));
-                vec2 o = vec2(bankHash(n + g), bankHash(n + g + vec2(13.7, 29.2)));
-                vec2 r = g + o - f;
-                float d = dot(r, r);
-                if (d < f1) {
-                  f2 = f1;
-                  f1 = d;
-                  cid = bankHash(n + g + vec2(71.1, 43.9));
-                } else if (d < f2) {
-                  f2 = d;
-                }
-              }
-            }
-            float d1 = sqrt(f1);
-            float d2 = sqrt(f2);
-            float edge = clamp(d2 - d1, 0.0, 1.0);
-            float dome = clamp(1.0 - d1 * 1.15, 0.0, 1.0);
-            return vec3(dome, edge, cid);
-          }
-
-          vec3 bankTriStone(vec3 wp, vec3 tw, float freq) {
-            vec3 sx = bankVoronoiStone(wp.zy * freq);
-            vec3 sy = bankVoronoiStone(wp.xz * freq);
-            vec3 sz = bankVoronoiStone(wp.xy * freq);
-            return sx * tw.x + sy * tw.y + sz * tw.z;
+          // True 3D Triplanar 1024x1024 Tangent-Space Normal Map Sampling blended cleanly into world space!
+          vec3 bankSampleTriNormalOffset(vec3 wp, vec3 tw, vec3 nSign, float freq) {
+            vec3 nx = texture2D(uBankNormalTex, wp.zy * freq).rgb * 2.0 - 1.0;
+            vec3 ny = texture2D(uBankNormalTex, wp.xz * freq).rgb * 2.0 - 1.0;
+            vec3 nz = texture2D(uBankNormalTex, wp.xy * freq).rgb * 2.0 - 1.0;
+            vec3 wx = vec3(0.0, nx.y, nx.x * nSign.x);
+            vec3 wy = vec3(ny.x, 0.0, ny.y * nSign.y);
+            vec3 wz = vec3(nz.x * nSign.z, nz.y, 0.0);
+            return wx * tw.x + wy * tw.y + wz * tw.z;
           }
         #endif
       `,
@@ -1292,123 +1282,107 @@ class StylizedBankPlugin extends MaterialPluginBase {
             float wLevel = uBankParamsB.z;
 
             vec3 wp = vPositionW;
-            // Crisp triplanar blend weights from world normal (eliminates all stretched mud on steep banks!)
-            vec3 tw = pow(abs(normalW), vec3(4.0));
+            vec3 tw = pow(abs(normalW), vec3(4.5));
             tw /= max(0.0001, tw.x + tw.y + tw.z);
+            vec3 nSign = sign(normalW + vec3(1e-5));
 
-            // Distance-aware close-up detail envelope (crisp pebbles/soil cracks up close, zero aliasing far!)
             float camDist = length(wp - vEyePosition.xyz);
-            float nearFade = 1.0 - smoothstep(14.0, 52.0, camDist);
+            float nearFade = 1.0 - smoothstep(14.0, 58.0, camDist);
 
+            // Sample our 1024x1024 sculpted AAA riverbank detail map at TWO harmonic scales (zero visible repeat!)
+            float baseFreq = 0.19 * bScale;
+            vec4 detA = bankSampleTriDetail(wp, tw, baseFreq);
+            vec4 detB = bankSampleTriDetail(wp + vec3(11.3, 4.7, -8.1), tw, baseFreq * 2.15);
+
+            float strataH = detA.r * 0.68 + detB.r * 0.32;
+            float cobbleH = detA.g * 0.65 + detB.g * 0.35;
+            float edgeWear = clamp(detA.b * 0.66 + detB.b * 0.34, 0.0, 1.0);
+            float cavityAO = clamp(detA.a * 0.70 + detB.a * 0.30, 0.18, 1.0);
+
+            // Subtle macro geological tint variation + overhanging root tendrils
+            float macroHue = bankFbm(wp.xz * 0.22 + vec2(wp.y * 0.35, 0.0));
+            float fineSoil = bankNoise(wp.xz * (14.0 * bScale) + wp.y * 8.0);
             float hAboveWater = wp.y - wLevel;
 
-            // Organic sculpted geological strata + rain-wash erosion gullies
-            float macroWarp = (bankTriFbm(wp, tw, 0.38 * bScale) - 0.5) * 0.62;
-            float strataY = (wp.y + macroWarp) * (1.85 * bScale);
-            float strataBandA = 0.5 + 0.5 * sin(strataY * 3.14159);
-            float strataBandB = 0.5 + 0.5 * sin(strataY * 6.8 + 1.4 + macroWarp * 2.2);
-            float strataLedge = smoothstep(0.18, 0.82, strataBandA * 0.68 + strataBandB * 0.32);
-
-            // Subtle vertical rain-erosion rills running down the bank wall
-            float rainRills = bankFbm(vec2((wp.x + wp.z) * (2.2 * bScale), wp.y * (0.55 * bScale)));
-
-            // Triplanar multi-octave soil clods & crisp fine mineral grit
-            float medSoil = bankTriFbm(wp, tw, 2.6 * bScale);
-            float fineGrit = bankTriNoise(wp, tw, 11.5 * bScale);
-            float microPores = bankTriNoise(wp, tw, 28.0 * bScale);
-
-            // True Voronoi stones / river cobbles (x=dome, y=creviceEdge, z=perStoneTint)
-            float stoneFreq = bStyle >= 2.5 ? (1.15 * bScale) : (2.15 * bScale);
-            vec3 stoneData = bankTriStone(wp, tw, stoneFreq);
-            float stoneCrevice = smoothstep(0.03, 0.16, stoneData.y);
-            float stoneDome = stoneData.x;
-            float stoneTint = (stoneData.z - 0.5) * 0.28;
+            // Painterly sunlit chamfered edge highlight (signature Zelda/Sea-of-Thieves AAA stylized look!)
+            float edgeHighlight = smoothstep(0.54, 0.88, edgeWear);
+            // Rich carved shadow in ledges, rock joints & cobble crevices
+            float carvedAO = mix(1.0, cavityAO, 0.55 + 0.42 * bGrain);
 
             vec3 bankCol = uBankDeepCol;
-            float reliefH = 0.5;
 
             if (bStyle < 0.5) {
-              // 0. ALPINE CLAY: Sculpted warm terraced clay + rain erosion gullies + embedded smooth river pebbles!
-              float clayMix = clamp(strataLedge * 0.50 + medSoil * 0.32 + rainRills * 0.18, 0.0, 1.0);
-              bankCol = mix(uBankDeepCol, uBankTopCol, clayMix);
-              // Subtle embedded river pebbles peeking from clay wall
-              float pebbleMask = smoothstep(0.58, 0.78, stoneDome) * stoneCrevice * (0.35 + 0.45 * bGrain);
-              vec3 pebbleCol = mix(uBankDeepCol * 0.9, uBankTopCol * 1.12, 0.45 + stoneTint);
-              bankCol = mix(bankCol, pebbleCol, pebbleMask * 0.55);
-              // Dark shadow in strata undercuts & erosion cracks
-              float crackAO = mix(0.76, 1.06, smoothstep(0.15, 0.85, strataBandB * 0.6 + rainRills * 0.4));
-              bankCol *= crackAO;
-              reliefH = clayMix * 0.62 + pebbleMask * 0.24 + fineGrit * 0.14;
+              // 0. ALPINE CLAY: Sculpted warm terraced clay cliffs + embedded river stones + chamfered sunlit ledges!
+              float clayT = clamp(strataH * 0.72 + macroHue * 0.28, 0.0, 1.0);
+              bankCol = mix(uBankDeepCol, uBankTopCol, clayT);
+              // Embedded smooth river stones peeking through sculpted clay wall
+              float stonePeek = smoothstep(0.56, 0.82, cobbleH) * (0.42 + 0.45 * bGrain);
+              vec3 stoneTintCol = mix(uBankDeepCol * 0.95, uBankTopCol * 1.12, 0.45 + (macroHue - 0.5) * 0.4);
+              bankCol = mix(bankCol, stoneTintCol, stonePeek * 0.52);
+              bankCol *= carvedAO;
+              // Warm hand-painted sunlit rim highlight on chamfered clay ledges!
+              bankCol += uBankTopCol * (edgeHighlight * 0.34 * (0.5 + 0.5 * bGrain));
             } else if (bStyle < 1.5) {
-              // 1. LAYERED EARTH: Dramatic crisp terraced canyon strata bands + deep fractured horizontal ledges!
-              float stepBand = floor(strataY * 2.5) * 0.17;
-              float bandRand = bankHash(vec2(stepBand, 4.7));
-              float crispStep = smoothstep(0.26, 0.74, fract(strataY * 1.65));
-              float ledgeDark = smoothstep(0.0, 0.22, fract(strataY * 1.65));
-              float mixT = clamp(mix(strataLedge, bandRand, 0.42) * 0.75 + medSoil * 0.25, 0.0, 1.0);
-              bankCol = mix(uBankDeepCol, uBankTopCol, mixT);
-              bankCol *= mix(0.68, 1.08, ledgeDark) * (0.88 + 0.22 * crispStep);
-              reliefH = crispStep * 0.58 + ledgeDark * 0.22 + medSoil * 0.20;
+              // 1. LAYERED EARTH: Dramatic terraced sandstone/canyon cliff bands + deep shadow ledges + bright beveled edges!
+              float bandStep = smoothstep(0.22, 0.78, strataH);
+              vec3 ochreBand = mix(uBankDeepCol, uBankTopCol * 1.12, bandStep);
+              bankCol = mix(uBankDeepCol * 0.88, ochreBand, clamp(0.35 + bandStep * 0.65, 0.0, 1.0));
+              bankCol *= mix(0.62, 1.08, cavityAO);
+              bankCol += uBankTopCol * (edgeHighlight * 0.42);
             } else if (bStyle < 2.5) {
-              // 2. RIVER PEBBLE: Packed rounded multi-tone river cobbles with recessed wet mud mortar!
-              vec3 cobbleCol = mix(uBankDeepCol * 0.95, uBankTopCol * 1.15, clamp(0.5 + stoneTint * 1.4 + stoneDome * 0.35, 0.0, 1.0));
-              // Subtle warm/cool mineral hue shift per cobble
-              cobbleCol *= vec3(1.0 + stoneTint * 0.25, 1.0 + stoneTint * 0.08, 1.0 - stoneTint * 0.28);
-              vec3 mortarCol = uBankDeepCol * 0.52;
-              bankCol = mix(mortarCol, cobbleCol, stoneCrevice);
-              // Sunlit top bevel on rounded cobbles
-              bankCol *= 0.84 + 0.28 * stoneDome;
-              reliefH = stoneDome * stoneCrevice * 0.78 + fineGrit * 0.22;
+              // 2. RIVER PEBBLE: Hand-sculpted multi-tone river cobbles + recessed dark mortar + sunlit stone crowns!
+              float stoneFace = smoothstep(0.24, 0.78, cobbleH);
+              vec3 warmCobble = mix(uBankDeepCol * 0.95, uBankTopCol * 1.18, clamp(0.35 + cobbleH * 0.65, 0.0, 1.0));
+              // Natural per-area river stone hue variety (warm sandstone / cool river granite!)
+              warmCobble *= vec3(1.0 + (macroHue - 0.5) * 0.28, 1.0 + (macroHue - 0.5) * 0.06, 1.0 - (macroHue - 0.5) * 0.30);
+              vec3 deepMortar = uBankDeepCol * 0.44;
+              bankCol = mix(deepMortar, warmCobble, stoneFace);
+              bankCol *= mix(0.68, 1.06, cavityAO);
+              bankCol += uBankTopCol * (edgeHighlight * 0.36 * stoneFace);
             } else {
-              // 3. MOSSY STONE: Sculpted faceted alpine river-cliff stone blocks + deep shadowed mortar + crevice moss!
-              float blockFace = smoothstep(0.05, 0.20, stoneData.y);
-              vec3 rockCol = mix(uBankDeepCol, uBankTopCol, clamp(0.45 + stoneTint * 1.3 + medSoil * 0.35, 0.0, 1.0));
-              // Highlight sunlit stone bevels near joints
-              float bevelRim = (1.0 - smoothstep(0.16, 0.32, stoneData.y)) * blockFace;
-              rockCol += uBankTopCol * bevelRim * 0.22;
-              vec3 deepJoint = uBankDeepCol * 0.36;
-              bankCol = mix(deepJoint, rockCol, blockFace);
-              // Velvety moss creeping inside rock joints!
-              float jointMoss = (1.0 - blockFace) * smoothstep(0.28, 0.75, medSoil) * bMoss * 0.85;
-              bankCol = mix(bankCol, uBankMossCol * 0.9, jointMoss);
-              reliefH = blockFace * (0.55 + stoneDome * 0.30) + medSoil * 0.15;
+              // 3. MOSSY STONE: Sculpted alpine granite cliff blocks + crisp sunlit bevels + emerald moss spilling through cracks!
+              float blockH = clamp(strataH * 0.55 + cobbleH * 0.45, 0.0, 1.0);
+              vec3 granite = mix(uBankDeepCol * 0.9, uBankTopCol * 1.10, blockH);
+              granite *= mix(0.55, 1.08, cavityAO);
+              granite += uBankTopCol * (edgeHighlight * 0.40);
+              // Emerald moss creeping naturally inside sculpted rock seams & cracks!
+              float crackMoss = (1.0 - smoothstep(0.32, 0.72, cavityAO)) * smoothstep(0.24, 0.76, macroHue) * bMoss;
+              bankCol = mix(granite, uBankMossCol * (0.82 + 0.34 * fineSoil), clamp(crackMoss * 1.15, 0.0, 0.85));
             }
 
-            // Crisp close-up triplanar soil & mineral grain (never flat or muddy!)
-            float grainMod = 1.0 + ((fineGrit - 0.5) * 0.22 + (microPores - 0.5) * 0.18 * nearFade) * bGrain;
-            bankCol *= grainMod;
+            // Crisp micro-soil & mineral texture grain up close!
+            bankCol *= 1.0 + (fineSoil - 0.5) * (0.16 + 0.14 * nearFade) * bGrain;
 
-            // Lush overhanging moss & grass root lip blending naturally along upper ridge of bank!
-            float upFacing = smoothstep(0.44, 0.86, normalW.y);
-            float aboveWaterMask = smoothstep(bWetH * 0.55, bWetH * 1.55, hAboveWater);
-            float mossClump = smoothstep(0.25, 0.72, bankFbm(wp.xz * 0.95));
-            float mossAmt = clamp(upFacing * aboveWaterMask * (0.42 + 0.58 * mossClump) * bMoss * 1.15, 0.0, 0.92);
-            vec3 shadedMoss = uBankMossCol * (0.85 + 0.30 * fineGrit);
-            bankCol = mix(bankCol, shadedMoss, mossAmt);
+            // Lush painterly grass & moss overhang spilling organically down the upper riverbank rim!
+            float upFacing = smoothstep(0.38, 0.84, normalW.y);
+            float aboveWaterMask = smoothstep(bWetH * 0.5, bWetH * 1.45, hAboveWater);
+            float mossEdge = smoothstep(0.24, 0.74, bankFbm(wp.xz * 0.85) + (strataH - 0.5) * 0.32);
+            float mossAmt = clamp(upFacing * aboveWaterMask * (0.45 + 0.55 * mossEdge) * bMoss * 1.25, 0.0, 0.94);
+            // Deep soft under-moss shadow right below overhanging grass lip!
+            float underLipShadow = (1.0 - mossAmt) * smoothstep(0.18, 0.45, normalW.y) * aboveWaterMask * bMoss * 0.24;
+            bankCol *= 1.0 - underLipShadow;
+            vec3 painterlyMoss = uBankMossCol * (0.84 + 0.32 * edgeWear + (fineSoil - 0.5) * 0.18);
+            bankCol = mix(bankCol, painterlyMoss, mossAmt);
 
-            // Damp water-soaked shoreline band hugging the EXACT creek waterline where waves lap!
-            float wetJitter = (medSoil - 0.5) * 0.26 * bWetH;
+            // Real physical water-soaked shoreline band hugging the creek waterline!
+            float wetJitter = (strataH - 0.5) * 0.28 * bWetH;
             float wetZone = 1.0 - smoothstep(-0.08, bWetH, hAboveWater + wetJitter);
-            float dampDarkFactor = 1.0 - wetZone * bWetDark * 0.56;
-            // Subtle crisp wet sheen highlight on water-splashed stones/clay near shoreline
-            float wetSheen = wetZone * pow(max(0.0, stoneDome * 0.6 + fineGrit * 0.4), 2.0) * bWetDark * 0.14;
-            // Delicate pale splash-foam kiss right at water contact (0..0.15m above waterline)
-            float foamKiss = (1.0 - smoothstep(0.0, 0.15, abs(hAboveWater))) * bWetDark * 0.24;
-            bankCol = bankCol * dampDarkFactor + vec3(0.58, 0.72, 0.78) * (foamKiss + wetSheen * 0.45);
+            float dampDark = 1.0 - wetZone * bWetDark * 0.58;
+            // Glossy wet-stone sky-specular sheen where shoreline waves splash up the bank!
+            vec3 viewDirW = normalize(vEyePosition.xyz - wp);
+            float wetFresnel = pow(1.0 - max(0.0, dot(normalW, viewDirW)), 2.4);
+            float wetSpecular = wetZone * (0.16 + 0.48 * wetFresnel) * smoothstep(0.35, 0.85, cobbleH * 0.6 + edgeWear * 0.4) * bWetDark;
+            float foamKiss = (1.0 - smoothstep(0.0, 0.15, abs(hAboveWater))) * bWetDark * 0.26;
+            bankCol = bankCol * dampDark + vec3(0.62, 0.82, 0.92) * (wetSpecular * 0.45 + foamKiss);
 
             surfaceAlbedo = clamp(bankCol, vec3(0.01), vec3(1.0));
 
-            // Crisp 3D triplanar geological normal relief (carves strata ledges, pebbles, rock joints & close grit!)
-            float nStr = (0.28 + bGrain * 0.46);
-            float dX = (bankTriNoise(wp + vec3(0.07, 0.0, 0.0), tw, 4.2 * bScale) - bankTriNoise(wp - vec3(0.07, 0.0, 0.0), tw, 4.2 * bScale));
-            float dY = (bankTriNoise(wp + vec3(0.0, 0.07, 0.0), tw, 4.2 * bScale) - bankTriNoise(wp - vec3(0.0, 0.07, 0.0), tw, 4.2 * bScale));
-            float dZ = (bankTriNoise(wp + vec3(0.0, 0.0, 0.07), tw, 4.2 * bScale) - bankTriNoise(wp - vec3(0.0, 0.0, 0.07), tw, 4.2 * bScale));
-            vec3 microN = vec3(dX, dY, dZ) * (1.85 * nStr) + vec3(
-              (reliefH - 0.5) * 0.45 * nStr,
-              (strataLedge - 0.5) * 0.55 * nStr,
-              (stoneDome - 0.5) * 0.45 * nStr
-            );
-            normalW = normalize(normalW + microN);
+            // True 1024x1024 Triplanar Normal Map perturbation (sculpts razor-sharp 3D cliff facets, ledges & river cobbles!)
+            float nStr = 0.48 + bGrain * 0.62;
+            vec3 nOffA = bankSampleTriNormalOffset(wp, tw, nSign, baseFreq);
+            vec3 nOffB = bankSampleTriNormalOffset(wp + vec3(11.3, 4.7, -8.1), tw, nSign, baseFreq * 2.15);
+            vec3 triNormOff = (nOffA * 0.72 + nOffB * (0.28 + 0.24 * nearFade)) * nStr;
+            normalW = normalize(normalW + triNormOff);
           }
         #endif
       `,
@@ -1429,17 +1403,27 @@ export function createStylizedBankMaterial(
   initial: BankMaterialSettings,
   waterLevelY = -16.65,
 ): StylizedBankRig {
+  const detailTex = new Texture('/assets/textures/bank_aaa_detail.webp', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  detailTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  detailTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  detailTex.anisotropicFilteringLevel = 8;
+
+  const normalTex = new Texture('/assets/textures/bank_aaa_normal.webp', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.anisotropicFilteringLevel = 8;
+
   const mat = new PBRMaterial('wallaceStylizedBankMat', scene);
   mat.albedoColor = Color3.White();
   mat.metallic = 0.0;
   mat.roughness = Math.max(0.7, initial.roughness);
-  mat.specularIntensity = 0.22;
-  mat.environmentIntensity = 0.34;
+  mat.specularIntensity = 0.26;
+  mat.environmentIntensity = 0.36;
   // Two-sided on creek banks so shoreline walls stay 100% solid from every angle!
   mat.backFaceCulling = false;
   mat.twoSidedLighting = true;
 
-  const plugin = new StylizedBankPlugin(mat);
+  const plugin = new StylizedBankPlugin(mat, detailTex, normalTex);
   plugin.waterLevelY = waterLevelY;
 
   for (const m of bankMeshes) {
@@ -1468,6 +1452,8 @@ export function createStylizedBankMaterial(
       plugin.waterLevelY = y;
     },
     dispose: () => {
+      detailTex.dispose();
+      normalTex.dispose();
       mat.dispose();
     },
   };
@@ -1502,16 +1488,16 @@ export interface BunkerSandSettings {
 }
 
 export const DEFAULT_BUNKER_SAND: BunkerSandSettings = {
-  style: 'tour_raked',
+  style: 'golden_dunes',
   rakeWidthM: 0.44,
-  rakeAngleDeg: 32,
-  rakeDepth: 0.72,
-  sandGrain: 0.76,
-  duneWaves: 0.48,
-  roughness: 0.92,
-  lightHex: '#f8e6bb',
-  shadowHex: '#cba462',
-  accentHex: '#e5c481',
+  rakeAngleDeg: 98,
+  rakeDepth: 0.86,
+  sandGrain: 0.32,
+  duneWaves: 1.0,
+  roughness: 0.96,
+  lightHex: '#f5d38c',
+  shadowHex: '#e0d4be',
+  accentHex: '#ceb69a',
 };
 
 export interface BunkerSandPreset {
@@ -1524,7 +1510,18 @@ export const BUNKER_SAND_PRESETS: BunkerSandPreset[] = [
   {
     id: 'tour_raked',
     label: 'Tour Raked',
-    settings: { ...DEFAULT_BUNKER_SAND },
+    settings: {
+      style: 'tour_raked',
+      rakeWidthM: 0.44,
+      rakeAngleDeg: 32,
+      rakeDepth: 0.72,
+      sandGrain: 0.76,
+      duneWaves: 0.48,
+      roughness: 0.92,
+      lightHex: '#f8e6bb',
+      shadowHex: '#cba462',
+      accentHex: '#e5c481',
+    },
   },
   {
     id: 'alpine_silica',
@@ -1545,18 +1542,7 @@ export const BUNKER_SAND_PRESETS: BunkerSandPreset[] = [
   {
     id: 'golden_dunes',
     label: 'Golden Dunes',
-    settings: {
-      style: 'golden_dunes',
-      rakeWidthM: 0.74,
-      rakeAngleDeg: 18,
-      rakeDepth: 0.82,
-      sandGrain: 0.68,
-      duneWaves: 0.88,
-      roughness: 0.93,
-      lightHex: '#f5d285',
-      shadowHex: '#ba8338',
-      accentHex: '#dea654',
-    },
+    settings: { ...DEFAULT_BUNKER_SAND },
   },
   {
     id: 'warm_coastal',

@@ -42,6 +42,11 @@ import { createAnimatedFlagstick, type AnimatedFlagstickRig } from './animatedFl
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
 import { createCoastalSeaScenery, type CoastalSeaSceneryRig } from './coastalSeaProps';
 import { ContactShadowSystem } from './contactShadows';
+import {
+  bakeCourseMaterialSeamUV2,
+  createCourseSeamBlendController,
+  type CourseSeamBlendController,
+} from './materialSeamBlender';
 import { createMenuFlybyClouds, type MenuFlybyCloudsRig } from './menuFlybyClouds';
 import {
   createPlayerCustomizer,
@@ -164,8 +169,8 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       hdriIntensity: 0.76,
       exposure: 0.96,
       fogDensity: 0.0044,
-      skyCloudScale: 0.62,
-      skyVerticalOffset: 0.13,
+      skyCloudScale: 1.0,
+      skyVerticalOffset: 0.05,
     },
   },
   {
@@ -183,8 +188,8 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       hdriIntensity: 0.68,
       exposure: 1.0,
       fogDensity: 0.0034,
-      skyCloudScale: 0.62,
-      skyVerticalOffset: 0.14,
+      skyCloudScale: 1.0,
+      skyVerticalOffset: 0.05,
     },
   },
   {
@@ -202,8 +207,8 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       hdriIntensity: 0.68,
       exposure: 0.97,
       fogDensity: 0.0042,
-      skyCloudScale: 0.64,
-      skyVerticalOffset: 0.12,
+      skyCloudScale: 1.0,
+      skyVerticalOffset: 0.05,
     },
   },
   {
@@ -221,8 +226,8 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       hdriIntensity: 0.72,
       exposure: 0.99,
       fogDensity: 0.0046,
-      skyCloudScale: 0.64,
-      skyVerticalOffset: 0.11,
+      skyCloudScale: 1.0,
+      skyVerticalOffset: 0.05,
     },
   },
   {
@@ -240,8 +245,8 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
       hdriIntensity: 0.68,
       exposure: 0.96,
       fogDensity: 0.0035,
-      skyCloudScale: 0.62,
-      skyVerticalOffset: 0.13,
+      skyCloudScale: 1.0,
+      skyVerticalOffset: 0.05,
     },
   },
 ];
@@ -280,6 +285,12 @@ export interface CameraSettings {
   puttTargetY: number;
   /** Camera vertical FOV in degrees (34 .. 68) */
   fovDeg: number;
+  /** Pullback camera button: distance pulled backward in metres (1.5 .. 16.0, default 5.0) */
+  pullbackBackM: number;
+  /** Pullback camera button: height lifted upward in metres (0.0 .. 10.0, default 2.0) */
+  pullbackUpM: number;
+  /** Pullback camera button: seconds to stay pulled back before returning (0.5 .. 8.0, default 3.0) */
+  pullbackHoldSec: number;
 }
 
 export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
@@ -291,6 +302,9 @@ export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
   puttHeightM: 1.6,
   puttTargetY: -0.75,
   fovDeg: 45,
+  pullbackBackM: 5.0,
+  pullbackUpM: 2.0,
+  pullbackHoldSec: 3.0,
 };
 
 export interface PostProcessSettings {
@@ -393,6 +407,7 @@ export interface GameHudSnapshot {
   lastTotalM: number;
   lastApexM: number;
   cameraMode: CameraMode;
+  pullbackActive: boolean;
   greenGridVisible: boolean;
   ballGridVisible: boolean;
   muted: boolean;
@@ -448,6 +463,12 @@ interface OccludableProp {
   mesh: AbstractMesh;
   center: Vector3;
   radius: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
 }
 
 export class WallaceCreekEngine {
@@ -487,6 +508,7 @@ export class WallaceCreekEngine {
   private bankMatRig: StylizedBankRig | null = null;
   private bunkerSandRig: StylizedBunkerSandRig | null = null;
   private bunkerFringeRig: StylizedBunkerFringeRig | null = null;
+  private seamBlender: CourseSeamBlendController | null = null;
   private greenTurf: GreenTurfSettings = { ...DEFAULT_GREEN_TURF };
   private teeInnerTurf: GreenTurfSettings = { ...DEFAULT_TEE_INNER_TURF };
   private teeOuterTurf: GreenTurfSettings = { ...DEFAULT_TEE_OUTER_TURF };
@@ -593,6 +615,7 @@ export class WallaceCreekEngine {
 
   // Camera state
   private cameraMode: CameraMode = 'address';
+  private pullbackTimerSec = 0;
   private camPosCurrent = new Vector3(0, 6, 8);
   private camTargetCurrent = new Vector3(0, 0, -40);
   private flyoverTime = 0;
@@ -939,9 +962,26 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  private getSeamPaletteHex() {
+    return {
+      green: this.greenTurf.lightHex,
+      fringe: this.fringeTurf.tintHex,
+      rough: this.roughGrass.tipHex,
+      bank: this.bankMaterial.topHex,
+      bunker: this.bunkerSand.shadowHex,
+      bunker_fringe: this.bunkerFringe.tipHex,
+      tee_outer: this.teeOuterTurf.lightHex,
+    };
+  }
+
+  private syncSeamBlenderPalette(): void {
+    this.seamBlender?.updatePalette(this.getSeamPaletteHex());
+  }
+
   public updateGreenTurf(partial: Partial<GreenTurfSettings>): void {
     this.greenTurf = { ...this.greenTurf, ...partial };
     this.greenTurfRig?.update(this.greenTurf);
+    this.syncSeamBlenderPalette();
     this.pushHudSnapshot(true);
   }
 
@@ -954,36 +994,42 @@ export class WallaceCreekEngine {
   public updateTeeOuterTurf(partial: Partial<GreenTurfSettings>): void {
     this.teeOuterTurf = { ...this.teeOuterTurf, ...partial };
     this.teeOuterTurfRig?.update(this.teeOuterTurf);
+    this.syncSeamBlenderPalette();
     this.pushHudSnapshot(true);
   }
 
   public updateFringeTurf(partial: Partial<FringeTurfSettings>): void {
     this.fringeTurf = { ...this.fringeTurf, ...partial };
     this.fringeTurfRig?.update(this.fringeTurf);
+    this.syncSeamBlenderPalette();
     this.pushHudSnapshot(true);
   }
 
   public updateRoughGrass(partial: Partial<RoughGrassSettings>): void {
     this.roughGrass = { ...this.roughGrass, ...partial };
     this.roughGrassRig?.update(this.roughGrass);
+    this.syncSeamBlenderPalette();
     this.pushHudSnapshot(true);
   }
 
   public updateBankMaterial(partial: Partial<BankMaterialSettings>): void {
     this.bankMaterial = { ...this.bankMaterial, ...partial };
     this.bankMatRig?.update(this.bankMaterial);
+    this.syncSeamBlenderPalette();
     this.pushHudSnapshot(true);
   }
 
   public updateBunkerSand(partial: Partial<BunkerSandSettings>): void {
     this.bunkerSand = { ...this.bunkerSand, ...partial };
     this.bunkerSandRig?.update(this.bunkerSand);
+    this.syncSeamBlenderPalette();
     this.pushHudSnapshot(true);
   }
 
   public updateBunkerFringe(partial: Partial<BunkerFringeSettings>): void {
     this.bunkerFringe = { ...this.bunkerFringe, ...partial };
     this.bunkerFringeRig?.update(this.bunkerFringe);
+    this.syncSeamBlenderPalette();
     this.pushHudSnapshot(true);
   }
 
@@ -1568,8 +1614,9 @@ export class WallaceCreekEngine {
         const w = Math.floor(srcW / ds);
         const h = Math.floor(srcH / ds);
         const rgba = new Uint8Array(w * h * 4);
-        const expGain = preset === 'sunset' ? 1.32 : preset === 'golden' ? 1.22 : preset === 'morning' ? 1.18 : 1.12;
+        const expGain = preset === 'sunset' ? 1.18 : preset === 'golden' ? 1.08 : preset === 'morning' ? 1.02 : 0.94;
         const invGamma = 1 / 2.2;
+        const aces = (x: number) => Math.max(0, Math.min(1, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)));
 
         for (let y = 0; y < h; y++) {
           const sy = y * ds;
@@ -1579,14 +1626,15 @@ export class WallaceCreekEngine {
             const gLin = Math.max(0, floats[p + 1] * expGain);
             const bLin = Math.max(0, floats[p + 2] * expGain);
 
-            const rTm = rLin / (1 + rLin * 0.42);
-            const gTm = gLin / (1 + gLin * 0.42);
-            const bTm = bLin / (1 + bLin * 0.42);
+            // True Filmic ACES curve preserves rich vivid sky-blue saturation AND crisp sunlit cloud contrast!
+            const rTm = aces(rLin);
+            const gTm = aces(gLin);
+            const bTm = aces(bLin);
 
             const o = (y * w + x) * 4;
-            rgba[o] = Math.min(255, Math.round(Math.pow(Math.min(1, rTm), invGamma) * 255));
-            rgba[o + 1] = Math.min(255, Math.round(Math.pow(Math.min(1, gTm), invGamma) * 255));
-            rgba[o + 2] = Math.min(255, Math.round(Math.pow(Math.min(1, bTm), invGamma) * 255));
+            rgba[o] = Math.min(255, Math.round(Math.pow(rTm, invGamma) * 255));
+            rgba[o + 1] = Math.min(255, Math.round(Math.pow(gTm, invGamma) * 255));
+            rgba[o + 2] = Math.min(255, Math.round(Math.pow(bTm, invGamma) * 255));
             rgba[o + 3] = 255;
           }
         }
@@ -1608,8 +1656,8 @@ export class WallaceCreekEngine {
         tex.anisotropicFilteringLevel = this.isMobile ? 2 : 8;
         this.skyDomeTex = tex;
 
-        // Custom Seamless Cloud-Scale & Horizon-Mist-Aware Sky Dome Shader:
-        // Zooms sky dome clouds smoothly around the horizon (u stays 1.0 -> ZERO seam, IBL untouched!)
+        // True 1:1 Unstretched Spherical Equirectangular Sky Dome Shader:
+        // Preserves exact 1:1 UV aspect ratio (ZERO vertical/horizontal stretching!), razor-clear cloud contrast & vivid blue sky!
         if (!Effect.ShadersStore['wallaceSkyDomeVertexShader']) {
           Effect.ShadersStore['wallaceSkyDomeVertexShader'] = `
             precision highp float;
@@ -1634,23 +1682,53 @@ export class WallaceCreekEngine {
             varying vec2 vUv;
             varying vec3 vLocalDir;
             void main() {
-              // Seamless vertical UV zoom & downward sky shift + gentle soft-focus horizon blur right by the sea mountains!
-              float zoomV = clamp(0.5 + (vUv.y - 0.5) * uSkyCloudScale - uSkyVerticalOffset, 0.004, 0.996);
-              vec2 baseUv = vec2(vUv.x, zoomV);
+              // Exact spherical 1:1 equirectangular mapping directly from unit sphere direction (ZERO UV stretching!)
+              vec3 d = normalize(vLocalDir);
+              float azim = atan(d.z, d.x);
+              float elevAngle = asin(clamp(d.y, -1.0, 1.0));
+              // Optional gentle uniform elevation offset (keeps clouds 1:1 undistorted!)
+              float shiftedElev = clamp(elevAngle + uSkyVerticalOffset * 0.42, -1.55, 1.55);
+              // Uniform isotropic zoom only when user explicitly scales below 1.0 (default 1.0 = exact native 1:1!)
+              float u = fract(azim / 6.2831853 + 0.5);
+              float v = clamp(0.5 - (shiftedElev / 3.14159265) * uSkyCloudScale, 0.004, 0.996);
+              vec2 baseUv = vec2(u, v);
+
               vec3 sky = texture2D(uSkyTex, baseUv).rgb;
-              float elev = vLocalDir.y;
-              // Soft cinematic horizon blur right behind the distant sea mountains (0.01ms 5-tap blur band!)
-              float softHorizonMask = 1.0 - smoothstep(-0.02, 0.16, elev);
+              float elev = d.y;
+
+              // Crisp micro-clarity sharpening on clouds above the sea horizon (makes clouds look razor-clear!)
+              float aboveHoriz = smoothstep(0.03, 0.14, elev);
+              if (aboveHoriz > 0.01) {
+                vec2 sOff = vec2(0.0012, 0.0018);
+                vec3 sAvg = (
+                  texture2D(uSkyTex, vec2(fract(baseUv.x + sOff.x), baseUv.y)).rgb +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x - sOff.x), baseUv.y)).rgb +
+                  texture2D(uSkyTex, vec2(baseUv.x, clamp(baseUv.y + sOff.y, 0.004, 0.996))).rgb +
+                  texture2D(uSkyTex, vec2(baseUv.x, clamp(baseUv.y - sOff.y, 0.004, 0.996))).rgb
+                ) * 0.25;
+                sky = clamp(sky + (sky - sAvg) * (0.48 * aboveHoriz), vec3(0.0), vec3(1.0));
+              }
+
+              // Vivid azure sky blue & crisp sunlit cloud contrast (deepens clear blue sky while keeping clouds bright white!)
+              float lum = dot(sky, vec3(0.299, 0.587, 0.114));
+              float blueMask = clamp((sky.b - sky.r) * 2.8, 0.0, 1.0);
+              float satBoost = 1.18 + 0.26 * blueMask;
+              sky = clamp(mix(vec3(lum), sky, satBoost), vec3(0.0), vec3(1.0));
+              // Gentle S-curve clarity lift: crisp sculpted cloud shadows & vivid rich blue sky!
+              sky = mix(sky, pow(max(sky, vec3(0.001)), vec3(1.08)), 0.65);
+
+              // Subtle low horizon mist blur hugging ONLY right at the back sea mountain waterline (never smears clouds above!)
+              float softHorizonMask = 1.0 - smoothstep(-0.01, 0.068, elev);
               if (softHorizonMask > 0.01) {
-                vec2 blurOff = vec2(0.006, 0.0045) * softHorizonMask;
+                vec2 blurOff = vec2(0.004, 0.003) * softHorizonMask;
                 vec3 skyBlur = (
-                  sky * 0.32 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.17 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.17 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.17 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.17
+                  sky * 0.4 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.15 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.15 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.15 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.15
                 );
-                sky = mix(sky, mix(skyBlur, uFogColor, 0.28), softHorizonMask * 0.82);
+                sky = mix(sky, mix(skyBlur, uFogColor, 0.22), softHorizonMask * 0.52);
               }
               if (uFogStrength > 0.001) {
                 float horizonBand = 1.0 - smoothstep(-0.04, 0.34 + uFogStrength * 0.28, elev);
@@ -1991,14 +2069,30 @@ export class WallaceCreekEngine {
             } else {
               mesh.isPickable = false;
             }
-            // Register all trees, bushes, rocks, logs & props for AAA camera sightline fade-through!
+            // Register ONLY tall sightline-blocking obstacles (trees, pines, big boulders — NEVER low tee marker logs or stumps!)
             if (!isSkyCloud && !isDistantMountain) {
               const bs = mesh.getBoundingInfo().boundingSphere;
-              if (bs.radiusWorld > 0.25 && bs.radiusWorld < 24) {
+              const bb = mesh.getBoundingInfo().boundingBox;
+              const sizeY = bb.maximumWorld.y - bb.minimumWorld.y;
+              const propMatLower = matName.toLowerCase();
+              const isLowGroundProp =
+                propMatLower.includes('material.001') ||
+                propMatLower.includes('material.005') ||
+                propMatLower.includes('material.081') ||
+                propMatLower.includes('material.017') ||
+                lowerName.includes('tee_marker') ||
+                sizeY < 1.25;
+              if (!isLowGroundProp && bs.radiusWorld > 0.45 && bs.radiusWorld < 24) {
                 this.occludableProps.push({
                   mesh,
                   center: bs.centerWorld.clone(),
                   radius: bs.radiusWorld,
+                  minX: bb.minimumWorld.x,
+                  maxX: bb.maximumWorld.x,
+                  minY: bb.minimumWorld.y,
+                  maxY: bb.maximumWorld.y,
+                  minZ: bb.minimumWorld.z,
+                  maxZ: bb.maximumWorld.z,
                 });
               }
             }
@@ -2081,7 +2175,18 @@ export class WallaceCreekEngine {
         }
       }
 
-      // Build Parametric Mown Putting Green, Inner/Outer Tee Boxes, 1K Fringe, Stylized Rough Grass & Creek Bank PBR!
+      // Bake zero-runtime-cost symmetric organic seam blending across EVERY touching course material boundary!
+      bakeCourseMaterialSeamUV2({
+        green: greenMeshes,
+        fringe: fringeMeshes,
+        rough: roughMeshes,
+        bank: bankMeshes,
+        bunker: bunkerMeshes,
+        bunker_fringe: bunkerFringeMeshes,
+        tee_outer: teeOuterMeshes,
+      });
+
+      // Build Parametric Mown Putting Green, Inner/Outer Tee Boxes, 1K Fringe, Stylized Rough Grass, Creek Bank, Bunker & Bunker Lip PBR!
       if (greenMeshes.length > 0) {
         this.greenTurfRig?.dispose();
         this.greenTurfRig = createParametricGreenMaterial(this.scene, greenMeshes, this.greenTurf, 'green');
@@ -2114,6 +2219,16 @@ export class WallaceCreekEngine {
         this.bunkerFringeRig?.dispose();
         this.bunkerFringeRig = createStylizedBunkerFringeMaterial(this.scene, bunkerFringeMeshes, this.bunkerFringe);
       }
+
+      // Attach live symmetric GPU organic seam-feathering plugin to all 7 course boundary materials!
+      this.seamBlender = createCourseSeamBlendController(this.getSeamPaletteHex());
+      this.seamBlender.attachMaterial(this.greenTurfRig?.material);
+      this.seamBlender.attachMaterial(this.fringeTurfRig?.material);
+      this.seamBlender.attachMaterial(this.roughGrassRig?.material);
+      this.seamBlender.attachMaterial(this.bankMatRig?.material);
+      this.seamBlender.attachMaterial(this.bunkerSandRig?.material);
+      this.seamBlender.attachMaterial(this.bunkerFringeRig?.material);
+      this.seamBlender.attachMaterial(this.teeOuterTurfRig?.material);
 
       // Spawn faceted grey coastal sea rocks & dreamy soft horizon mist veil around the back sea mountains!
       // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
@@ -2605,10 +2720,74 @@ export class WallaceCreekEngine {
         m.refreshBoundingInfo({});
       }
 
-      // Sync cached sightline occluder centers for moved meshes
+      // Sync cached sightline occluder bounds for moved meshes
       for (const occ of this.occludableProps) {
         if (grp.allMeshes.includes(occ.mesh)) {
           occ.center.y += deltaWorldY;
+          occ.minY += deltaWorldY;
+          occ.maxY += deltaWorldY;
+        }
+      }
+    }
+
+    // Also ground every individual bush, shrub, grass tuft, tree stump & fallen log so NONE float on slopes!
+    const isGroundPropMat = (matLower: string) =>
+      matLower.includes('material.027') ||
+      matLower.includes('material.033') ||
+      matLower.includes('material.052') ||
+      matLower.includes('material.017') ||
+      matLower.includes('material.005') ||
+      matLower.includes('material.081');
+
+    for (const mesh of meshes) {
+      if (!mesh.isVisible || !mesh.isEnabled() || mesh.getTotalVertices() < 6) continue;
+      const matLower = (mesh.material?.name ?? '').toLowerCase();
+      if (!isGroundPropMat(matLower)) continue;
+
+      mesh.computeWorldMatrix(true);
+      const bb = mesh.getBoundingInfo().boundingBox;
+      const spanX = bb.maximumWorld.x - bb.minimumWorld.x;
+      const spanZ = bb.maximumWorld.z - bb.minimumWorld.z;
+      if (spanX > 8.0 || spanZ > 8.0) continue;
+
+      const cx = bb.centerWorld.x;
+      const cz = bb.centerWorld.z;
+      const minY = bb.minimumWorld.y;
+      const rX = Math.max(0.2, spanX * 0.38);
+      const rZ = Math.max(0.2, spanZ * 0.38);
+
+      const probes = [
+        this.sampleTerrain(cx, cz, minY + 5),
+        this.sampleTerrain(cx + rX, cz, minY + 5),
+        this.sampleTerrain(cx - rX, cz, minY + 5),
+        this.sampleTerrain(cx, cz + rZ, minY + 5),
+        this.sampleTerrain(cx, cz - rZ, minY + 5),
+      ].filter((s) => s.hit && s.surface !== 'water');
+
+      if (probes.length === 0) continue;
+      const lowestGroundY = Math.min(...probes.map((p) => p.y));
+      // Sink bushes/shrubs/stumps slightly into downhill terrain so they sit firmly grounded (zero hover!)
+      const sinkM = matLower.includes('material.017') ? 0.08 : 0.16;
+      const deltaWorldY = lowestGroundY - sinkM - minY;
+      if (deltaWorldY >= -0.015 || deltaWorldY < -3.0) continue;
+
+      mesh.unfreezeWorldMatrix();
+      if (mesh.parent) {
+        mesh.parent.computeWorldMatrix(true);
+        const invParent = mesh.parent.getWorldMatrix().clone().invert();
+        const localDelta = Vector3.TransformNormal(new Vector3(0, deltaWorldY, 0), invParent);
+        mesh.position.addInPlace(localDelta);
+      } else {
+        mesh.position.y += deltaWorldY;
+      }
+      mesh.computeWorldMatrix(true);
+      mesh.refreshBoundingInfo({});
+
+      for (const occ of this.occludableProps) {
+        if (occ.mesh === mesh) {
+          occ.center.y += deltaWorldY;
+          occ.minY += deltaWorldY;
+          occ.maxY += deltaWorldY;
         }
       }
     }
@@ -3307,6 +3486,7 @@ export class WallaceCreekEngine {
 
     if (this.phase === 'aiming') {
       // CLICK 1: Start backswing & seamless power gauge sweep rightward from SWEET_U!
+      this.pullbackTimerSec = 0;
       this.phase = 'backswing';
       this.directionArrowRoot.setEnabled(false);
       this.heightArrowRoot.setEnabled(false);
@@ -3510,6 +3690,23 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  public toggleCameraPullback(): void {
+    if (!this.isInSetupPhase()) return;
+    if (this.pullbackTimerSec > 0) {
+      this.pullbackTimerSec = 0;
+      golfAudio.playUiClick(470);
+    } else {
+      // Ensure we are on address or putting camera so pullback zooms smoothly straight out from shot view!
+      if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect') {
+        const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
+        this.cameraMode = isPutt ? 'putting' : 'address';
+      }
+      this.pullbackTimerSec = Math.max(0.5, this.cameraSettings.pullbackHoldSec);
+      golfAudio.playUiClick(620);
+    }
+    this.pushHudSnapshot(true);
+  }
+
   public toggleCameraScout(): void {
     if (!this.isInSetupPhase()) return;
     golfAudio.playUiClick(520);
@@ -3612,6 +3809,13 @@ export class WallaceCreekEngine {
       this.flagNode.position.y = this.flagBasePos.y + lift;
     }
 
+    if (this.pullbackTimerSec > 0) {
+      this.pullbackTimerSec = Math.max(0, this.pullbackTimerSec - dt);
+      if (this.pullbackTimerSec === 0) {
+        this.pushHudSnapshot(true);
+      }
+    }
+
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
       if (this.bannerTimer <= 0 && this.phase !== 'holed') {
@@ -3661,6 +3865,14 @@ export class WallaceCreekEngine {
   }
 
   private tickMenu(dt: number): void {
+    // Ensure any trees/boulders clipped during a prior tight rough shot are 100% visible in the menu panorama!
+    for (let i = 0; i < this.occludableProps.length; i++) {
+      const m = this.occludableProps[i].mesh;
+      if (!m.isVisible || m.visibility < 1) {
+        m.isVisible = true;
+        m.visibility = 1;
+      }
+    }
     // Gentle scenic alpine panorama overlooking Hole 1 valley, creek, bridge & green
     const idleWaggle = MIXAMO_T_ADDRESS + (Math.sin(this.elapsedTotal * 1.4) * 0.5 + 0.5) * 0.025;
     this.scrubGolferToSeconds(idleWaggle);
@@ -4095,8 +4307,10 @@ export class WallaceCreekEngine {
     if (this.cameraMode === 'putting') {
       const cs = this.cameraSettings;
       const isShortLand = this.canvas.clientHeight <= 520 && this.canvas.clientWidth > this.canvas.clientHeight;
-      const pBack = cs.puttBackDist + (isShortLand ? 0.5 : 0);
-      const pHeight = cs.puttHeightM + (isShortLand ? 0.15 : 0);
+      const pullBack = this.pullbackTimerSec > 0 ? cs.pullbackBackM : 0;
+      const pullUp = this.pullbackTimerSec > 0 ? cs.pullbackUpM : 0;
+      const pBack = cs.puttBackDist + (isShortLand ? 0.5 : 0) + pullBack;
+      const pHeight = cs.puttHeightM + (isShortLand ? 0.15 : 0) + pullUp;
       const pTargetY = cs.puttTargetY - (isShortLand ? 0.25 : 0);
       const pos = this.ballState.pos.subtract(dir.scale(pBack)).add(new Vector3(0, pHeight, 0));
       const target = this.ballState.pos.add(dir.scale(6.8)).add(new Vector3(0, pTargetY, 0));
@@ -4112,8 +4326,10 @@ export class WallaceCreekEngine {
 
     const cs = this.cameraSettings;
     const isShortLand = this.canvas.clientHeight <= 520 && this.canvas.clientWidth > this.canvas.clientHeight;
-    const backDist = cs.shotBackDist + (isShortLand ? 0.9 : 0);
-    const upDist = cs.shotHeightM + (isShortLand ? 0.25 : 0);
+    const pullBack = this.pullbackTimerSec > 0 ? cs.pullbackBackM : 0;
+    const pullUp = this.pullbackTimerSec > 0 ? cs.pullbackUpM : 0;
+    const backDist = cs.shotBackDist + (isShortLand ? 0.9 : 0) + pullBack;
+    const upDist = cs.shotHeightM + (isShortLand ? 0.25 : 0) + pullUp;
     const targetY = cs.shotTargetY - (isShortLand ? 0.55 : 0);
     const pos = this.ballState.pos
       .subtract(viewDir.scale(backDist))
@@ -4156,52 +4372,76 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * AAA Sightline Obstacle Fade-Through:
-   * Smoothly fades trees, leaves, rocks, or logs blocking the line of sight between the camera
-   * and the golf ball so the player ALWAYS has a crystal-clear unobstructed view of the ball!
+   * Bulletproof AAA Camera Sightline Obstacle Clipping:
+   * Uses exact 3D Ray-vs-AABB intersection (camera -> golfer/ball) PLUS a 2.35m camera lens clearance
+   * guard so ANY pine tree, branch, or boulder blocking the camera or hugging the lens is cleanly clipped out,
+   * while peripheral side trees outside the golfer's sightline remain 100% solid!
    */
   private updateCameraObstacleFade(dt: number, focusPos: Vector3): void {
     const props = this.occludableProps;
     if (props.length === 0) return;
 
     const camPos = this.camera.position;
-    const segX = focusPos.x - camPos.x;
-    const segY = focusPos.y + 0.55 - camPos.y;
-    const segZ = focusPos.z - camPos.z;
+    const goalX = focusPos.x;
+    const goalY = focusPos.y + 0.9;
+    const goalZ = focusPos.z;
+    const segX = goalX - camPos.x;
+    const segY = goalY - camPos.y;
+    const segZ = goalZ - camPos.z;
     const segLenSq = segX * segX + segY * segY + segZ * segZ;
     if (segLenSq < 0.25) return;
-    const invSegLenSq = 1 / segLenSq;
-    const fadeRate = Math.min(1, dt * 10);
+
+    const invDx = Math.abs(segX) > 1e-5 ? 1 / segX : 1e9;
+    const invDy = Math.abs(segY) > 1e-5 ? 1 / segY : 1e9;
+    const invDz = Math.abs(segZ) > 1e-5 ? 1 / segZ : 1e9;
+    const fadeRate = Math.min(1, dt * 14);
+    const pad = 0.45;
+    const lensClearSq = 2.35 * 2.35;
 
     for (let i = 0; i < props.length; i++) {
       const p = props[i];
-      const cx = p.center.x - camPos.x;
-      const cy = p.center.y - camPos.y;
-      const cz = p.center.z - camPos.z;
-      const t = (cx * segX + cy * segY + cz * segZ) * invSegLenSq;
+      let blocked = false;
 
-      let targetVis = 1.0;
-      // Only fade props situated DIRECTLY between camera and ball in the center sightline (never side trees!)
-      if (t > 0.1 && t < 0.95) {
-        const px = camPos.x + segX * t;
-        const py = camPos.y + segY * t;
-        const pz = camPos.z + segZ * t;
-        const dx = p.center.x - px;
-        const dy = p.center.y - py;
-        const dz = p.center.z - pz;
-        const distSq = dx * dx + dy * dy + dz * dz;
-        // Tight center-corridor radius prevents large peripheral trees on the left/right edges from turning translucent!
-        const threshold = Math.min(1.55, p.radius * 0.52 + 0.35);
-        if (distSq < threshold * threshold) {
-          targetVis = 0.15;
+      // 1. Camera Lens Proximity Guard: clip ANY tree/boulder intruding within 2.35m of camera lens!
+      const cx = Math.max(p.minX, Math.min(camPos.x, p.maxX));
+      const cy = Math.max(p.minY, Math.min(camPos.y, p.maxY));
+      const cz = Math.max(p.minZ, Math.min(camPos.z, p.maxZ));
+      const dLensSq =
+        (camPos.x - cx) * (camPos.x - cx) +
+        (camPos.y - cy) * (camPos.y - cy) +
+        (camPos.z - cz) * (camPos.z - cz);
+      if (dLensSq < lensClearSq) {
+        blocked = true;
+      } else {
+        // 2. Exact 3D Slab Ray-vs-AABB intersection along segment camera -> golfer/ball (t in [0.02..0.92])
+        const tx1 = (p.minX - pad - camPos.x) * invDx;
+        const tx2 = (p.maxX + pad - camPos.x) * invDx;
+        let tmin = Math.min(tx1, tx2);
+        let tmax = Math.max(tx1, tx2);
+
+        const ty1 = (p.minY - pad - camPos.y) * invDy;
+        const ty2 = (p.maxY + pad - camPos.y) * invDy;
+        tmin = Math.max(tmin, Math.min(ty1, ty2));
+        tmax = Math.min(tmax, Math.max(ty1, ty2));
+
+        const tz1 = (p.minZ - pad - camPos.z) * invDz;
+        const tz2 = (p.maxZ + pad - camPos.z) * invDz;
+        tmin = Math.max(tmin, Math.min(tz1, tz2));
+        tmax = Math.min(tmax, Math.max(tz1, tz2));
+
+        if (tmax >= Math.max(0.02, tmin) && tmin <= 0.92) {
+          blocked = true;
         }
       }
 
-      if (Math.abs(p.mesh.visibility - targetVis) > 0.01) {
+      const targetVis = blocked ? 0.0 : 1.0;
+      if (Math.abs(p.mesh.visibility - targetVis) > 0.015) {
         p.mesh.visibility += (targetVis - p.mesh.visibility) * fadeRate;
       } else {
         p.mesh.visibility = targetVis;
       }
+      // Fully clip blocked opaque trees/boulders cleanly out of view, and restore immediately when clear!
+      p.mesh.isVisible = p.mesh.visibility > 0.06;
     }
   }
 
@@ -4560,6 +4800,7 @@ export class WallaceCreekEngine {
       lastTotalM: this.ballState.totalDistM,
       lastApexM: this.ballState.apexM,
       cameraMode: this.cameraMode,
+      pullbackActive: this.pullbackTimerSec > 0,
       greenGridVisible: this.greenGrid.isVisible(),
       ballGridVisible: this.ballGridVisible && this.greenGrid.areBeadsVisible(),
       muted: golfAudio.muted,

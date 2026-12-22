@@ -126,10 +126,10 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
     input.lie === 'bunker' && (input.club.id === 'SW' || input.club.id === 'LW') ? 1.28 : 1.0;
 
   if (input.club.category === 'putter') {
-    // Calibrated putting distance formula: v = sqrt(2 * mu * g * dist), max 32m at 100% power on Stimp 10.5 green
-    const targetPuttDist = input.club.totalM * Math.pow(power, 1.38);
+    // Calibrated gentler putting distance curve (max ~25m at 100% power with wider low/mid-power touch control!)
+    const targetPuttDist = input.club.totalM * 0.78 * Math.pow(power, 1.48);
     const muGreen = SURFACE_PHYSICS.green.rollingFriction;
-    const puttSpeed = Math.sqrt(2 * muGreen * GRAVITY * Math.max(0.25, targetPuttDist));
+    const puttSpeed = Math.sqrt(2 * muGreen * GRAVITY * Math.max(0.22, targetPuttDist));
     // Slight push/pull from Click-3 accuracy miss (±4.5°)
     const yawRad = acc * (4.5 * Math.PI) / 180;
     const cosY = Math.cos(yawRad);
@@ -371,8 +371,13 @@ export function stepGolfBall(
           // High-trajectory landings on receptive greens/fringe absorb bounce & stick cleanly!
           const isGreenOrFringe = ground.surface === 'green' || ground.surface === 'fringe';
           const highTrajStick = isGreenOrFringe ? Math.max(0, (steepness - 0.48) / 0.45) : 0;
-          const effectiveRestitution = prof.restitution * (1.0 - highTrajStick * 0.56);
-          const effectiveTangRet = prof.tangentRetention * (1.0 - highTrajStick * 0.48);
+          const distFromStartM = Math.hypot(state.pos.x - state.startPos.x, state.pos.z - state.startPos.z);
+          // Approach & pitch shots landing on the green from >= 20m bite & stop much quicker!
+          const approachGreenCheck = ground.surface === 'green' && distFromStartM >= 20;
+          const effectiveRestitution =
+            prof.restitution * (1.0 - highTrajStick * 0.56) * (approachGreenCheck ? 0.68 : 1.0);
+          const effectiveTangRet =
+            prof.tangentRetention * (1.0 - highTrajStick * 0.48) * (approachGreenCheck ? 0.66 : 1.0);
 
           // Spin-check / bite + authentic PGA zip-back on receptive greens & fairways after 1st bounce!
           const tangLen = vTang.length();
@@ -381,8 +386,9 @@ export function stepGolfBall(
             const rightAxis = Vector3.Cross(n, vTang).normalize();
             const backspinAmt = Math.max(0, -Vector3.Dot(state.spinRadS, rightAxis));
             const userSpinBoost = state.userBackspin01 > 0 && state.bounceCount <= 1 ? 1 + state.userBackspin01 * 0.95 : 1;
+            const approachSpinBoost = approachGreenCheck ? 1.28 : 1.0;
             const rawImpulse =
-              backspinAmt * BALL_RADIUS_M * (0.16 + highTrajStick * 0.14) * prof.spinBite * userSpinBoost;
+              backspinAmt * BALL_RADIUS_M * (0.16 + highTrajStick * 0.14) * prof.spinBite * userSpinBoost * approachSpinBoost;
 
             // Allow strong user-dialed backspin on greens/fringe/fairway to actually zip backward (screwback)!
             const allowZipBack =
@@ -453,8 +459,10 @@ export function stepGolfBall(
       state.vel.addInPlace(gSlope.scale(rollingSlopeFactor * h));
 
       // Apply surface rolling resistance opposing velocity
+      // Approach/pitch shots that flew >= 20m into a receptive green settle quicker (putts stay smooth Stimp 11.5!)
+      const approachGreenRollDrag = ground.surface === 'green' && state.carryM >= 20 ? 1.95 : 1.0;
       const spd = state.vel.length();
-      const fricDecel = prof.rollingFriction * GRAVITY * Math.max(0.3, n.y);
+      const fricDecel = prof.rollingFriction * approachGreenRollDrag * GRAVITY * Math.max(0.3, n.y);
       if (spd > 1e-4) {
         const drop = fricDecel * h;
         if (drop >= spd && gSlope.length() * rollingSlopeFactor < fricDecel * 1.05) {

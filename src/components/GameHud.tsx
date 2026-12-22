@@ -23,6 +23,7 @@ import {
   VolumeX,
   Wind,
   X,
+  ZoomOut,
 } from 'lucide-react';
 import { SURFACE_PHYSICS, WALLACE_CREEK_COURSE } from '../golf/courseManifest';
 import type { GamepadStatusInfo } from '../golf/gamepadController';
@@ -69,6 +70,7 @@ interface GameHudProps {
   onCycleClub: (delta: number) => void;
   onSetShotShape: (shape: 'low' | 'standard' | 'high') => void;
   onToggleScout: () => void;
+  onTogglePullback: () => void;
   onToggleFlyover: () => void;
   onToggleGreenGrid: () => void;
   onToggleBallGrid: () => void;
@@ -153,6 +155,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onCycleClub,
   onSetShotShape,
   onToggleScout,
+  onTogglePullback,
   onToggleFlyover,
   onToggleGreenGrid,
   onToggleBallGrid,
@@ -204,6 +207,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     backspinEligible,
     backspinWindowActive,
     cameraMode,
+    pullbackActive,
     greenGridVisible,
     ballGridVisible,
     muted,
@@ -492,6 +496,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                       : 'w-6 h-6 sm:w-6.5 sm:h-6.5 lg:w-7 lg:h-7';
                     return (
                       <div className={`flex items-center ${vp.isShortLandscape ? 'gap-1.5' : 'gap-2'}`}>
+                        <button
+                          onClick={onTogglePullback}
+                          className={`${topBtnCls} flex items-center justify-center cursor-pointer transition text-white ${
+                            pullbackActive ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
+                          }`}
+                          title="Camera Pullback View (-5m back, +2m up for 3s)"
+                        >
+                          <ZoomOut className={topIconCls} strokeWidth={2.35} />
+                        </button>
                         <button
                           onClick={onToggleFlyover}
                           className={`${topBtnCls} flex items-center justify-center cursor-pointer transition text-white ${

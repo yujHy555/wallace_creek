@@ -2705,6 +2705,60 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   />
                 </label>
               </div>
+
+              {/* Camera Pullback Icon Settings (-5m back, +2m up, 3s hold default!) */}
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-amber-300/35 space-y-2.5">
+                <div className="text-[10px] font-black text-amber-300 uppercase">
+                  PULLBACK CAMERA BUTTON
+                </div>
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Pullback Distance Back</span>
+                    <span>{cameraSettings.pullbackBackM.toFixed(1)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.5}
+                    max={16.0}
+                    step={0.5}
+                    value={cameraSettings.pullbackBackM}
+                    onChange={(e) => onUpdateCameraSettings({ pullbackBackM: Number(e.target.value) })}
+                    className="w-full accent-amber-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Pullback Height Up</span>
+                    <span>{cameraSettings.pullbackUpM.toFixed(1)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.0}
+                    max={10.0}
+                    step={0.2}
+                    value={cameraSettings.pullbackUpM}
+                    onChange={(e) => onUpdateCameraSettings({ pullbackUpM: Number(e.target.value) })}
+                    className="w-full accent-amber-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Pullback Hold Duration</span>
+                    <span>{cameraSettings.pullbackHoldSec.toFixed(1)} s</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={8.0}
+                    step={0.5}
+                    value={cameraSettings.pullbackHoldSec}
+                    onChange={(e) => onUpdateCameraSettings({ pullbackHoldSec: Number(e.target.value) })}
+                    className="w-full accent-amber-400 cursor-pointer"
+                  />
+                </label>
+              </div>
             </div>
           )}
         </div>
