@@ -45,6 +45,10 @@ import { ContactShadowSystem } from './contactShadows';
 import { createDistantBirdFlocks, type DistantBirdFlocksRig } from './distantBirdFlocks';
 import { createFlyingGolfTee, type FlyingGolfTeeRig } from './flyingGolfTee';
 import {
+  createHazardStakesAndDropZone,
+  type HazardStakesAndDropZoneRig,
+} from './hazardStakesAndDropZone';
+import {
   bakeCourseMaterialSeamUV2,
   createCourseSeamBlendController,
   type CourseSeamBlendController,
@@ -634,6 +638,8 @@ export class WallaceCreekEngine {
   private flagNode: TransformNode | AbstractMesh | null = null;
   private animatedFlagstick: AnimatedFlagstickRig | null = null;
   private pineForestScatter: PineForestScatterRig | null = null;
+  private hazardStakesAndDropZone: HazardStakesAndDropZoneRig | null = null;
+  private pendingWaterDropZone = false;
   private flagBasePos = Vector3.Zero();
   private golferPivot: TransformNode | null = null;
   private golferStanceOffsetLocal = new Vector3(-0.6, 0, 0.48);
@@ -3070,12 +3076,27 @@ export class WallaceCreekEngine {
         );
       }
 
-      // Yield briefly before pine scatter & contact-shadow raycast bakes so main thread stays responsive
+      // Yield briefly before hazard stakes/drop zone, pine scatter & contact-shadow raycast bakes
       await this.yieldToBrowser();
       if (this.disposed) return;
 
+      // Build Stylized Low-Poly Red Wooden Hazard Stakes (every 15m around water hazards) + Animated Dotted Drop Zone next to bunker!
+      this.hazardStakesAndDropZone?.dispose();
+      this.hazardStakesAndDropZone = createHazardStakesAndDropZone(
+        this.scene,
+        result.meshes,
+        bunkerMeshes,
+        this.teePos,
+        this.pinPos,
+        this.waterLevelY,
+        this.sampleTerrain,
+        (x, z) => this.sampleLandHeightY(x, z),
+        this.coastalSeaScenery?.rockFootprints ?? [],
+        this.shadowGen,
+      );
+
       // Scatter lush spatially-chunked ThinInstance pine forest across the open right-side rough hillside
-      // (per-chunk hardware camera frustum culling -> off-screen chunks cost ZERO GPU processing!)
+      // (keep Drop Zone & pitch sightline cleanly clear of scattered pines!)
       this.pineForestScatter?.dispose();
       this.pineForestScatter = createChunkedPineForestScatter(
         this.scene,
@@ -3085,6 +3106,15 @@ export class WallaceCreekEngine {
         this.sampleTerrain,
         this.shadowGen,
         this.isMobile,
+        this.hazardStakesAndDropZone
+          ? [
+              {
+                x: this.hazardStakesAndDropZone.dropZonePos.x,
+                z: this.hazardStakesAndDropZone.dropZonePos.z,
+                radius: 6.8,
+              },
+            ]
+          : [],
       );
 
       // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, scattered pine, bush, rock, log, HOLE 7 & flag!
@@ -5195,6 +5225,7 @@ export class WallaceCreekEngine {
     this.turfImpactFx.update(dt, this.sunLight.direction, this.camera.position, this.getWindVecXZ());
     this.flyingGolfTee.update(dt, this.sampleTerrain);
     this.roughGrassRig?.tick(this.elapsedTotal);
+    this.hazardStakesAndDropZone?.update(this.elapsedTotal);
     if (this.glowArrowShaderMat) {
       this.glowArrowShaderMat.setFloat('uTime', this.elapsedTotal);
     }
@@ -5736,6 +5767,7 @@ export class WallaceCreekEngine {
     }
 
     if (events.waterHazard || this.ballState.outOfBounds) {
+      let useDropZone = false;
       if (events.waterHazard) {
         const splashPos = events.bounced?.pos ?? new Vector3(this.ballState.pos.x, this.waterLevelY, this.ballState.pos.z);
         this.waterSplashPos = splashPos.clone();
@@ -5744,16 +5776,35 @@ export class WallaceCreekEngine {
         this.ballState.pos.y = this.waterLevelY - 0.5;
         this.golfBallMesh.position.copyFrom(this.ballState.pos);
         this.golfBallMesh.isVisible = false;
+
+        // USGA / R&A Rule 17 + Local Rule Dropping Zone:
+        // Use the designated Drop Zone next to the bunker whenever the ball crossed into the water hazard
+        // near/past the Drop Zone line (or rolled off the island green into the water — no nearer the hole!).
+        // Shots splashed way short in the front valley creek re-hit from the previous lie (stroke & distance).
+        const dz = this.hazardStakesAndDropZone;
+        if (dz) {
+          const distSplashToPin = Math.hypot(splashPos.x - this.pinPos.x, splashPos.z - this.pinPos.z);
+          const distDropToPin = Math.hypot(dz.dropZonePos.x - this.pinPos.x, dz.dropZonePos.z - this.pinPos.z);
+          useDropZone = distSplashToPin <= distDropToPin + 18.0;
+          if (useDropZone) {
+            dz.triggerDropHighlight();
+          }
+        }
       }
+      this.pendingWaterDropZone = useDropZone;
       this.phase = 'settling';
       this.settleTimer = 1.65;
       this.strokeNumber += 1; // +1 penalty stroke
       this.banner = {
-        title: events.waterHazard ? 'WATER HAZARD!' : 'OUT OF BOUNDS!',
-        subtitle: '+1 Penalty Stroke — Re-hitting from previous lie',
+        title: events.waterHazard ? (useDropZone ? 'WATER HAZARD — DROP ZONE' : 'WATER HAZARD!') : 'OUT OF BOUNDS!',
+        subtitle: events.waterHazard
+          ? useDropZone
+            ? '+1 Penalty Stroke · Dropped in Drop Zone (Rule 17)'
+            : '+1 Penalty Stroke · Re-hitting from previous lie (Rule 17)'
+          : '+1 Penalty Stroke · Re-hitting from previous lie (Rule 18)',
         accent: 'red',
       };
-      this.bannerTimer = 2.6;
+      this.bannerTimer = 2.8;
       this.pushHudSnapshot(true);
       return;
     }
@@ -5792,7 +5843,24 @@ export class WallaceCreekEngine {
     this.updateFlightCamera(dt);
 
     if (this.settleTimer <= 0) {
-      if (this.ballState.inWater || this.ballState.outOfBounds) {
+      if (this.ballState.inWater && this.pendingWaterDropZone && this.hazardStakesAndDropZone) {
+        const dz = this.hazardStakesAndDropZone;
+        // Natural slight drop scatter inside the dotted Drop Zone, strictly grounded on rough turf
+        const ang = Math.random() * Math.PI * 2;
+        const rad = Math.random() * 0.45;
+        const dx = dz.dropZonePos.x + Math.cos(ang) * rad;
+        const dzCoord = dz.dropZonePos.z + Math.sin(ang) * rad;
+        const gDrop = this.sampleTerrain(dx, dzCoord, dz.dropZonePos.y + 4.0);
+        const dropPos = new Vector3(
+          dx,
+          (gDrop.hit ? gDrop.y : dz.dropZonePos.y) + BALL_RADIUS_M,
+          dzCoord,
+        );
+        this.ballState = createIdleBallState(dropPos, 'rough');
+        dz.triggerDropHighlight();
+        this.pendingWaterDropZone = false;
+      } else if (this.ballState.inWater || this.ballState.outOfBounds) {
+        this.pendingWaterDropZone = false;
         this.ballState = createIdleBallState(this.lastSafePos, this.lastSafeLie);
       }
       this.strokeNumber += 1;
@@ -6703,6 +6771,7 @@ export class WallaceCreekEngine {
     this.coastalSeaScenery?.dispose();
     this.distantBirdFlocks?.dispose();
     this.pineForestScatter?.dispose();
+    this.hazardStakesAndDropZone?.dispose();
     this.materialInspector.dispose();
     this.stylizedWater?.dispose();
     this.lensFlareSystem?.dispose();

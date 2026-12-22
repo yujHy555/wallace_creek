@@ -143,6 +143,7 @@ export function createChunkedPineForestScatter(
   sampleTerrain: (x: number, z: number, refY?: number) => TerrainSample,
   shadowGen: ShadowGenerator | null,
   isMobile: boolean,
+  excludeZones: Array<{ x: number; z: number; radius: number }> = [],
 ): PineForestScatterRig {
   const empty: PineForestScatterRig = {
     meshes: [],
@@ -324,10 +325,19 @@ export function createChunkedPineForestScatter(
       const x = teePos.x + fwd.x * alongM + right.x * sideM;
       const z = teePos.z + fwd.z * alongM + right.z * sideM;
 
-      // Keep clear of tee box, pin island, and main Hole 1 shot sightline!
+      // Keep clear of tee box, pin island, drop zone, and main Hole 1 shot sightline!
       if (Math.hypot(x - teePos.x, z - teePos.z) < 16) continue;
       if (Math.hypot(x - pinPos.x, z - pinPos.z) < 20) continue;
       if (alongM > 10 && alongM < holeLen + 8 && Math.abs(sideM) < sightlineHalfWidthM) continue;
+      let inExcluded = false;
+      for (let ei = 0; ei < excludeZones.length; ei++) {
+        const ez = excludeZones[ei];
+        if ((x - ez.x) * (x - ez.x) + (z - ez.z) * (z - ez.z) < ez.radius * ez.radius) {
+          inExcluded = true;
+          break;
+        }
+      }
+      if (inExcluded) continue;
 
       // Sample exact terrain surface: must be strictly 'rough' at center, trunk rim (±0.7m), AND wide apron
       const centerSample = sampleTerrain(x, z, 32);
