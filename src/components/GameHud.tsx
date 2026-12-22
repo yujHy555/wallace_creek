@@ -401,19 +401,31 @@ export const GameHud: React.FC<GameHudProps> = ({
           {/* ==================== TOP ROW ==================== */}
           <div className="flex items-start justify-between w-full gap-1.5 sm:gap-2">
             {/* TOP-LEFT: Glossy Pause Button + Clean Wallace Creek Logo + Hole 1 Metric Pill */}
-            <div className="flex items-start gap-1.5 sm:gap-2.5 pointer-events-auto min-w-0">
+            <div className="flex items-start gap-2 sm:gap-3 pointer-events-auto min-w-0">
               {/* Square Glossy Pause / Menu Button matching clean UI reference */}
               <button
                 onClick={onReturnToMenu}
                 className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 shrink-0 ${
-                  vp.isMobilePortrait ? 'w-9 h-9 rounded-xl' : 'w-12 h-12 sm:w-13 sm:h-13'
+                  vp.isMobilePortrait
+                    ? 'w-10 h-10 rounded-xl'
+                    : vp.isShortLandscape
+                      ? 'w-11 h-11 rounded-xl'
+                      : 'w-14 h-14 sm:w-15 sm:h-15 lg:w-16 lg:h-16'
                 }`}
                 title="Pause / Main Menu"
               >
-                <Pause className={`${vp.isMobilePortrait ? 'w-4 h-4' : 'w-6 h-6'} fill-white stroke-white`} />
+                <Pause
+                  className={`${
+                    vp.isMobilePortrait
+                      ? 'w-5 h-5'
+                      : vp.isShortLandscape
+                        ? 'w-5.5 h-5.5'
+                        : 'w-7 h-7 lg:w-8 lg:h-8'
+                  } fill-white stroke-white`}
+                />
               </button>
 
-              <div className="flex flex-col items-start gap-1 min-w-0">
+              <div className="flex flex-col items-start gap-1.5 min-w-0">
                 <img
                   src="/assets/ui/wallace-logo.png"
                   alt="Wallace Creek Golf"
@@ -440,10 +452,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
 
                 {/* Live Pin Distance Telemetry Row (isolated so tool buttons below NEVER jump!) */}
-                <div className="flex flex-col items-start gap-1.5 mt-1">
+                <div className="flex flex-col items-start gap-2 mt-1">
                   <div
                     className={`${
-                      vp.isCompact ? 'px-2.5 py-0.5 text-[11px] gap-1.5' : 'px-3.5 py-1 text-xs sm:text-sm gap-2.5 min-w-[242px]'
+                      vp.isCompact
+                        ? 'px-2.5 py-0.5 text-[11px] gap-1.5'
+                        : 'px-4 py-1.5 text-xs sm:text-sm lg:text-[15px] gap-2.5 min-w-[262px]'
                     } rounded-full font-extrabold text-white arcade-text-shadow flex items-center tabular-nums`}
                     style={{
                       background: 'rgba(15, 33, 74, 0.86)',
@@ -463,65 +477,81 @@ export const GameHud: React.FC<GameHudProps> = ({
                     )}
                   </div>
 
-                  {!vp.isMobilePortrait && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={onToggleFlyover}
-                        className={`p-2 rounded-xl cursor-pointer transition text-white ${
-                          phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
-                        }`}
-                        title={phase === 'flyover' ? 'Cancel Flythrough (V)' : 'Hole Flythrough (V)'}
-                      >
-                        <Plane className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={onToggleGreenGrid}
-                        className={`p-2 rounded-xl cursor-pointer transition text-white ${
-                          greenGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
-                        }`}
-                        title="Toggle 3D Green Grid (G)"
-                      >
-                        <Grid3X3 className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={onToggleBallGrid}
-                        className={`p-2 rounded-xl cursor-pointer transition text-white ${
-                          ballGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
-                        }`}
-                        title="Toggle Ball Grid / Break Beads (B)"
-                      >
-                        <CircleDot className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={onMulligan}
-                        className="arcade-pill p-2 rounded-xl cursor-pointer text-white hover:brightness-110"
-                        title="Mulligan / Re-hit (R)"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={onResetHole}
-                        className="arcade-pill p-2 rounded-xl cursor-pointer text-white hover:brightness-110"
-                        title="Restart Hole 1"
-                      >
-                        <RefreshCw className="w-4 h-4 text-yellow-300" />
-                      </button>
-                      <button
-                        onClick={onToggleFullscreen}
-                        className="arcade-pill p-2 rounded-xl cursor-pointer text-white hover:brightness-110"
-                        title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen Mode (F)'}
-                      >
-                        {isFullscreen ? <Minimize2 className="w-4 h-4 text-yellow-300" /> : <Maximize2 className="w-4 h-4" />}
-                      </button>
-                      <button
-                        onClick={onToggleMute}
-                        className="arcade-pill p-2 rounded-xl cursor-pointer text-white hover:brightness-110"
-                        title={muted ? 'Unmute Audio' : 'Mute Audio'}
-                      >
-                        {muted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4 text-lime-300" />}
-                      </button>
-                    </div>
-                  )}
+                  {!vp.isMobilePortrait && (() => {
+                    const topBtnCls = vp.isShortLandscape
+                      ? 'w-10 h-10 rounded-xl'
+                      : 'w-12 h-12 sm:w-13 sm:h-13 lg:w-14 lg:h-14 rounded-2xl';
+                    const topIconCls = vp.isShortLandscape
+                      ? 'w-5 h-5'
+                      : 'w-6 h-6 sm:w-6.5 sm:h-6.5 lg:w-7 lg:h-7';
+                    return (
+                      <div className={`flex items-center ${vp.isShortLandscape ? 'gap-1.5' : 'gap-2'}`}>
+                        <button
+                          onClick={onToggleFlyover}
+                          className={`${topBtnCls} flex items-center justify-center cursor-pointer transition text-white ${
+                            phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
+                          }`}
+                          title={phase === 'flyover' ? 'Cancel Flythrough (V)' : 'Hole Flythrough (V)'}
+                        >
+                          <Plane className={topIconCls} strokeWidth={2.35} />
+                        </button>
+                        <button
+                          onClick={onToggleGreenGrid}
+                          className={`${topBtnCls} flex items-center justify-center cursor-pointer transition text-white ${
+                            greenGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
+                          }`}
+                          title="Toggle 3D Green Grid (G)"
+                        >
+                          <Grid3X3 className={topIconCls} strokeWidth={2.35} />
+                        </button>
+                        <button
+                          onClick={onToggleBallGrid}
+                          className={`${topBtnCls} flex items-center justify-center cursor-pointer transition text-white ${
+                            ballGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
+                          }`}
+                          title="Toggle Ball Grid / Break Beads (B)"
+                        >
+                          <CircleDot className={topIconCls} strokeWidth={2.35} />
+                        </button>
+                        <button
+                          onClick={onMulligan}
+                          className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer text-white hover:brightness-110`}
+                          title="Mulligan / Re-hit (R)"
+                        >
+                          <RotateCcw className={topIconCls} strokeWidth={2.35} />
+                        </button>
+                        <button
+                          onClick={onResetHole}
+                          className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer text-white hover:brightness-110`}
+                          title="Restart Hole 1"
+                        >
+                          <RefreshCw className={`${topIconCls} text-yellow-300`} strokeWidth={2.35} />
+                        </button>
+                        <button
+                          onClick={onToggleFullscreen}
+                          className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer text-white hover:brightness-110`}
+                          title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen Mode (F)'}
+                        >
+                          {isFullscreen ? (
+                            <Minimize2 className={`${topIconCls} text-yellow-300`} strokeWidth={2.35} />
+                          ) : (
+                            <Maximize2 className={topIconCls} strokeWidth={2.35} />
+                          )}
+                        </button>
+                        <button
+                          onClick={onToggleMute}
+                          className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer text-white hover:brightness-110`}
+                          title={muted ? 'Unmute Audio' : 'Mute Audio'}
+                        >
+                          {muted ? (
+                            <VolumeX className={`${topIconCls} text-rose-300`} strokeWidth={2.35} />
+                          ) : (
+                            <Volume2 className={`${topIconCls} text-lime-300`} strokeWidth={2.35} />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

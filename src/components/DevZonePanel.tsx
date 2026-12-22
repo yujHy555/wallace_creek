@@ -2310,6 +2310,22 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     </label>
                   ))}
                 </div>
+
+                <label className="block pt-1">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Player Material Brightness</span>
+                    <span>{Math.round((playerAppearance.brightness ?? 1.28) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.65}
+                    step={0.02}
+                    value={playerAppearance.brightness ?? 1.28}
+                    onChange={(e) => onUpdatePlayerAppearance({ brightness: Number(e.target.value) })}
+                    className="w-full accent-sky-300 cursor-pointer"
+                  />
+                </label>
               </div>
             </div>
           )}

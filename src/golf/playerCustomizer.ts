@@ -22,14 +22,16 @@ export interface PlayerAppearanceSettings {
   hatBrimHex: string;
   /** Cap fabric roughness */
   hatRoughness: number;
-  /** Sweater / Polo shirt color (matches reference deep tour navy!) */
+  /** Sweater / Polo shirt color (crisp sunlit tour navy!) */
   shirtHex: string;
-  /** Golf trousers / pants color (matches reference crisp light stone-grey!) */
+  /** Golf trousers / pants color (crisp bright light stone-grey!) */
   pantsHex: string;
-  /** Golf shoes color (matches reference dark navy!) */
+  /** Golf shoes color (clean lighter slate-navy!) */
   shoesHex: string;
   /** Golfer hair color (visible when hat is OFF or peeking below cap) */
   hairHex: string;
+  /** Global player material brightness / ambient fill lift (0.75..1.65) */
+  brightness: number;
   /** Cap vertical position fine-tune on head bone (m) */
   hatOffsetY: number;
   /** Cap forward/back fine-tune on head bone (m) */
@@ -40,13 +42,14 @@ export interface PlayerAppearanceSettings {
 
 export const DEFAULT_PLAYER_APPEARANCE: PlayerAppearanceSettings = {
   hatEnabled: true,
-  hatColorHex: '#b82524',
-  hatBrimHex: '#9c1e1d',
-  hatRoughness: 0.8,
-  shirtHex: '#20365e',
-  pantsHex: '#bcc0be',
-  shoesHex: '#27344d',
-  hairHex: '#6e3a24',
+  hatColorHex: '#e4423f',
+  hatBrimHex: '#ca3230',
+  hatRoughness: 0.78,
+  shirtHex: '#3c68b2',
+  pantsHex: '#e6eaec',
+  shoesHex: '#4b6594',
+  hairHex: '#8f5233',
+  brightness: 1.28,
   hatOffsetY: 0.132,
   hatOffsetZ: 0.012,
   hatScale: 1.0,
@@ -55,13 +58,14 @@ export const DEFAULT_PLAYER_APPEARANCE: PlayerAppearanceSettings = {
 /**
  * GPU MaterialPlugin on the golfer's baked PBR material (`Color_material`):
  * Cleanly recolors the Sweater/Shirt, Pants, Shoes, and Hair regions in real time
- * while preserving original skin tones, normal shading, and baked creases!
+ * and applies gentle backlit brightness lift while preserving skin tones and creases!
  */
 class PlayerOutfitColorPlugin extends MaterialPluginBase {
-  public shirtLinear = new Color3(0.02, 0.05, 0.17);
-  public pantsLinear = new Color3(0.62, 0.66, 0.69);
-  public shoesLinear = new Color3(0.02, 0.04, 0.12);
-  public hairLinear = new Color3(0.32, 0.03, 0.01);
+  public shirtLinear = new Color3(0.05, 0.14, 0.44);
+  public pantsLinear = new Color3(0.79, 0.82, 0.84);
+  public shoesLinear = new Color3(0.07, 0.13, 0.30);
+  public hairLinear = new Color3(0.27, 0.08, 0.03);
+  public brightness = 1.28;
 
   constructor(material: PBRMaterial) {
     super(material, 'PlayerOutfitColor', 205, { PLAYER_OUTFIT_CUSTOM: true }, true, true);
@@ -87,6 +91,7 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
         { name: 'uPlrPantsCol', size: 3, type: 'vec3' },
         { name: 'uPlrShoesCol', size: 3, type: 'vec3' },
         { name: 'uPlrHairCol', size: 3, type: 'vec3' },
+        { name: 'uPlrBrightness', size: 1, type: 'float' },
       ],
       fragment: `
         #ifdef PLAYER_OUTFIT_CUSTOM
@@ -94,6 +99,7 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
           uniform vec3 uPlrPantsCol;
           uniform vec3 uPlrShoesCol;
           uniform vec3 uPlrHairCol;
+          uniform float uPlrBrightness;
         #endif
       `,
     };
@@ -104,6 +110,7 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
     uniformBuffer.updateColor3('uPlrPantsCol', this.pantsLinear);
     uniformBuffer.updateColor3('uPlrShoesCol', this.shoesLinear);
     uniformBuffer.updateColor3('uPlrHairCol', this.hairLinear);
+    uniformBuffer.updateFloat('uPlrBrightness', this.brightness);
   }
 
   public override getCustomCode(shaderType: string) {
@@ -132,18 +139,18 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
             // 4. Dark shoes / belt (low chroma, low luminance)
             float isShoes = isNeutral * (1.0 - smoothstep(0.08, 0.20, lum)) * (1.0 - isShirt) * (1.0 - isHair);
 
-            // Preserve subtle original shading luminance variation within each garment!
-            float shirtShade = clamp(0.75 + lum * 1.4, 0.65, 1.25);
-            float pantsShade = clamp(0.72 + lum * 0.52, 0.72, 1.15);
-            float shoeShade  = clamp(0.78 + lum * 1.6, 0.7, 1.2);
-            float hairShade  = clamp(0.75 + lum * 1.1, 0.7, 1.2);
+            // Preserve soft cloth fold shading while lifting shadow values so garments stay crisp and bright!
+            float shirtShade = clamp(0.86 + lum * 1.15, 0.80, 1.32);
+            float pantsShade = clamp(0.84 + lum * 0.44, 0.82, 1.18);
+            float shoeShade  = clamp(0.88 + lum * 1.30, 0.82, 1.28);
+            float hairShade  = clamp(0.84 + lum * 1.05, 0.78, 1.24);
 
             vec3 outCol = src;
-            outCol = mix(outCol, clamp(uPlrShirtCol * shirtShade, vec3(0.01), vec3(1.0)), isShirt);
-            outCol = mix(outCol, clamp(uPlrPantsCol * pantsShade, vec3(0.01), vec3(1.0)), isPants);
-            outCol = mix(outCol, clamp(uPlrShoesCol * shoeShade, vec3(0.01), vec3(1.0)), isShoes);
-            outCol = mix(outCol, clamp(uPlrHairCol * hairShade, vec3(0.01), vec3(1.0)), isHair);
-            surfaceAlbedo = outCol;
+            outCol = mix(outCol, clamp(uPlrShirtCol * shirtShade, vec3(0.015), vec3(1.0)), isShirt);
+            outCol = mix(outCol, clamp(uPlrPantsCol * pantsShade, vec3(0.015), vec3(1.0)), isPants);
+            outCol = mix(outCol, clamp(uPlrShoesCol * shoeShade, vec3(0.015), vec3(1.0)), isShoes);
+            outCol = mix(outCol, clamp(uPlrHairCol * hairShade, vec3(0.015), vec3(1.0)), isHair);
+            surfaceAlbedo = clamp(outCol * uPlrBrightness, vec3(0.015), vec3(1.0));
           }
         #endif
       `,
@@ -167,12 +174,14 @@ export function createPlayerCustomizer(
   shadowGen: ShadowGenerator | null,
   initial: PlayerAppearanceSettings,
 ): PlayerCustomizerRig {
-  // 1. Attach live garment recolor plugin to the golfer's PBR material
+  // 1. Attach live garment recolor plugin to the golfer's PBR material & lift ambient sky fill
   const outfitPlugins: PlayerOutfitColorPlugin[] = [];
+  const golferPbrMats: PBRMaterial[] = [];
   const seenMats = new Set<PBRMaterial>();
   for (const m of golferMeshes) {
     if (m.material instanceof PBRMaterial && !seenMats.has(m.material)) {
       seenMats.add(m.material);
+      golferPbrMats.push(m.material);
       outfitPlugins.push(new PlayerOutfitColorPlugin(m.material));
     }
   }
@@ -186,14 +195,14 @@ export function createPlayerCustomizer(
   const crownMat = new PBRMaterial('wallacePlayerCapCrownMat', scene);
   crownMat.metallic = 0.0;
   crownMat.roughness = initial.hatRoughness;
-  crownMat.specularIntensity = 0.22;
-  crownMat.environmentIntensity = 0.35;
+  crownMat.specularIntensity = 0.24;
+  crownMat.environmentIntensity = 0.78;
 
   const brimMat = new PBRMaterial('wallacePlayerCapBrimMat', scene);
   brimMat.metallic = 0.0;
   brimMat.roughness = initial.hatRoughness;
-  brimMat.specularIntensity = 0.22;
-  brimMat.environmentIntensity = 0.35;
+  brimMat.specularIntensity = 0.24;
+  brimMat.environmentIntensity = 0.78;
 
   const capMeshes: Mesh[] = [];
   const registerCapMesh = (m: Mesh, mat: PBRMaterial) => {
@@ -247,20 +256,38 @@ export function createPlayerCustomizer(
   registerCapMesh(brim, brimMat);
 
   const update = (cfg: PlayerAppearanceSettings) => {
+    const bright = cfg.brightness ?? 1.28;
     capRoot.setEnabled(cfg.hatEnabled && Boolean(headBoneNode));
     capRoot.position.set(0, cfg.hatOffsetY, cfg.hatOffsetZ);
     capRoot.scaling.setAll(cfg.hatScale);
 
-    crownMat.albedoColor = Color3.FromHexString(cfg.hatColorHex);
-    brimMat.albedoColor = Color3.FromHexString(cfg.hatBrimHex);
+    const crownCol = Color3.FromHexString(cfg.hatColorHex);
+    const brimCol = Color3.FromHexString(cfg.hatBrimHex);
+    crownMat.albedoColor = crownCol;
+    brimMat.albedoColor = brimCol;
     crownMat.roughness = cfg.hatRoughness;
     brimMat.roughness = cfg.hatRoughness;
+
+    // Gentle soft sky-fill on cap & golfer body so shadow sides always stay crisp, light, and clean!
+    const envLift = Math.min(1.35, Math.max(0.38, 0.68 * bright));
+    const capFill = Math.max(0, (bright - 0.72) * 0.14);
+    crownMat.environmentIntensity = envLift;
+    brimMat.environmentIntensity = envLift;
+    crownMat.emissiveColor = crownCol.scale(capFill);
+    brimMat.emissiveColor = brimCol.scale(capFill);
+
+    const bodyFill = Math.max(0, (bright - 0.75) * 0.085);
+    for (const mat of golferPbrMats) {
+      mat.environmentIntensity = envLift;
+      mat.emissiveColor = new Color3(bodyFill * 0.92, bodyFill * 0.98, bodyFill * 1.12);
+    }
 
     for (const p of outfitPlugins) {
       Color3.FromHexString(cfg.shirtHex).toLinearSpaceToRef(p.shirtLinear);
       Color3.FromHexString(cfg.pantsHex).toLinearSpaceToRef(p.pantsLinear);
       Color3.FromHexString(cfg.shoesHex).toLinearSpaceToRef(p.shoesLinear);
       Color3.FromHexString(cfg.hairHex).toLinearSpaceToRef(p.hairLinear);
+      p.brightness = bright;
     }
   };
 
