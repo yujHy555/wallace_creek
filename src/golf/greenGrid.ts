@@ -47,13 +47,15 @@ export class GreenBreakGrid {
       new Color3(1.0, 0.28, 0.18),
     ];
     colors.forEach((col, idx) => {
-      const tpl = MeshBuilder.CreateSphere(`greenBeadTpl_${idx}`, { diameter: 0.062, segments: 8 }, scene);
+      // Sleek, smaller broadcast break beads (0.044m diameter) with alpha blending for silky fade-in/out!
+      const tpl = MeshBuilder.CreateSphere(`greenBeadTpl_${idx}`, { diameter: 0.044, segments: 8 }, scene);
       const mat = new StandardMaterial(`greenBeadMat_${idx}`, scene);
       mat.emissiveColor = col;
       mat.diffuseColor = Color3.Black();
       mat.specularColor = Color3.Black();
       mat.disableLighting = true;
-      mat.alpha = 0.96;
+      mat.alpha = 0.88;
+      mat.needDepthPrePass = false;
       tpl.material = mat;
       tpl.isPickable = false;
       tpl.isVisible = false;
@@ -124,22 +126,24 @@ export class GreenBreakGrid {
     const lines: Vector3[][] = [];
     const colors: Color4[][] = [];
 
-    const addSegment = (a: Vector3, b: Vector3) => {
+    const addSegment = (a: Vector3, b: Vector3, allowBead: boolean) => {
       const dy = b.y - a.y;
       const grade = Math.abs(dy) / spacing;
       const col = this.gradeToColor(grade);
       lines.push([a, b]);
       colors.push([col, col]);
 
-      if (grade > 0.005 && this.beads.length < 360) {
+      // Fewer, cleaner, calmer break beads (~140 max on meaningful slopes > 0.9% grade)
+      if (allowBead && grade > 0.009 && this.beads.length < 145) {
         const downhillStart = dy < 0 ? a : b;
         const downhillEnd = dy < 0 ? b : a;
-        const tier = grade > 0.045 ? 2 : grade > 0.02 ? 1 : 0;
+        const tier = grade > 0.045 ? 2 : grade > 0.022 ? 1 : 0;
         const inst = this.beadTemplates[tier].createInstance(`gb_${this.beads.length}`);
         inst.parent = this.root;
         inst.isPickable = false;
         inst.isVisible = this.beadsVisible;
-        const speed = Math.min(2.6, 0.38 + grade * 24);
+        // Calm, serene broadcast reading pace (~3x slower & less frantic!)
+        const speed = Math.min(0.88, 0.16 + grade * 7.6);
         const phase = Math.random();
         inst.position.copyFrom(Vector3.Lerp(downhillStart, downhillEnd, phase));
         this.beads.push({
@@ -156,16 +160,18 @@ export class GreenBreakGrid {
       for (let ix = 0; ix < dim; ix++) {
         const cur = nodes[iz * dim + ix];
         if (!cur) continue;
+        // Checker-sparse placement so fewer dots clutter the green while preserving clear slope reads everywhere!
+        const sparseOk = ((ix + iz) & 1) === 0;
         if (ix + 1 < dim) {
           const right = nodes[iz * dim + (ix + 1)];
           if (right && Math.abs(right.pos.y - cur.pos.y) < 0.65) {
-            addSegment(cur.pos, right.pos);
+            addSegment(cur.pos, right.pos, sparseOk);
           }
         }
         if (iz + 1 < dim) {
           const fwd = nodes[(iz + 1) * dim + ix];
           if (fwd && Math.abs(fwd.pos.y - cur.pos.y) < 0.65) {
-            addSegment(cur.pos, fwd.pos);
+            addSegment(cur.pos, fwd.pos, !sparseOk && (ix & 1) === 0);
           }
         }
       }
@@ -193,6 +199,19 @@ export class GreenBreakGrid {
       const b = this.beads[i];
       b.phase = (b.phase + b.speed * dtSec) % 1.0;
       Vector3.LerpToRef(b.startPos, b.endPos, b.phase, b.mesh.position);
+
+      // Silky fade-in (0..0.24) and fade-out (0.76..1.0) so dots NEVER pop in or out of existence!
+      let fade = 1.0;
+      if (b.phase < 0.24) {
+        const t = b.phase / 0.24;
+        fade = t * t * (3 - 2 * t);
+      } else if (b.phase > 0.76) {
+        const t = (1.0 - b.phase) / 0.24;
+        fade = t * t * (3 - 2 * t);
+      }
+      b.mesh.visibility = fade * 0.9;
+      const sc = 0.22 + 0.78 * fade;
+      b.mesh.scaling.set(sc, sc, sc);
     }
   }
 

@@ -10,17 +10,17 @@ interface HoleMinimapProps {
 }
 
 const SURFACE_MINIMAP_COLORS: Record<SurfaceType, string> = {
-  tee: '#b2b838',
-  fairway: '#929e2a',
-  fringe: '#9cb442',
-  green: '#829426',
-  bunker: '#f0d889',
-  rough: '#5d7422',
-  banks: '#d58b58',
-  bridge: '#a87644',
-  rock: '#8a95a5',
-  water: '#33b1f5',
-  outOfBounds: '#2e5920',
+  tee: '#7ec42a',
+  fairway: '#68b326',
+  fringe: '#72b82c',
+  green: '#62bd29',
+  bunker: '#ecd084',
+  rough: '#4b8f1d',
+  banks: '#965a2c',
+  bridge: '#a97442',
+  rock: '#6c7987',
+  water: '#1e9ce0',
+  outOfBounds: '#0d60ab',
 };
 
 function worldToMap(
@@ -70,30 +70,130 @@ export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRa
 
     ctx.clearRect(0, 0, size, size);
 
-    const bgGrad = ctx.createRadialGradient(size / 2, size / 2, 6, size / 2, size / 2, size / 2);
-    bgGrad.addColorStop(0, '#468c2a');
-    bgGrad.addColorStop(1, '#2b5e1d');
+    // 1. Deep vivid alpine-sapphire OCEAN background matching our updated water shader!
+    const bgGrad = ctx.createRadialGradient(size * 0.5, size * 0.45, size * 0.08, size * 0.5, size * 0.5, size * 0.55);
+    bgGrad.addColorStop(0, '#1888d4');
+    bgGrad.addColorStop(0.62, '#0e69b5');
+    bgGrad.addColorStop(1, '#094b8c');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, size, size);
 
-    const { gridSize, cells, minX, maxX, minZ, maxZ } = minimap;
+    const { gridSize, cells, minX, maxX, minZ, maxZ, trees, coastalRocks } = minimap;
     const stepX = (maxX - minX) / (gridSize - 1);
     const stepZ = (maxZ - minZ) / (gridSize - 1);
-    const dotScale = (size / 148) * (46 / gridSize);
+    const holeLen = Math.max(10, Math.hypot(minimap.pinPos.x - minimap.teePos.x, minimap.pinPos.z - minimap.teePos.z));
+    const pxPerM = (size * 0.68) / holeLen;
+    const cellPx = Math.max(1.8, Math.max(stepX, stepZ) * pxPerM * 1.18);
 
+    // Pre-mark shoreline cells (water touching land) for delicate turquoise coastal shallows & white waterline!
+    const isLandCell = (idx: number) => {
+      const s = cells[idx];
+      return s !== 'water' && s !== 'outOfBounds';
+    };
+
+    // Pass A: Shallow coastal turquoise shelf + creek water glow around the island & banks
     for (let iz = 0; iz < gridSize; iz++) {
       const wz = minZ + iz * stepZ;
       for (let ix = 0; ix < gridSize; ix++) {
-        const wx = minX + ix * stepX;
+        const idx = iz * gridSize + ix;
+        if (cells[idx] !== 'water') continue;
+        let nearLand = 0;
+        for (let dz = -2; dz <= 2; dz++) {
+          const nz = iz + dz;
+          if (nz < 0 || nz >= gridSize) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const nx = ix + dx;
+            if (nx < 0 || nx >= gridSize) continue;
+            if (isLandCell(nz * gridSize + nx)) {
+              const dist = Math.hypot(dx, dz);
+              if (dist <= 1.15) nearLand = Math.max(nearLand, 2);
+              else if (dist <= 2.3) nearLand = Math.max(nearLand, 1);
+            }
+          }
+        }
+        if (nearLand > 0) {
+          const wx = minX + ix * stepX;
+          const pt = worldToMap(wx, wz, minimap, size);
+          ctx.fillStyle = nearLand === 2 ? 'rgba(186, 244, 255, 0.72)' : 'rgba(54, 196, 236, 0.52)';
+          ctx.beginPath();
+          ctx.arc(pt.mx, pt.my, cellPx * (nearLand === 2 ? 0.72 : 1.05), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Pass B: Island terrain surfaces (rough with subtle meadow checker, banks, unified tee, golden bunker, island green, bridge, rocks!)
+    for (let iz = 0; iz < gridSize; iz++) {
+      const wz = minZ + iz * stepZ;
+      for (let ix = 0; ix < gridSize; ix++) {
         const surf = cells[iz * gridSize + ix];
-        if (surf === 'rough') continue;
+        if (surf === 'water' || surf === 'outOfBounds') continue;
+        const wx = minX + ix * stepX;
         const pt = worldToMap(wx, wz, minimap, size);
-        ctx.fillStyle = SURFACE_MINIMAP_COLORS[surf] ?? SURFACE_PHYSICS.rough.colorHex;
-        const dotR = (surf === 'green' || surf === 'bunker' || surf === 'water' || surf === 'banks' ? 4.4 : 3.8) * dotScale;
+        let fill = SURFACE_MINIMAP_COLORS[surf] ?? SURFACE_PHYSICS.rough.colorHex;
+        if (surf === 'rough') {
+          // Subtle checkerboard rough tone matching our Lush Meadow Diamond rough!
+          const chk = ((Math.floor(wx * 0.25) + Math.floor(wz * 0.25)) & 1) === 0;
+          fill = chk ? '#4f941f' : '#3f7d18';
+        } else if (surf === 'green' || surf === 'tee') {
+          const stripe = (Math.floor((wx + wz) * 0.45) & 1) === 0;
+          fill = surf === 'green' ? (stripe ? '#6bc42b' : '#58ad22') : (stripe ? '#82c92c' : '#70b624');
+        }
+        ctx.fillStyle = fill;
         ctx.beginPath();
-        ctx.arc(pt.mx, pt.my, Math.max(1.8, dotR), 0, Math.PI * 2);
+        ctx.arc(pt.mx, pt.my, cellPx * 0.78, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // Pass C: Coastal grey sea rocks (matching our newly placed coastal sea stacks & shoreline boulders!)
+    for (let i = 0; i < coastalRocks.length; i++) {
+      const rk = coastalRocks[i];
+      const pt = worldToMap(rk.x, rk.z, minimap, size);
+      const rPx = Math.max(1.8, rk.r * pxPerM * 0.75);
+      // Soft seafoam ring around each coastal rock
+      ctx.fillStyle = 'rgba(210, 248, 255, 0.55)';
+      ctx.beginPath();
+      ctx.arc(pt.mx, pt.my, rPx + 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#6c7886';
+      ctx.beginPath();
+      ctx.arc(pt.mx, pt.my, rPx, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Pass D: Updated Pine Forests (Left + Right Hillsides), Island Green Canopy Tree & Pink Blossom Tree!
+    for (let i = 0; i < trees.length; i++) {
+      const tr = trees[i];
+      const pt = worldToMap(tr.x, tr.z, minimap, size);
+      const rPx = Math.max(1.6, tr.r * pxPerM * 0.85);
+      // Subtle grounded shadow
+      ctx.fillStyle = 'rgba(10, 28, 12, 0.34)';
+      ctx.beginPath();
+      ctx.arc(pt.mx + 0.9, pt.my + 1.1, rPx, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (tr.kind === 'blossom') {
+        ctx.fillStyle = '#e576ad';
+      } else if (tr.kind === 'leaf') {
+        ctx.fillStyle = '#5c8f29';
+      } else {
+        ctx.fillStyle = '#3c5918';
+      }
+      ctx.beginPath();
+      ctx.arc(pt.mx, pt.my, rPx, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny sunlit crown dot
+      ctx.fillStyle =
+        tr.kind === 'blossom'
+          ? 'rgba(255, 206, 232, 0.72)'
+          : tr.kind === 'leaf'
+            ? 'rgba(154, 214, 72, 0.65)'
+            : 'rgba(116, 152, 48, 0.58)';
+      ctx.beginPath();
+      ctx.arc(pt.mx - rPx * 0.24, pt.my - rPx * 0.24, rPx * 0.45, 0, Math.PI * 2);
+      ctx.fill();
     }
   }, [minimap, size]);
 

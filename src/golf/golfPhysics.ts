@@ -19,6 +19,14 @@ export interface TerrainSample {
 
 export type TerrainSampler = (x: number, z: number, refY?: number) => TerrainSample;
 
+export interface TreeCollisionHit {
+  kind: 'trunk' | 'leaves';
+  point: Vector3;
+  normal: Vector3;
+}
+
+export type TreeCollisionTester = (prevPos: Vector3, nextPos: Vector3) => TreeCollisionHit | null;
+
 export interface ShotLaunchInput {
   startPos: Vector3;
   aimDirXZ: Vector3; // Normalized horizontal aim direction
@@ -63,6 +71,8 @@ export interface BallSimState {
   anchorPos: Vector3;
   anchorTimer: number;
   flightAgeSec: number;
+  /** Brief cooldown (s) after hitting a tree trunk or leafy canopy so ball passes/bounces cleanly */
+  treeHitCooldown: number;
 }
 
 export interface StepEvents {
@@ -97,6 +107,7 @@ export function createIdleBallState(pos: Vector3, surface: SurfaceType): BallSim
     anchorPos: pos.clone(),
     anchorTimer: 0,
     flightAgeSec: 0,
+    treeHitCooldown: 0,
   };
 }
 
@@ -176,6 +187,7 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
       anchorPos: input.startPos.clone(),
       anchorTimer: 0,
       flightAgeSec: 0,
+      treeHitCooldown: 0,
     };
   }
 
@@ -269,6 +281,7 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
     anchorPos: input.startPos.clone(),
     anchorTimer: 0,
     flightAgeSec: 0,
+    treeHitCooldown: 0,
   };
 }
 
@@ -282,6 +295,7 @@ export function stepGolfBall(
   windVecXZ: Vector3,
   pinPos: Vector3,
   sampleTerrain: TerrainSampler,
+  testTreeCollision?: TreeCollisionTester,
 ): StepEvents {
   const events: StepEvents = {};
   if (!state.active) return events;
@@ -320,7 +334,12 @@ export function stepGolfBall(
       }
     }
 
+    if (state.treeHitCooldown > 0) {
+      state.treeHitCooldown = Math.max(0, state.treeHitCooldown - h);
+    }
+
     if (!state.rolling) {
+      const prevPos = state.pos.clone();
       // === AERODYNAMIC FLIGHT PHASE (Drag + Magnus Lift & Curve + Gravity + Altitude-Gradient 3D Wind) ===
       // Wind blows stronger higher above the trees & valley floor (makes Low Punch shots cut through wind!)
       // Large/extreme Draw & Fade shots (>35% curve) cut through wind slightly steadier (up to -32% wind sensitivity at 100% curve)
@@ -368,6 +387,49 @@ export function stepGolfBall(
       state.pos.addInPlace(state.vel.scale(h));
       // Gentle aerodynamic spin decay during flight
       state.spinRadS.scaleInPlace(Math.pow(0.92, h));
+
+      // Real-life tree trunk (solid hardwood ricochet) & leafy canopy (drag + twig knock-down) collisions!
+      if (testTreeCollision && state.treeHitCooldown <= 0) {
+        const treeHit = testTreeCollision(prevPos, state.pos);
+        if (treeHit) {
+          if (!state.hasBounced) {
+            state.hasBounced = true;
+            state.carryM = Math.hypot(treeHit.point.x - state.startPos.x, treeHit.point.z - state.startPos.z);
+          }
+          if (treeHit.kind === 'trunk') {
+            // Solid hardwood trunk/limb: crisp elastic ricochet off exact wood surface normal!
+            const n = treeHit.normal.lengthSquared() > 0.01 ? treeHit.normal.clone().normalize() : Vector3.Up();
+            state.pos.copyFrom(treeHit.point.add(n.scale(BALL_RADIUS_M + 0.025)));
+            const vn = Vector3.Dot(state.vel, n);
+            const impactSpeed = Math.abs(vn);
+            if (vn < 0) {
+              const vNormal = n.scale(vn);
+              const vTang = state.vel.subtract(vNormal);
+              state.vel = vTang.scale(0.84).subtract(vNormal.scale(0.62));
+            } else {
+              state.vel.scaleInPlace(-0.55);
+            }
+            state.spinRadS.scaleInPlace(0.5);
+            state.treeHitCooldown = 0.045;
+            state.bounceCount++;
+            events.bounced = { surface: 'bridge', speedMs: Math.max(2.5, impactSpeed), pos: treeHit.point.clone() };
+          } else {
+            // Leafy canopy / blossom petals / pine needles: realistic speed absorption, twig deflection & downward drop!
+            const spd = state.vel.length();
+            const deflectYaw = ((Math.random() - 0.5) * 26 * Math.PI) / 180;
+            const cY = Math.cos(deflectYaw);
+            const sY = Math.sin(deflectYaw);
+            const damp = spd > 14 ? 0.44 : 0.54;
+            const vx = (state.vel.x * cY - state.vel.z * sY) * damp;
+            const vz = (state.vel.x * sY + state.vel.z * cY) * damp;
+            const vy = Math.min(state.vel.y * 0.34, -1.45);
+            state.vel.set(vx, vy, vz);
+            state.spinRadS.scaleInPlace(0.38);
+            state.treeHitCooldown = 0.22;
+            events.bounced = { surface: 'rough', speedMs: Math.min(7.5, Math.max(1.5, spd * 0.35)), pos: treeHit.point.clone() };
+          }
+        }
+      }
 
       const relApex = state.pos.y - state.startPos.y;
       if (relApex > state.apexM) state.apexM = relApex;
@@ -462,6 +524,7 @@ export function stepGolfBall(
         break;
       }
     } else {
+      const prevRollPos = state.pos.clone();
       // === TRUE SURFACE ROLLING & GREEN BREAK SLOPE PHYSICS ===
       const ground = sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 3.0);
       if (!ground.hit) {
@@ -512,6 +575,26 @@ export function stepGolfBall(
       }
 
       state.pos.addInPlace(state.vel.scale(h));
+
+      // Rolling balls (putts/chips) also bounce cleanly off solid tree trunks right on/beside the green!
+      if (testTreeCollision && state.treeHitCooldown <= 0) {
+        const treeHit = testTreeCollision(prevRollPos, state.pos);
+        if (treeHit && treeHit.kind === 'trunk') {
+          const n = new Vector3(treeHit.normal.x, 0, treeHit.normal.z);
+          if (n.lengthSquared() > 1e-4) n.normalize();
+          else n.set(prevRollPos.x - treeHit.point.x, 0, prevRollPos.z - treeHit.point.z).normalize();
+          state.pos.x = treeHit.point.x + n.x * (BALL_RADIUS_M + 0.025);
+          state.pos.z = treeHit.point.z + n.z * (BALL_RADIUS_M + 0.025);
+          const vn = state.vel.x * n.x + state.vel.z * n.z;
+          if (vn < 0) {
+            state.vel.x -= 1.58 * vn * n.x;
+            state.vel.z -= 1.58 * vn * n.z;
+          }
+          state.treeHitCooldown = 0.05;
+          events.bounced = { surface: 'bridge', speedMs: Math.max(1.2, Math.abs(vn)), pos: treeHit.point.clone() };
+        }
+      }
+
       const nextGround = sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 2.5);
       if (nextGround.hit) {
         state.surface = nextGround.surface;

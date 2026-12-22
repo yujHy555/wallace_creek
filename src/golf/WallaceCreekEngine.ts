@@ -74,6 +74,7 @@ import {
   stepGolfBall,
   type BallSimState,
   type TerrainSample,
+  type TreeCollisionHit,
 } from './golfPhysics';
 import { GreenBreakGrid } from './greenGrid';
 import {
@@ -256,6 +257,13 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
   },
 ];
 
+export interface MinimapTreeMarker {
+  x: number;
+  z: number;
+  r: number;
+  kind: 'pine' | 'leaf' | 'blossom';
+}
+
 export interface MinimapData {
   gridSize: number;
   cells: SurfaceType[];
@@ -265,6 +273,8 @@ export interface MinimapData {
   maxZ: number;
   teePos: { x: number; z: number };
   pinPos: { x: number; z: number };
+  trees: MinimapTreeMarker[];
+  coastalRocks: Array<{ x: number; z: number; r: number }>;
 }
 
 export interface ShotResultBanner {
@@ -472,6 +482,17 @@ interface PickableSurfaceMesh {
   maxZ: number;
 }
 
+interface TreeMeshCollider {
+  mesh: AbstractMesh;
+  kind: 'trunk' | 'leaves';
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
 interface OccludableProp {
   mesh: AbstractMesh;
   isRock: boolean;
@@ -545,6 +566,8 @@ export class WallaceCreekEngine {
   // Hole & Course Geometry
   private currentHole: HoleDefinition = WALLACE_CREEK_COURSE[0];
   private pickableSurfaces: PickableSurfaceMesh[] = [];
+  private treeMeshColliders: TreeMeshCollider[] = [];
+  private glbTreeMinimapMarkers: MinimapTreeMarker[] = [];
   private occludableProps: OccludableProp[] = [];
   private teePos = new Vector3(0, 0, 0);
   private pinPos = new Vector3(-50, -11.4, -117);
@@ -2072,6 +2095,8 @@ export class WallaceCreekEngine {
       }
 
       this.pickableSurfaces = [];
+      this.treeMeshColliders = [];
+      this.glbTreeMinimapMarkers = [];
       this.occludableProps = [];
       this.cloudMeshes = [];
       const greenMeshes: AbstractMesh[] = [];
@@ -2314,6 +2339,58 @@ export class WallaceCreekEngine {
               });
             } else {
               mesh.isPickable = false;
+            }
+            // Register real-life Tree Trunk (hardwood bounce) & Leaf/Canopy (foliage drag & knock-down) colliders!
+            const propMatLow = matName.toLowerCase();
+            const isTreeTrunkMat =
+              propMatLow.includes('material.013') ||
+              propMatLow.includes('material.016') ||
+              propMatLow.includes('material tree 2') ||
+              propMatLow.includes('material.003');
+            const isTreeLeavesMat =
+              propMatLow.includes('material.014') ||
+              propMatLow.includes('material.011') ||
+              propMatLow.includes('material.012') ||
+              propMatLow.includes('chioma') ||
+              propMatLow.includes('material.004') ||
+              propMatLow.includes('material.027') ||
+              propMatLow.includes('material.033') ||
+              propMatLow.includes('material.052');
+            if (isTreeTrunkMat || isTreeLeavesMat) {
+              const tbb = mesh.getBoundingInfo().boundingBox;
+              this.treeMeshColliders.push({
+                mesh,
+                kind: isTreeTrunkMat ? 'trunk' : 'leaves',
+                minX: tbb.minimumWorld.x - 0.15,
+                maxX: tbb.maximumWorld.x + 0.15,
+                minY: tbb.minimumWorld.y - 0.15,
+                maxY: tbb.maximumWorld.y + 0.15,
+                minZ: tbb.minimumWorld.z - 0.15,
+                maxZ: tbb.maximumWorld.z + 0.15,
+              });
+              // Record overhead foliage crown for accurate minimap rendering!
+              if (
+                isTreeLeavesMat &&
+                !propMatLow.includes('material.027') &&
+                !propMatLow.includes('material.033') &&
+                !propMatLow.includes('material.052')
+              ) {
+                const rad = Math.max(
+                  1.2,
+                  Math.min(5.2, Math.hypot(tbb.maximumWorld.x - tbb.minimumWorld.x, tbb.maximumWorld.z - tbb.minimumWorld.z) * 0.36),
+                );
+                const kind: MinimapTreeMarker['kind'] = propMatLow.includes('material.004')
+                  ? 'blossom'
+                  : propMatLow.includes('material.014')
+                    ? 'pine'
+                    : 'leaf';
+                this.glbTreeMinimapMarkers.push({
+                  x: tbb.centerWorld.x,
+                  z: tbb.centerWorld.z,
+                  r: rad,
+                  kind,
+                });
+              }
             }
             // Register ALL sightline-blocking trees, pines, AND boulders/rocks (including large shoreline rocks — NEVER low tee marker logs!)
             if (!isSkyCloud && !isDistantMountain) {
@@ -3127,12 +3204,16 @@ export class WallaceCreekEngine {
   }
 
   private buildMinimapData(): MinimapData {
-    const pad = 26;
-    const minX = Math.min(this.teePos.x, this.pinPos.x) - pad;
-    const maxX = Math.max(this.teePos.x, this.pinPos.x) + pad;
-    const minZ = Math.min(this.teePos.z, this.pinPos.z) - pad;
-    const maxZ = Math.max(this.teePos.z, this.pinPos.z) + pad;
-    const gridSize = 64;
+    // Cover the ENTIRE circular minimap radius (including the surrounding deep blue ocean & coastline!)
+    const holeLen = Math.max(40, Math.hypot(this.pinPos.x - this.teePos.x, this.pinPos.z - this.teePos.z));
+    const halfSpan = holeLen * 0.84;
+    const midX = (this.teePos.x + this.pinPos.x) * 0.5;
+    const midZ = (this.teePos.z + this.pinPos.z) * 0.5;
+    const minX = midX - halfSpan;
+    const maxX = midX + halfSpan;
+    const minZ = midZ - halfSpan;
+    const maxZ = midZ + halfSpan;
+    const gridSize = this.isMobile ? 76 : 104;
     const cells: SurfaceType[] = new Array(gridSize * gridSize);
 
     for (let iz = 0; iz < gridSize; iz++) {
@@ -3142,9 +3223,29 @@ export class WallaceCreekEngine {
         const vx = ix / (gridSize - 1);
         const x = minX + vx * (maxX - minX);
         const s = this.sampleTerrain(x, z, 40);
-        cells[iz * gridSize + ix] = s.hit ? s.surface : 'rough';
+        // Any point outside land geometry is open ocean water!
+        cells[iz * gridSize + ix] = s.hit ? s.surface : 'water';
       }
     }
+
+    const trees: MinimapTreeMarker[] = [...this.glbTreeMinimapMarkers];
+    if (this.pineForestScatter) {
+      for (const tb of this.pineForestScatter.treeBases) {
+        trees.push({
+          x: tb.x,
+          z: tb.z,
+          r: Math.max(1.3, Math.min(3.4, tb.radius * 0.95)),
+          kind: 'pine',
+        });
+      }
+    }
+
+    const coastalRocks =
+      this.coastalSeaScenery?.rockFootprints.map((rf) => ({
+        x: rf.x,
+        z: rf.z,
+        r: rf.radius,
+      })) ?? [];
 
     return {
       gridSize,
@@ -3155,8 +3256,112 @@ export class WallaceCreekEngine {
       maxZ,
       teePos: { x: this.teePos.x, z: this.teePos.z },
       pinPos: { x: this.pinPos.x, z: this.pinPos.z },
+      trees,
+      coastalRocks,
     };
   }
+
+  /**
+   * High-accuracy, zero-overhead 3D tree collision tester:
+   *  - Exact swept mesh triangle intersection on ALL GLB tree trunks & leafy canopies (trees on the green, blossom tree, pines!)
+   *  - Exact tapered trunk cylinder & stepped foliage cone on scattered hillside pines!
+   */
+  private testTreeCollision = (prevPos: Vector3, nextPos: Vector3): TreeCollisionHit | null => {
+    const segX = nextPos.x - prevPos.x;
+    const segY = nextPos.y - prevPos.y;
+    const segZ = nextPos.z - prevPos.z;
+    const segLen = Math.hypot(segX, segY, segZ);
+    if (segLen < 1e-4) return null;
+
+    const minSegX = Math.min(prevPos.x, nextPos.x) - BALL_RADIUS_M;
+    const maxSegX = Math.max(prevPos.x, nextPos.x) + BALL_RADIUS_M;
+    const minSegY = Math.min(prevPos.y, nextPos.y) - BALL_RADIUS_M;
+    const maxSegY = Math.max(prevPos.y, nextPos.y) + BALL_RADIUS_M;
+    const minSegZ = Math.min(prevPos.z, nextPos.z) - BALL_RADIUS_M;
+    const maxSegZ = Math.max(prevPos.z, nextPos.z) + BALL_RADIUS_M;
+
+    const dir = new Vector3(segX / segLen, segY / segLen, segZ / segLen);
+    const ray = new Ray(prevPos, dir, segLen + BALL_RADIUS_M + 0.04);
+
+    // 1. Check exact GLB tree trunks FIRST (solid hardwood priority over surrounding leaves!)
+    let bestHit: TreeCollisionHit | null = null;
+    let bestDist = Infinity;
+
+    for (let pass = 0; pass < 2; pass++) {
+      const targetKind = pass === 0 ? 'trunk' : 'leaves';
+      for (let i = 0; i < this.treeMeshColliders.length; i++) {
+        const tc = this.treeMeshColliders[i];
+        if (tc.kind !== targetKind) continue;
+        // Fast O(1) AABB reject skips 99.9% of meshes!
+        if (
+          maxSegX < tc.minX || minSegX > tc.maxX ||
+          maxSegY < tc.minY || minSegY > tc.maxY ||
+          maxSegZ < tc.minZ || minSegZ > tc.maxZ
+        ) {
+          continue;
+        }
+        const info = ray.intersectsMesh(tc.mesh, false);
+        if (info.hit && info.pickedPoint && info.distance < bestDist) {
+          bestDist = info.distance;
+          let n = info.getNormal(true, true);
+          if (!n || n.lengthSquared() < 0.01) {
+            n = dir.scale(-1);
+          } else if (Vector3.Dot(n, dir) > 0) {
+            // Ensure outward normal always opposes incoming ball velocity!
+            n = n.scale(-1);
+          }
+          bestHit = { kind: targetKind, point: info.pickedPoint.clone(), normal: n.normalize() };
+        }
+      }
+      if (bestHit) return bestHit;
+    }
+
+    // 2. Check scattered hillside ThinInstance pines (exact tapered trunk cylinder + conical pine foliage!)
+    if (this.pineForestScatter) {
+      const bases = this.pineForestScatter.treeBases;
+      for (let i = 0; i < bases.length; i++) {
+        const tb = bases[i];
+        const maxR = tb.radius * 1.15;
+        const dx = nextPos.x - tb.x;
+        const dz = nextPos.z - tb.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > maxR * maxR) continue;
+
+        const estH = tb.radius * 3.8;
+        const relY = nextPos.y - tb.refY;
+        if (relY < -0.2 || relY > estH) continue;
+
+        const distXZ = Math.sqrt(dSq);
+        const trunkR = Math.max(0.18, tb.radius * 0.14);
+        // Solid wood trunk cylinder from ground up to 42% of pine height
+        if (relY <= estH * 0.42 && distXZ <= trunkR + BALL_RADIUS_M) {
+          const nx = distXZ > 1e-4 ? dx / distXZ : -dir.x;
+          const nz = distXZ > 1e-4 ? dz / distXZ : -dir.z;
+          return {
+            kind: 'trunk',
+            point: new Vector3(tb.x + nx * trunkR, nextPos.y, tb.z + nz * trunkR),
+            normal: new Vector3(nx, 0, nz).normalize(),
+          };
+        }
+        // Tapered coniferous pine foliage cone from 22% to 98% of pine height
+        if (relY >= estH * 0.22) {
+          const coneT = (relY - estH * 0.22) / (estH * 0.78);
+          const coneR = tb.radius * (1.0 - coneT * 0.88);
+          if (distXZ <= coneR + BALL_RADIUS_M) {
+            const nx = distXZ > 1e-4 ? dx / distXZ : -dir.x;
+            const nz = distXZ > 1e-4 ? dz / distXZ : -dir.z;
+            return {
+              kind: 'leaves',
+              point: nextPos.clone(),
+              normal: new Vector3(nx, 0.2, nz).normalize(),
+            };
+          }
+        }
+      }
+    }
+
+    return null;
+  };
 
   public sampleTerrain = (x: number, z: number, refY = 35): TerrainSample => {
     const ray = this.scratchRay;
@@ -4648,6 +4853,7 @@ export class WallaceCreekEngine {
       this.getWindVecXZ(),
       this.pinPos,
       this.sampleTerrain,
+      this.testTreeCollision,
     );
 
     // Update live 50m-from-green backspin decision window (ONLY on >=100m shots before 1st bounce!)
