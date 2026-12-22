@@ -662,6 +662,8 @@ export class WallaceCreekEngine {
   private predictedCarryM = 124;
   private cachedArrowSlopeKey = '';
   private cachedArrowMinDeg = 6;
+  private cachedArrowRollRad = 0;
+  private cachedArrowLiftY = 0;
 
   // Camera state
   private cameraMode: CameraMode = 'address';
@@ -1590,6 +1592,7 @@ export class WallaceCreekEngine {
     glowMat.setFloat('uTime', 0);
     glowMat.backFaceCulling = false;
     glowMat.needDepthPrePass = false;
+    glowMat.zOffset = -1.5;
     this.glowArrowShaderMat = glowMat;
 
     // Single razor-sharp 2-triangle glowing arrow plane extending forward along +Z (pitched 1:1 by computeActualLaunchDeg!)
@@ -1706,6 +1709,7 @@ export class WallaceCreekEngine {
       mat.setFloat('uAlphaScale', 0.42);
       mat.backFaceCulling = false;
       mat.needDepthPrePass = false;
+      mat.zOffset = -1.5;
 
       const plane = MeshBuilder.CreateGround(
         name,
@@ -3817,36 +3821,102 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Computes the minimum upward launch pitch (deg) needed so the 2.6m glowing aiming arrow NEVER
-   * penetrates or clips into uphill slopes or mounds ahead of the ball (cached for constant 100 FPS!).
+   * Computes exact 3D slope-conforming roll, base lift, and minimum pitch across the ENTIRE arrow footprint
+   * (centerline + both left/right wings!) so the putting arrow, loft arrow, and Draw/Fade arrows NEVER
+   * penetrate ANY uphill, downhill, sidehill, or mound surface (cached for constant 100 FPS!).
    */
-  private computeMinArrowClearanceDeg(aimYaw: number, isPutt: boolean): number {
+  private computeArrowSlopeFit(aimYaw: number, isPutt: boolean): { minPitchDeg: number; rollRad: number; liftY: number } {
     const baseY = this.currentBallGroundY;
     const n = this.currentBallNormal;
-    // 1. Instant O(1) tangent slope right at the ball along aimDirXZ
-    const slopeTan = -(n.x * this.aimDirXZ.x + n.z * this.aimDirXZ.z) / Math.max(0.25, n.y);
-    const localSlopeDeg = (Math.atan(slopeTan) * 180) / Math.PI + (isPutt ? 6.5 : 8.0);
+    const ny = Math.max(0.25, n.y);
+    const fwdX = this.aimDirXZ.x;
+    const fwdZ = this.aimDirXZ.z;
+    // Left-handed Babylon: Up × Forward = Right = (fwdZ, 0, -fwdX)
+    const rightX = fwdZ;
+    const rightZ = -fwdX;
 
-    // 2. Cached 3-point ahead terrain probe (recomputes only when ball moves or aim yaw turns > 1.5°)
-    const key = `${Math.round(this.ballState.pos.x * 5)},${Math.round(this.ballState.pos.z * 5)},${Math.round(aimYaw * 38)}`;
+    const key = `${isPutt ? 'P' : 'S'}_${Math.round(this.ballState.pos.x * 5)},${Math.round(this.ballState.pos.z * 5)},${Math.round(aimYaw * 42)}`;
     if (key !== this.cachedArrowSlopeKey) {
       this.cachedArrowSlopeKey = key;
-      let probeMaxDeg = 5.0;
-      const pivotStartY = baseY + 0.09;
-      for (const dist of [0.85, 1.7, 2.55]) {
-        const px = this.ballState.pos.x + this.aimDirXZ.x * dist;
-        const pz = this.ballState.pos.z + this.aimDirXZ.z * dist;
-        const s = this.sampleTerrain(px, pz, pivotStartY + 8);
-        if (s.hit) {
-          // Keep at least +0.18m crisp vertical clearance above terrain along the entire arrow blade!
-          const reqDeg = (Math.atan2(s.y + 0.18 - pivotStartY, dist) * 180) / Math.PI;
-          if (reqDeg > probeMaxDeg) probeMaxDeg = reqDeg;
+
+      const basePivotY = baseY + (isPutt ? 0.065 : 0.09);
+      const minClearM = isPutt ? 0.065 : 0.15;
+      const dists = isPutt ? [0.5, 1.25, 2.2] : [0.65, 1.5, 2.55];
+      const latSpan = isPutt ? 0.48 : 1.05;
+      const lats = [-latSpan, 0, latSpan];
+
+      // 1. Sample 3x3 terrain heights across the full width & length of the arrow(s)
+      const samples: Array<{ dist: number; lat: number; y: number }> = [];
+      let crossSlopeSum = 0;
+      let crossSlopeCount = 0;
+      for (let di = 0; di < dists.length; di++) {
+        const dist = dists[di];
+        let leftY: number | null = null;
+        let rightY: number | null = null;
+        for (let li = 0; li < lats.length; li++) {
+          const lat = lats[li];
+          const px = this.ballState.pos.x + fwdX * dist + rightX * lat;
+          const pz = this.ballState.pos.z + fwdZ * dist + rightZ * lat;
+          const s = this.sampleTerrain(px, pz, basePivotY + 8);
+          if (s.hit) {
+            samples.push({ dist, lat, y: s.y });
+            if (lat < 0) leftY = s.y;
+            else if (lat > 0) rightY = s.y;
+          }
+        }
+        if (leftY !== null && rightY !== null) {
+          crossSlopeSum += (rightY - leftY) / (latSpan * 2);
+          crossSlopeCount++;
         }
       }
-      this.cachedArrowMinDeg = probeMaxDeg;
+
+      // 2. Smooth cross-slope roll matching the true sidehill plane so left/right wings stay parallel to ground!
+      const localRightTan = -(n.x * rightX + n.z * rightZ) / ny;
+      const avgRightTan = crossSlopeCount > 0 ? crossSlopeSum / crossSlopeCount : localRightTan;
+      const blendedRightTan = localRightTan * 0.35 + avgRightTan * 0.65;
+      const rollRad = Math.max((-28 * Math.PI) / 180, Math.min((28 * Math.PI) / 180, Math.atan(blendedRightTan)));
+      const sinRoll = Math.sin(rollRad);
+
+      // 3. Base lift guard if a sharp bump/ridge right next to the ball rises under the arrow base
+      let extraLift = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const sp = samples[i];
+        if (sp.dist <= 0.75) {
+          const reqBaseY = sp.y + minClearM - sp.lat * sinRoll;
+          if (reqBaseY > basePivotY + extraLift) {
+            extraLift = Math.min(0.26, reqBaseY - basePivotY);
+          }
+        }
+      }
+
+      // 4. Exact worst-case minimum pitch across ALL 9 footprint points so ZERO corners ever clip!
+      const effectivePivotY = basePivotY + extraLift;
+      const localFwdTan = -(n.x * fwdX + n.z * fwdZ) / ny;
+      let minPitchDeg = (Math.atan(localFwdTan) * 180) / Math.PI + (isPutt ? 0.5 : 4.5);
+
+      for (let i = 0; i < samples.length; i++) {
+        const sp = samples[i];
+        const neededTipY = sp.y + minClearM - sp.lat * sinRoll;
+        const reqDeg = (Math.atan2(neededTipY - effectivePivotY, sp.dist) * 180) / Math.PI;
+        if (reqDeg > minPitchDeg) minPitchDeg = reqDeg;
+      }
+
+      this.cachedArrowRollRad = rollRad;
+      this.cachedArrowLiftY = extraLift;
+      this.cachedArrowMinDeg = isPutt
+        ? Math.max(-14, Math.min(32, minPitchDeg))
+        : Math.max(5.0, Math.min(72, minPitchDeg));
     }
 
-    return Math.min(72, Math.max(isPutt ? 6.0 : 5.0, localSlopeDeg, this.cachedArrowMinDeg));
+    return {
+      minPitchDeg: this.cachedArrowMinDeg,
+      rollRad: this.cachedArrowRollRad,
+      liftY: this.cachedArrowLiftY,
+    };
+  }
+
+  private computeMinArrowClearanceDeg(aimYaw: number, isPutt: boolean): number {
+    return this.computeArrowSlopeFit(aimYaw, isPutt).minPitchDeg;
   }
 
   private updateSetupArrows(): void {
@@ -3893,36 +3963,20 @@ export class WallaceCreekEngine {
     const showHeightArrow = this.isInSetupPhase();
     this.heightArrowRoot.setEnabled(showHeightArrow);
     if (showHeightArrow) {
-      this.heightArrowRoot.position.set(this.ballState.pos.x, baseY + (isPutt ? 0.035 : 0.03), this.ballState.pos.z);
+      const fit = this.computeArrowSlopeFit(aimYaw, isPutt);
+      this.heightArrowRoot.position.set(this.ballState.pos.x, baseY + (isPutt ? 0.04 : 0.03), this.ballState.pos.z);
       this.heightArrowRoot.rotation.y = aimYaw;
       if (isPutt) {
-        // Putting arrow lies FLAT along the green contour — ZERO artificial upward loft!
-        this.heightArrowPivot.position.set(0, 0.02, 0.12);
-        const n = this.currentBallNormal;
-        const slopeTan = -(n.x * this.aimDirXZ.x + n.z * this.aimDirXZ.z) / Math.max(0.25, n.y);
-        let puttSlopeDeg = (Math.atan(slopeTan) * 180) / Math.PI;
-        // Check 1.1m & 2.1m ahead along putt line purely to keep the flat arrow grazing 3.5cm above green undulations
-        const pivotY = baseY + 0.055;
-        for (const dist of [1.1, 2.1]) {
-          const s = this.sampleTerrain(
-            this.ballState.pos.x + this.aimDirXZ.x * dist,
-            this.ballState.pos.z + this.aimDirXZ.z * dist,
-            pivotY + 4,
-          );
-          if (s.hit) {
-            const reqDeg = (Math.atan2(s.y + 0.035 - pivotY, dist) * 180) / Math.PI;
-            if (reqDeg > puttSlopeDeg) puttSlopeDeg = reqDeg;
-          }
-        }
-        puttSlopeDeg = Math.max(-14, Math.min(20, puttSlopeDeg));
-        this.heightArrowPivot.rotation.x = -(puttSlopeDeg * Math.PI) / 180;
+        // Putting arrow conforms seamlessly to BOTH forward & sidehill green slope — ZERO artificial loft & ZERO surface penetration!
+        this.heightArrowPivot.position.set(0, 0.025 + fit.liftY, 0.12);
+        this.heightArrowPivot.rotation.set(-(fit.minPitchDeg * Math.PI) / 180, 0, fit.rollRad);
         this.heightArrowPivot.scaling.set(0.72, 1.0, 0.88);
       } else {
-        this.heightArrowPivot.position.set(0, 0.06, 0.12);
-        const minClearDeg = this.computeMinArrowClearanceDeg(aimYaw, false);
+        this.heightArrowPivot.position.set(0, 0.06 + fit.liftY, 0.12);
         const actualLaunchDeg = computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape);
-        const safeLaunchDeg = Math.max(actualLaunchDeg, minClearDeg);
-        this.heightArrowPivot.rotation.x = -(safeLaunchDeg * Math.PI) / 180;
+        const safeLaunchDeg = Math.max(actualLaunchDeg, fit.minPitchDeg);
+        // Apply gentle sidehill roll clearance so neither the main arrow nor flanking Draw/Fade arrows ever clip sidehills!
+        this.heightArrowPivot.rotation.set(-(safeLaunchDeg * Math.PI) / 180, 0, fit.rollRad * 0.85);
         this.heightArrowPivot.scaling.set(1.0, 1.0, 1.0);
       }
       if (this.glowArrowShaderMat) {
