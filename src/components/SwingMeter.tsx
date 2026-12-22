@@ -1,10 +1,12 @@
 import React from 'react';
-import type { GameHudSnapshot } from '../golf/WallaceCreekEngine';
+import type { GameHudSnapshot, ShotCurveMode } from '../golf/WallaceCreekEngine';
 
 interface SwingMeterProps {
   snap: GameHudSnapshot;
   compact?: boolean;
   onSwingClick: () => void;
+  onSelectCurveMode?: (mode: ShotCurveMode) => void;
+  onLockCurve?: (explicit01?: number) => void;
 }
 
 /**
@@ -29,7 +31,13 @@ function smileArcPoint(u: number): { x: number; y: number; angleDeg: number } {
   };
 }
 
-export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, onSwingClick }) => {
+export const SwingMeter: React.FC<SwingMeterProps> = ({
+  snap,
+  compact = false,
+  onSwingClick,
+  onSelectCurveMode,
+  onLockCurve,
+}) => {
   const {
     phase,
     meterPower01,
@@ -37,6 +45,10 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
     meterPointerU,
     lastShotQuality,
     club,
+    shotCurveMode,
+    shotCurveSelecting,
+    shotCurveSweep01,
+    shotCurveLockedAmount,
     lastCarryM,
     lastTotalM,
     lastApexM,
@@ -61,10 +73,27 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
       ? (club.totalM * Math.pow(Math.max(0.05, activePower), 1.38)).toFixed(1)
       : Math.round(club.carryM * Math.pow(Math.max(0.05, activePower), 0.92));
 
+  const canShapeCurve =
+    club.category !== 'putter' &&
+    (phase === 'aiming' || phase === 'setup_club' || phase === 'setup_direction' || phase === 'setup_height');
+  const activeCurveMag01 = shotCurveSelecting ? shotCurveSweep01 : Math.abs(shotCurveLockedAmount);
+  const curvePct = Math.round(activeCurveMag01 * 100);
+  // Needle position on the full Draw (0%) <-> Center (50%) <-> Fade (100%) bar!
+  const curveBarPercent =
+    shotCurveMode === 'draw'
+      ? 50 - activeCurveMag01 * 48
+      : shotCurveMode === 'fade'
+        ? 50 + activeCurveMag01 * 48
+        : 50;
+
   let ctaLabel =
     club.category === 'putter'
       ? 'TAP OR SPACE TO PUTT!'
-      : `TAP OR SPACE TO SWING! · LOFT ${snap.actualLaunchDeg}°`;
+      : shotCurveSelecting
+        ? `CLICK OR SPACE TO LOCK ${shotCurveMode.toUpperCase()} (${curvePct}%)!`
+        : shotCurveMode !== 'straight' && Math.abs(shotCurveLockedAmount) > 0.01
+          ? `${shotCurveMode.toUpperCase()} ${curvePct}% LOCKED · TAP TO SWING!`
+          : `TAP OR SPACE TO SWING! · LOFT ${snap.actualLaunchDeg}°`;
   if (phase === 'backswing') ctaLabel = `LOCK POWER! (${Math.round(activePower * 100)}% · ${estDistM} M)`;
   else if (phase === 'accuracy') ctaLabel = 'HIT GREEN SWEET SPOT!';
   else if (phase === 'flight' || phase === 'downswing') {
@@ -76,8 +105,165 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
     ctaLabel = 'TAP OR SPACE TO PLAY!';
   }
 
+  const handleCurveBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (!onLockCurve || shotCurveMode === 'straight') return;
+    if (shotCurveSelecting) {
+      // 1-Click lock right at the live sweeping needle position!
+      onLockCurve();
+      return;
+    }
+    // If already locked, tapping directly on the active half of the bar lets you adjust instantly!
+    const rect = e.currentTarget.getBoundingClientRect();
+    const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    if (shotCurveMode === 'draw' && normX <= 0.52) {
+      onLockCurve(Math.max(0.08, Math.min(1, (0.5 - normX) / 0.48)));
+    } else if (shotCurveMode === 'fade' && normX >= 0.48) {
+      onLockCurve(Math.max(0.08, Math.min(1, (normX - 0.5) / 0.48)));
+    }
+  };
+
   return (
     <div className="flex flex-col items-center select-none pointer-events-auto w-full">
+      {/* === OPTIONAL DRAW / FADE SHOT SHAPE PILLS + 1-CLICK CURVE BAR DIRECTLY ABOVE 3-CLICK SWING ARC === */}
+      {canShapeCurve && onSelectCurveMode && (
+        <div
+          className="flex flex-col items-center gap-1.5 mb-1.5 w-full"
+          style={{ maxWidth: compact ? 360 : 480 }}
+        >
+          <div className="flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectCurveMode('draw');
+              }}
+              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1.5 ${
+                compact ? 'px-3 py-1 text-[11px]' : 'px-4 py-1.5 text-xs sm:text-sm'
+              } ${
+                shotCurveMode === 'draw'
+                  ? 'bg-gradient-to-b from-emerald-400 to-teal-600 text-white border-2 border-emerald-100 shadow-[0_0_16px_rgba(52,245,197,0.7)]'
+                  : 'arcade-pill text-emerald-200/95 hover:brightness-115 opacity-90'
+              }`}
+              title="Optional Draw shot shape (curves right-to-left)"
+            >
+              <span>↶ DRAW</span>
+              {shotCurveMode === 'draw' && !shotCurveSelecting && (
+                <span className="text-yellow-200">{curvePct}%</span>
+              )}
+            </button>
+
+            {shotCurveMode !== 'straight' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectCurveMode('straight');
+                }}
+                className={`rounded-full font-black uppercase cursor-pointer transition bg-slate-900/85 hover:bg-slate-800 text-slate-200 border border-sky-300/50 ${
+                  compact ? 'px-2.5 py-1 text-[10px]' : 'px-3 py-1 text-[11px]'
+                }`}
+                title="Cancel Draw/Fade and hit pure Straight shot"
+              >
+                STRAIGHT
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectCurveMode('fade');
+              }}
+              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1.5 ${
+                compact ? 'px-3 py-1 text-[11px]' : 'px-4 py-1.5 text-xs sm:text-sm'
+              } ${
+                shotCurveMode === 'fade'
+                  ? 'bg-gradient-to-b from-amber-400 to-orange-600 text-white border-2 border-amber-100 shadow-[0_0_16px_rgba(255,154,52,0.7)]'
+                  : 'arcade-pill text-amber-200/95 hover:brightness-115 opacity-90'
+              }`}
+              title="Optional Fade shot shape (curves left-to-right)"
+            >
+              {shotCurveMode === 'fade' && !shotCurveSelecting && (
+                <span className="text-yellow-100">{curvePct}%</span>
+              )}
+              <span>FADE ↷</span>
+            </button>
+          </div>
+
+          {/* 1-Click Draw (Center -> Left) / Fade (Center -> Right) Curve Strength Bar */}
+          {shotCurveMode !== 'straight' && (
+            <div
+              onClick={handleCurveBarClick}
+              className="relative w-full cursor-pointer rounded-full overflow-visible"
+              style={{
+                height: compact ? 22 : 28,
+                background: 'linear-gradient(180deg, rgba(13,26,60,0.95), rgba(8,16,38,0.98))',
+                border: '2.5px solid #9cc8ff',
+                boxShadow: '0 0 0 2px #0b1838, 0 8px 20px rgba(0,0,0,0.55)',
+              }}
+              title={
+                shotCurveSelecting
+                  ? `Click or press Space to lock ${shotCurveMode.toUpperCase()} curve`
+                  : `Click on ${shotCurveMode.toUpperCase()} side to adjust strength`
+              }
+            >
+              {/* Left Half = DRAW active zone (Center -> Left) */}
+              <div
+                className="absolute inset-y-0.5 left-0.5 right-1/2 rounded-l-full transition-opacity"
+                style={{
+                  background:
+                    shotCurveMode === 'draw'
+                      ? 'linear-gradient(90deg, #00e5a8 0%, #2dd4bf 55%, #86efac 100%)'
+                      : 'rgba(30, 58, 108, 0.35)',
+                  opacity: shotCurveMode === 'draw' ? 0.92 : 0.35,
+                }}
+              />
+              {/* Right Half = FADE active zone (Center -> Right) */}
+              <div
+                className="absolute inset-y-0.5 left-1/2 right-0.5 rounded-r-full transition-opacity"
+                style={{
+                  background:
+                    shotCurveMode === 'fade'
+                      ? 'linear-gradient(90deg, #fde047 0%, #fb923c 55%, #f97316 100%)'
+                      : 'rgba(30, 58, 108, 0.35)',
+                  opacity: shotCurveMode === 'fade' ? 0.92 : 0.35,
+                }}
+              />
+
+              {/* Crisp Center (0%) Marker */}
+              <div className="absolute top-[-3px] bottom-[-3px] left-1/2 -translate-x-1/2 w-[3.5px] bg-white rounded-full shadow-[0_0_8px_rgba(255,255,255,0.9)] z-10" />
+
+              {/* Left / Center / Right Scale Labels */}
+              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] sm:text-xs font-black tracking-wider text-slate-950/90 pointer-events-none">
+                {shotCurveMode === 'draw' ? 'MAX DRAW' : ''}
+              </span>
+              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] sm:text-xs font-black tracking-wider text-slate-950/90 pointer-events-none">
+                {shotCurveMode === 'fade' ? 'MAX FADE' : ''}
+              </span>
+
+              {/* Sweeping / Locked Glowing Curve Pointer */}
+              <div
+                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center"
+                style={{ left: `${curveBarPercent}%` }}
+              >
+                <div
+                  className={`rounded-md border-2 border-slate-950 shadow-[0_0_12px_rgba(255,255,255,0.95)] ${
+                    compact ? 'w-3 h-6' : 'w-3.5 h-8'
+                  } ${
+                    shotCurveSelecting
+                      ? 'bg-white'
+                      : shotCurveMode === 'draw'
+                        ? 'bg-emerald-300'
+                        : 'bg-amber-300'
+                  }`}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {lastShotQuality && (phase === 'downswing' || phase === 'flight' || phase === 'settling') && (
         <div
           className="mb-1 px-4 py-1 rounded-full text-sm sm:text-base font-black tracking-wider uppercase arcade-text-shadow animate-bounce"

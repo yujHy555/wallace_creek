@@ -44,6 +44,7 @@ import {
   type HdriPresetId,
   type LightingSettings,
   type PostProcessSettings,
+  type ShotCurveMode,
 } from '../golf/WallaceCreekEngine';
 import { ControlsDiagram } from './ControlsDiagram';
 import { DevZonePanel } from './DevZonePanel';
@@ -69,6 +70,8 @@ interface GameHudProps {
   onAdjustBackspin: (delta01: number) => void;
   onCycleClub: (delta: number) => void;
   onSetShotShape: (shape: 'low' | 'standard' | 'high') => void;
+  onSelectCurveMode: (mode: ShotCurveMode) => void;
+  onLockCurve: (explicit01?: number) => void;
   onToggleScout: () => void;
   onTogglePullback: () => void;
   onToggleFlyover: () => void;
@@ -154,6 +157,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onAdjustBackspin,
   onCycleClub,
   onSetShotShape,
+  onSelectCurveMode,
+  onLockCurve,
   onToggleScout,
   onTogglePullback,
   onToggleFlyover,
@@ -752,7 +757,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <ChevronLeft className="w-7 h-7 stroke-[3.5]" />
                 </button>
                 <div className="flex-1 max-w-[440px]">
-                  <SwingMeter snap={snap} compact onSwingClick={onSwingClick} />
+                  <SwingMeter
+                    snap={snap}
+                    compact
+                    onSwingClick={onSwingClick}
+                    onSelectCurveMode={onSelectCurveMode}
+                    onLockCurve={onLockCurve}
+                  />
                 </div>
                 <button
                   onClick={() => onAdjustAimDeg(0.5)}
@@ -838,7 +849,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <ChevronLeft className="w-9 h-9 stroke-[3.6]" />
                 </button>
                 <div className="flex-1 max-w-[660px]">
-                  <SwingMeter snap={snap} onSwingClick={onSwingClick} />
+                  <SwingMeter
+                    snap={snap}
+                    onSwingClick={onSwingClick}
+                    onSelectCurveMode={onSelectCurveMode}
+                    onLockCurve={onLockCurve}
+                  />
                 </div>
                 <button
                   onClick={() => onAdjustAimDeg(0.5)}

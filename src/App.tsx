@@ -31,6 +31,7 @@ import {
   type HdriPresetId,
   type LightingSettings,
   type PostProcessSettings,
+  type ShotCurveMode,
 } from './golf/WallaceCreekEngine';
 
 const INITIAL_SNAPSHOT: GameHudSnapshot = {
@@ -51,6 +52,10 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   shotShape: 'standard',
   launchHeightDeltaDeg: 0,
   actualLaunchDeg: PGA_TOUR_CLUBS[10].launchDeg,
+  shotCurveMode: 'straight',
+  shotCurveSelecting: false,
+  shotCurveSweep01: 0,
+  shotCurveLockedAmount: 0,
   userBackspin01: 0,
   backspinEligible: true,
   backspinWindowActive: false,
@@ -300,6 +305,8 @@ export function App() {
         onAdjustBackspin={(d) => engineRef.current?.adjustBackspin(d)}
         onCycleClub={(d) => engineRef.current?.cycleClub(d)}
         onSetShotShape={(s) => engineRef.current?.setShotShape(s)}
+        onSelectCurveMode={(m: ShotCurveMode) => engineRef.current?.selectShotCurveMode(m)}
+        onLockCurve={(v?: number) => engineRef.current?.lockShotCurve(v)}
         onToggleScout={() => engineRef.current?.toggleCameraScout()}
         onTogglePullback={() => engineRef.current?.toggleCameraPullback()}
         onToggleFlyover={() => engineRef.current?.toggleFlyover()}

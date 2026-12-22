@@ -127,6 +127,8 @@ export type GamePhase =
 
 export type CameraMode = 'address' | 'scout' | 'putting' | 'green_inspect';
 
+export type ShotCurveMode = 'straight' | 'draw' | 'fade';
+
 export type HdriPresetId = 'morning' | 'puresky_2k' | 'golden' | 'sunset' | 'anime_sky';
 
 export interface LightingSettings {
@@ -382,6 +384,14 @@ export interface GameHudSnapshot {
   clubIndex: number;
   club: GolfClub;
   shotShape: ShotShapeMode;
+  /** Optional Draw / Fade shot shaping mode ('straight' = zero intentional curve!) */
+  shotCurveMode: ShotCurveMode;
+  /** True while the 1-Click Curve Strength Bar is actively sweeping waiting for click to lock */
+  shotCurveSelecting: boolean;
+  /** Live curve sweep magnitude 0..1 while selecting */
+  shotCurveSweep01: number;
+  /** Locked signed curve amount (-1 = max Draw left .. 0 = pure Straight .. +1 = max Fade right) */
+  shotCurveLockedAmount: number;
   /** Continuous height arrow offset in degrees (-5..+6) */
   launchHeightDeltaDeg: number;
   /** True real-world launch elevation angle in degrees matching BOTH Height Arrow & physics 1:1! */
@@ -560,6 +570,10 @@ export class WallaceCreekEngine {
   private heightArrowPivot: TransformNode;
   private heightArrowMat!: PBRMaterial;
   private glowArrowShaderMat: ShaderMaterial | null = null;
+  private drawArrowShaderMat: ShaderMaterial | null = null;
+  private fadeArrowShaderMat: ShaderMaterial | null = null;
+  private drawArrowMesh: Mesh | null = null;
+  private fadeArrowMesh: Mesh | null = null;
   private compassGlowTex: DynamicTexture | null = null;
   private tracerMesh: Mesh | null = null;
   private tracerMat: StandardMaterial;
@@ -581,6 +595,11 @@ export class WallaceCreekEngine {
   private strokeNumber = 1;
   private clubIndex = 10; // Pitching Wedge default
   private shotShape: ShotShapeMode = 'standard';
+  private shotCurveMode: ShotCurveMode = 'straight';
+  private shotCurveSelecting = false;
+  private shotCurveSweep01 = 0;
+  private shotCurveSweepDir = 1;
+  private shotCurveLockedAmount = 0;
   private launchHeightDeltaDeg = 0; // -5° (Low Punch) .. 0° (Std) .. +6° (High Loft)
   private userBackspin01 = 0; // 0..1 extra backspin applied in-flight within 50m of green on >=100m shots!
   private backspinEligible = false;
@@ -1551,6 +1570,130 @@ export class WallaceCreekEngine {
     arrowPlane.material = glowMat;
     arrowPlane.parent = this.heightArrowPivot;
     registerArrowMesh(arrowPlane);
+
+    // === 3. OPTIONAL CURVED DRAW (LEFT) & FADE (RIGHT) SDF GLOWING ARROWS (EXACT SAME LUMINOUS TRANSLUCENT STYLE!) ===
+    if (!Effect.ShadersStore['wallaceSdfCurvedArrowVertexShader']) {
+      Effect.ShadersStore['wallaceSdfCurvedArrowVertexShader'] = `
+        precision highp float;
+        attribute vec3 position;
+        attribute vec2 uv;
+        uniform mat4 worldViewProjection;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = worldViewProjection * vec4(position, 1.0);
+        }
+      `;
+      Effect.ShadersStore['wallaceSdfCurvedArrowFragmentShader'] = `
+        precision highp float;
+        uniform vec3 uBaseColor;
+        uniform vec3 uRimColor;
+        uniform float uTime;
+        uniform float uSide;
+        uniform float uBend;
+        uniform float uAlphaScale;
+        varying vec2 vUv;
+
+        float sdBox2(vec2 p, vec2 b) {
+          vec2 d = abs(p) - b;
+          return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+        }
+
+        float sdIsosceles(vec2 p, vec2 q) {
+          p.x = abs(p.x);
+          vec2 a = p - q * clamp(dot(p, q) / dot(q, q), 0.0, 1.0);
+          vec2 b = p - q * vec2(clamp(p.x / q.x, 0.0, 1.0), 1.0);
+          float s = -sign(q.y);
+          vec2 d = min(vec2(dot(a, a), s * (p.x * q.y - p.y * q.x)), vec2(dot(b, b), s * (p.y - q.y)));
+          return -sqrt(d.x) * sign(d.y);
+        }
+
+        void main() {
+          vec2 p = vec2(vUv.x - 0.5, vUv.y);
+
+          // Smooth curved centerline sweeping outward in uSide (-1 = Draw left, +1 = Fade right)
+          float yClamped = clamp(p.y, 0.08, 0.72);
+          float cx = uSide * uBend * (yClamped * yClamped - 0.44);
+          float slope = 2.0 * uSide * uBend * yClamped;
+          float perpScale = 1.0 / sqrt(1.0 + slope * slope);
+
+          // Curved shaft SDF with true perpendicular width preservation
+          float shaftHalfW = mix(0.068, 0.092, smoothstep(0.08, 0.68, p.y));
+          float dxPerp = (p.x - cx) * perpScale;
+          float dShaft = sdBox2(vec2(dxPerp, p.y - 0.40), vec2(shaftHalfW, 0.30));
+
+          // Tangent-aligned crisp arrowhead at the tip of the curved arc
+          float headY = 0.72;
+          float headCx = uSide * uBend * (headY * headY - 0.44);
+          float headSlope = 2.0 * uSide * uBend * headY;
+          float ang = atan(headSlope);
+          float ca = cos(ang);
+          float sa = sin(ang);
+          vec2 hp = p - vec2(headCx, headY);
+          // Rotate into tangent frame where +Y points forward along the curved tip!
+          vec2 rp = vec2(hp.x * ca - hp.y * sa, hp.x * sa + hp.y * ca);
+          float dHead = sdIsosceles(vec2(rp.x, 0.24 - rp.y), vec2(0.21, 0.23));
+
+          float d = min(dShaft, dHead);
+
+          float baseFade = smoothstep(0.06, 0.36, p.y);
+          float outerGlow = exp(-max(d, 0.0) * 18.0) * 0.40 * baseFade;
+          float inside = 1.0 - smoothstep(-0.008, 0.008, d);
+          float rimBand = (1.0 - smoothstep(0.0, 0.030, abs(d))) * smoothstep(0.08, 0.24, p.y);
+
+          float energyPulse = 0.90 + 0.10 * sin(p.y * 11.0 - uTime * 3.8);
+          float fillAlpha = inside * mix(0.14, 0.58, smoothstep(0.08, 0.88, p.y)) * baseFade;
+
+          vec3 col = mix(uBaseColor, uRimColor, clamp(rimBand * 0.92 + smoothstep(0.55, 0.94, p.y) * 0.36, 0.0, 1.0));
+          col *= energyPulse;
+          float alpha = clamp((fillAlpha + rimBand * 0.88 + outerGlow) * uAlphaScale, 0.0, 0.96);
+
+          if (alpha < 0.015) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `;
+    }
+
+    const createCurvedArrow = (name: string, side: -1 | 1, posX: number) => {
+      const mat = new ShaderMaterial(
+        `${name}Mat`,
+        this.scene,
+        { vertex: 'wallaceSdfCurvedArrow', fragment: 'wallaceSdfCurvedArrow' },
+        {
+          attributes: ['position', 'uv'],
+          uniforms: ['worldViewProjection', 'uBaseColor', 'uRimColor', 'uTime', 'uSide', 'uBend', 'uAlphaScale'],
+          needAlphaBlending: true,
+        },
+      );
+      mat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
+      mat.setColor3('uRimColor', Color3.FromHexString('#fff8d6'));
+      mat.setFloat('uTime', 0);
+      mat.setFloat('uSide', side);
+      mat.setFloat('uBend', 0.28);
+      mat.setFloat('uAlphaScale', 0.42);
+      mat.backFaceCulling = false;
+      mat.needDepthPrePass = false;
+
+      const plane = MeshBuilder.CreateGround(
+        name,
+        { width: 1.24, height: 2.18, subdivisions: 1 },
+        this.scene,
+      );
+      plane.position.set(posX, 0.015, 1.22);
+      plane.material = mat;
+      plane.parent = this.heightArrowPivot;
+      plane.isPickable = true;
+      plane.receiveShadows = false;
+      return { mat, plane };
+    };
+
+    const drawRig = createCurvedArrow('wallaceDrawArrowPick', -1, -0.96);
+    this.drawArrowShaderMat = drawRig.mat;
+    this.drawArrowMesh = drawRig.plane;
+
+    const fadeRig = createCurvedArrow('wallaceFadeArrowPick', 1, 0.96);
+    this.fadeArrowShaderMat = fadeRig.mat;
+    this.fadeArrowMesh = fadeRig.plane;
 
     this.heightArrowRoot.setEnabled(false);
   }
@@ -3089,6 +3232,11 @@ export class WallaceCreekEngine {
     const elevDelta = this.pinPos.y - this.ballState.pos.y;
     this.clubIndex = recommendClubIndex(distM, elevDelta, this.ballState.surface);
     this.shotShape = 'standard';
+    this.shotCurveMode = 'straight';
+    this.shotCurveSelecting = false;
+    this.shotCurveSweep01 = 0;
+    this.shotCurveSweepDir = 1;
+    this.shotCurveLockedAmount = 0;
     this.launchHeightDeltaDeg = 0;
     this.userBackspin01 = 0;
     this.backspinEligible = distM >= 100 && PGA_TOUR_CLUBS[this.clubIndex].category !== 'putter';
@@ -3316,6 +3464,7 @@ export class WallaceCreekEngine {
         accuracyOffset: 0,
         shotShape: this.shotShape,
         launchHeightDeltaDeg: this.launchHeightDeltaDeg,
+        shotCurveAmount: this.shotCurveMode === 'straight' ? 0 : this.shotCurveLockedAmount,
         lie: this.ballState.surface,
         windVecXZ: this.getWindVecXZ(),
       },
@@ -3406,14 +3555,33 @@ export class WallaceCreekEngine {
     const showHeightArrow = this.isInSetupPhase();
     this.heightArrowRoot.setEnabled(showHeightArrow);
     if (showHeightArrow) {
-      const minClearDeg = this.computeMinArrowClearanceDeg(aimYaw, isPutt);
-      this.heightArrowRoot.position.set(this.ballState.pos.x, baseY + (isPutt ? 0.05 : 0.03), this.ballState.pos.z);
+      this.heightArrowRoot.position.set(this.ballState.pos.x, baseY + (isPutt ? 0.035 : 0.03), this.ballState.pos.z);
       this.heightArrowRoot.rotation.y = aimYaw;
       if (isPutt) {
-        // Sleek low putting guide arrow hugging green slope safely above undulations along exact putt aim line!
-        this.heightArrowPivot.rotation.x = -(minClearDeg * Math.PI) / 180;
-        this.heightArrowPivot.scaling.set(0.74, 1.0, 0.92);
+        // Putting arrow lies FLAT along the green contour — ZERO artificial upward loft!
+        this.heightArrowPivot.position.set(0, 0.02, 0.12);
+        const n = this.currentBallNormal;
+        const slopeTan = -(n.x * this.aimDirXZ.x + n.z * this.aimDirXZ.z) / Math.max(0.25, n.y);
+        let puttSlopeDeg = (Math.atan(slopeTan) * 180) / Math.PI;
+        // Check 1.1m & 2.1m ahead along putt line purely to keep the flat arrow grazing 3.5cm above green undulations
+        const pivotY = baseY + 0.055;
+        for (const dist of [1.1, 2.1]) {
+          const s = this.sampleTerrain(
+            this.ballState.pos.x + this.aimDirXZ.x * dist,
+            this.ballState.pos.z + this.aimDirXZ.z * dist,
+            pivotY + 4,
+          );
+          if (s.hit) {
+            const reqDeg = (Math.atan2(s.y + 0.035 - pivotY, dist) * 180) / Math.PI;
+            if (reqDeg > puttSlopeDeg) puttSlopeDeg = reqDeg;
+          }
+        }
+        puttSlopeDeg = Math.max(-14, Math.min(20, puttSlopeDeg));
+        this.heightArrowPivot.rotation.x = -(puttSlopeDeg * Math.PI) / 180;
+        this.heightArrowPivot.scaling.set(0.72, 1.0, 0.88);
       } else {
+        this.heightArrowPivot.position.set(0, 0.06, 0.12);
+        const minClearDeg = this.computeMinArrowClearanceDeg(aimYaw, false);
         const actualLaunchDeg = computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape);
         const safeLaunchDeg = Math.max(actualLaunchDeg, minClearDeg);
         this.heightArrowPivot.rotation.x = -(safeLaunchDeg * Math.PI) / 180;
@@ -3434,7 +3602,101 @@ export class WallaceCreekEngine {
           this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
         }
       }
+      if (this.drawArrowMesh) {
+        this.drawArrowMesh.setEnabled(!isPutt);
+        this.drawArrowMesh.isPickable = !isPutt && showHeightArrow;
+      }
+      if (this.fadeArrowMesh) {
+        this.fadeArrowMesh.setEnabled(!isPutt);
+        this.fadeArrowMesh.isPickable = !isPutt && showHeightArrow;
+      }
+      this.updateCurvedArrowVisuals();
     }
+  }
+
+  private updateCurvedArrowVisuals(): void {
+    const t = this.elapsedTotal;
+    // Gentle rhythmic optional-cue breathing pulse when neither Draw nor Fade is selected
+    const gentleFlash = 0.24 + 0.32 * (0.5 + 0.5 * Math.sin(t * 2.5));
+    const activeMag = this.shotCurveSelecting ? this.shotCurveSweep01 : Math.abs(this.shotCurveLockedAmount);
+
+    if (this.drawArrowShaderMat) {
+      this.drawArrowShaderMat.setFloat('uTime', t);
+      if (this.shotCurveMode === 'draw') {
+        this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#1de9a6'));
+        this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#eafff7'));
+        this.drawArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
+        this.drawArrowShaderMat.setFloat('uAlphaScale', this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96);
+      } else if (this.shotCurveMode === 'fade') {
+        this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
+        this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
+        this.drawArrowShaderMat.setFloat('uBend', 0.26);
+        this.drawArrowShaderMat.setFloat('uAlphaScale', 0.16);
+      } else {
+        this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
+        this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
+        this.drawArrowShaderMat.setFloat('uBend', 0.28);
+        this.drawArrowShaderMat.setFloat('uAlphaScale', gentleFlash);
+      }
+    }
+
+    if (this.fadeArrowShaderMat) {
+      this.fadeArrowShaderMat.setFloat('uTime', t);
+      if (this.shotCurveMode === 'fade') {
+        this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ff9430'));
+        this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff5d6'));
+        this.fadeArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
+        this.fadeArrowShaderMat.setFloat('uAlphaScale', this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96);
+      } else if (this.shotCurveMode === 'draw') {
+        this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
+        this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
+        this.fadeArrowShaderMat.setFloat('uBend', 0.26);
+        this.fadeArrowShaderMat.setFloat('uAlphaScale', 0.16);
+      } else {
+        this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
+        this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
+        this.fadeArrowShaderMat.setFloat('uBend', 0.28);
+        this.fadeArrowShaderMat.setFloat('uAlphaScale', gentleFlash);
+      }
+    }
+  }
+
+  public selectShotCurveMode(mode: ShotCurveMode): void {
+    if (!this.isInSetupPhase()) return;
+    const club = PGA_TOUR_CLUBS[this.clubIndex];
+    if (club.category === 'putter') return;
+
+    // Clicking the already-active Draw or Fade button toggles cleanly back to Straight (0 curve)
+    if (mode === 'straight' || this.shotCurveMode === mode) {
+      this.shotCurveMode = 'straight';
+      this.shotCurveSelecting = false;
+      this.shotCurveSweep01 = 0;
+      this.shotCurveSweepDir = 1;
+      this.shotCurveLockedAmount = 0;
+      golfAudio.playUiClick(460);
+    } else {
+      this.shotCurveMode = mode;
+      this.shotCurveSelecting = true;
+      this.shotCurveSweep01 = 0.08;
+      this.shotCurveSweepDir = 1;
+      this.shotCurveLockedAmount = 0;
+      golfAudio.playUiClick(mode === 'draw' ? 620 : 660);
+    }
+    this.updateCurvedArrowVisuals();
+    this.updateShotPreview();
+    this.pushHudSnapshot(true);
+  }
+
+  public lockShotCurve(explicit01?: number): void {
+    if (!this.isInSetupPhase() || this.shotCurveMode === 'straight') return;
+    const mag = Math.max(0.08, Math.min(1, explicit01 !== undefined ? explicit01 : this.shotCurveSweep01));
+    this.shotCurveSelecting = false;
+    this.shotCurveSweep01 = mag;
+    this.shotCurveLockedAmount = this.shotCurveMode === 'draw' ? -mag : mag;
+    golfAudio.playUiClick(760);
+    this.updateCurvedArrowVisuals();
+    this.updateShotPreview();
+    this.pushHudSnapshot(true);
   }
 
   // === USER CONTROLS (4-STEP SHOT SETUP -> 3-CLICK SWING) ===
@@ -3520,6 +3782,11 @@ export class WallaceCreekEngine {
     }
 
     if (this.phase === 'aiming') {
+      // If the optional 1-Click Draw/Fade Curve Bar is sweeping, 1 click locks the curve strength first!
+      if (this.shotCurveSelecting && this.shotCurveMode !== 'straight') {
+        this.lockShotCurve();
+        return;
+      }
       // CLICK 1: Start backswing & seamless power gauge sweep rightward from SWEET_U!
       this.pullbackTimerSec = 0;
       this.phase = 'backswing';
@@ -3673,6 +3940,10 @@ export class WallaceCreekEngine {
       this.cameraMode = 'putting';
       this.launchHeightDeltaDeg = 0;
       this.shotShape = 'standard';
+      this.shotCurveMode = 'straight';
+      this.shotCurveSelecting = false;
+      this.shotCurveSweep01 = 0;
+      this.shotCurveLockedAmount = 0;
       this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
       this.greenGrid.setVisible(true);
       if (this.phase === 'setup_height') this.phase = 'aiming';
@@ -3809,6 +4080,9 @@ export class WallaceCreekEngine {
     this.roughGrassRig?.tick(this.elapsedTotal);
     if (this.glowArrowShaderMat) {
       this.glowArrowShaderMat.setFloat('uTime', this.elapsedTotal);
+    }
+    if (this.heightArrowRoot.isEnabled()) {
+      this.updateCurvedArrowVisuals();
     }
     // Constant smooth slow HDRI sky cloud drift loop across ALL HDRI presets (sun shadows stay rock-solid!)
     this.skyDriftRad = (this.skyDriftRad + dt * 0.0085) % (Math.PI * 2);
@@ -3991,6 +4265,19 @@ export class WallaceCreekEngine {
       this.updateShotPreview();
     }
 
+    // Live 1-Click Draw (Center -> Left) / Fade (Center -> Right) Curve Bar smooth sweep!
+    if (this.shotCurveSelecting && this.shotCurveMode !== 'straight') {
+      const curveSweepSpeed = 1.12;
+      this.shotCurveSweep01 += this.shotCurveSweepDir * curveSweepSpeed * dt;
+      if (this.shotCurveSweep01 >= 1.0) {
+        this.shotCurveSweep01 = 1.0;
+        this.shotCurveSweepDir = -1;
+      } else if (this.shotCurveSweep01 <= 0.06) {
+        this.shotCurveSweep01 = 0.06;
+        this.shotCurveSweepDir = 1;
+      }
+    }
+
     // Gentle pulse on the 4 golden compass cardinal ticks
     if (this.directionArrowRoot.isEnabled()) {
       const pulse = 1.0 + Math.sin(this.elapsedTotal * 3.4) * 0.06;
@@ -4092,6 +4379,8 @@ export class WallaceCreekEngine {
       accuracyOffset: acc,
       shotShape: this.shotShape,
       launchHeightDeltaDeg: this.launchHeightDeltaDeg,
+      shotCurveAmount:
+        club.category === 'putter' || this.shotCurveMode === 'straight' ? 0 : this.shotCurveLockedAmount,
       userBackspin01: 0,
       lie: this.ballState.surface,
       windVecXZ: this.getWindVecXZ(),
@@ -4737,6 +5026,26 @@ export class WallaceCreekEngine {
       return;
     }
     if (e.button === 0 && this.isInSetupPhase()) {
+      // Allow clicking directly on the gently flashing 3D Draw (left) or Fade (right) curved arrows!
+      if (!this.objectPickMode && PGA_TOUR_CLUBS[this.clubIndex].category !== 'putter') {
+        const rect = this.canvas.getBoundingClientRect();
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        const curvePick = this.scene.pick(
+          px,
+          py,
+          (m) => (m === this.drawArrowMesh || m === this.fadeArrowMesh) && m.isEnabled() && m.isPickable,
+        );
+        if (curvePick?.hit && curvePick.pickedMesh) {
+          const pickedMode: ShotCurveMode = curvePick.pickedMesh === this.drawArrowMesh ? 'draw' : 'fade';
+          if (this.shotCurveSelecting && this.shotCurveMode === pickedMode) {
+            this.lockShotCurve();
+          } else {
+            this.selectShotCurveMode(pickedMode);
+          }
+          return;
+        }
+      }
       this.isDragging = true;
       this.activePointerId = e.pointerId;
       this.dragLastX = e.clientX;
@@ -4797,7 +5106,11 @@ export class WallaceCreekEngine {
 
   private pushHudSnapshot(force: boolean): void {
     const now = performance.now();
-    const highFreq = this.phase === 'backswing' || this.phase === 'accuracy' || this.phase === 'flight';
+    const highFreq =
+      this.phase === 'backswing' ||
+      this.phase === 'accuracy' ||
+      this.phase === 'flight' ||
+      this.shotCurveSelecting;
     const minInterval = highFreq ? 16 : 90;
     if (!force && now - this.lastHudPushMs < minInterval) return;
     this.lastHudPushMs = now;
@@ -4832,6 +5145,10 @@ export class WallaceCreekEngine {
       clubIndex: this.clubIndex,
       club,
       shotShape: this.shotShape,
+      shotCurveMode: this.shotCurveMode,
+      shotCurveSelecting: this.shotCurveSelecting,
+      shotCurveSweep01: this.shotCurveSweep01,
+      shotCurveLockedAmount: this.shotCurveLockedAmount,
       launchHeightDeltaDeg: this.launchHeightDeltaDeg,
       actualLaunchDeg: Math.round(computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape)),
       userBackspin01: this.userBackspin01,
@@ -4895,6 +5212,8 @@ export class WallaceCreekEngine {
     this.menuFlybyClouds.dispose();
     this.ssaoPipeline?.dispose();
     this.glowArrowShaderMat?.dispose();
+    this.drawArrowShaderMat?.dispose();
+    this.fadeArrowShaderMat?.dispose();
     this.compassGlowTex?.dispose();
     this.greenTurfRig?.dispose();
     this.teeInnerTurfRig?.dispose();

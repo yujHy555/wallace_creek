@@ -39,8 +39,8 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Extracts a clean world-baked, base-centered template VertexData from a source GLB pine primitive
- * (normalized so its trunk base sits cleanly at (0, 0, 0) upright in +Y!).
+ * Extracts a clean world-baked, base-centered, STRICTLY UPRIGHT (+Y) template VertexData
+ * from a source GLB pine primitive (removes any artist lean baked into the source GLB tree!).
  */
 function buildCenteredPineTemplate(
   srcMesh: AbstractMesh,
@@ -48,6 +48,7 @@ function buildCenteredPineTemplate(
   pivotY: number,
   pivotZ: number,
   invScaleY: number,
+  uprightMat: Matrix,
 ): VertexData | null {
   const pos = srcMesh.getVerticesData(VertexBuffer.PositionKind);
   const norm = srcMesh.getVerticesData(VertexBuffer.NormalKind);
@@ -56,22 +57,26 @@ function buildCenteredPineTemplate(
 
   srcMesh.computeWorldMatrix(true);
   const wm = srcMesh.getWorldMatrix();
-  const det = wm.determinant();
+  // Exact inverse-transpose matrix for normals under negative-determinant glTF __root__ scaling!
+  const normMat = wm.clone().invert().transpose();
   const vertCount = pos.length / 3;
   const outPos = new Float32Array(pos.length);
   const outNorm = new Float32Array(pos.length);
 
   for (let i = 0; i < vertCount; i++) {
     const wp = Vector3.TransformCoordinates(new Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]), wm);
-    outPos[i * 3] = (wp.x - pivotX) * invScaleY;
-    outPos[i * 3 + 1] = (wp.y - pivotY) * invScaleY;
-    outPos[i * 3 + 2] = (wp.z - pivotZ) * invScaleY;
+    const rel = new Vector3((wp.x - pivotX) * invScaleY, (wp.y - pivotY) * invScaleY, (wp.z - pivotZ) * invScaleY);
+    const upPos = Vector3.TransformCoordinates(rel, uprightMat);
+    outPos[i * 3] = upPos.x;
+    outPos[i * 3 + 1] = upPos.y;
+    outPos[i * 3 + 2] = upPos.z;
 
     if (norm && norm.length === pos.length) {
-      const wn = Vector3.TransformNormal(new Vector3(norm[i * 3], norm[i * 3 + 1], norm[i * 3 + 2]), wm).normalize();
-      outNorm[i * 3] = wn.x;
-      outNorm[i * 3 + 1] = wn.y;
-      outNorm[i * 3 + 2] = wn.z;
+      const wn = Vector3.TransformNormal(new Vector3(norm[i * 3], norm[i * 3 + 1], norm[i * 3 + 2]), normMat).normalize();
+      const upN = Vector3.TransformNormal(wn, uprightMat).normalize();
+      outNorm[i * 3] = upN.x;
+      outNorm[i * 3 + 1] = upN.y;
+      outNorm[i * 3 + 2] = upN.z;
     } else {
       outNorm[i * 3] = 0;
       outNorm[i * 3 + 1] = 1;
@@ -79,9 +84,28 @@ function buildCenteredPineTemplate(
     }
   }
 
-  // Preserve proper front-face triangle winding if source GLB had negative-Z mirror root determinant!
+  // Self-verifying front-face winding check: match Babylon's CW front-face convention to exact outward normals!
+  let alignedCount = 0;
+  const sampleTris = Math.min(indices.length / 3, 24);
+  for (let t = 0; t < sampleTris; t++) {
+    const a = indices[t * 3];
+    const b = indices[t * 3 + 1];
+    const c = indices[t * 3 + 2];
+    const p0 = new Vector3(outPos[a * 3], outPos[a * 3 + 1], outPos[a * 3 + 2]);
+    const p1 = new Vector3(outPos[b * 3], outPos[b * 3 + 1], outPos[b * 3 + 2]);
+    const p2 = new Vector3(outPos[c * 3], outPos[c * 3 + 1], outPos[c * 3 + 2]);
+    // In Left-Handed Babylon, front-face CW triangle (p0, p1, p2) has outward normal along cross(p1 - p0, p2 - p0)
+    const geoN = Vector3.Cross(p1.subtract(p0), p2.subtract(p0));
+    const vN = new Vector3(outNorm[a * 3], outNorm[a * 3 + 1], outNorm[a * 3 + 2]);
+    if (Vector3.Dot(geoN, vN) >= 0) alignedCount++;
+    else alignedCount--;
+  }
+
+  // In Left-Handed Babylon WebGL front-face culling, outward-facing front triangles have dot(Cross(p1-p0, p2-p0), outwardNormal) < 0!
+  const needSwap = alignedCount > 0;
+
   const outIdx = new Uint32Array(indices.length);
-  if (det < 0) {
+  if (needSwap) {
     for (let t = 0; t < indices.length; t += 3) {
       outIdx[t] = indices[t];
       outIdx[t + 1] = indices[t + 2];
@@ -176,15 +200,74 @@ export function createChunkedPineForestScatter(
   trunkSrc.computeWorldMatrix(true);
   const fBB = foliageSrc.getBoundingInfo().boundingBox;
   const tBB = trunkSrc.getBoundingInfo().boundingBox;
-  const pivotX = tBB.centerWorld.x;
-  const pivotZ = tBB.centerWorld.z;
+  // Compute exact world-space trunk-base-to-foliage-apex vector so we de-tilt ANY artist lean
+  // baked into the source GLB pine and align our template axis 100% strictly vertical (+Y)!
+  let pivotX = tBB.centerWorld.x;
+  let pivotZ = tBB.centerWorld.z;
   const pivotY = Math.min(tBB.minimumWorld.y, fBB.minimumWorld.y);
-  const rawHeight = Math.max(2.0, Math.max(fBB.maximumWorld.y, tBB.maximumWorld.y) - pivotY);
+
+  // Measure lowest trunk centroid & highest foliage apex in world space
+  const tPos = trunkSrc.getVerticesData(VertexBuffer.PositionKind);
+  const fPos = foliageSrc.getVerticesData(VertexBuffer.PositionKind);
+  const tWm = trunkSrc.getWorldMatrix();
+  const fWm = foliageSrc.getWorldMatrix();
+  let baseSumX = 0;
+  let baseSumZ = 0;
+  let baseCount = 0;
+  if (tPos) {
+    const baseThreshY = tBB.minimumWorld.y + (tBB.maximumWorld.y - tBB.minimumWorld.y) * 0.25;
+    for (let i = 0; i < tPos.length; i += 3) {
+      const wp = Vector3.TransformCoordinates(new Vector3(tPos[i], tPos[i + 1], tPos[i + 2]), tWm);
+      if (wp.y <= baseThreshY) {
+        baseSumX += wp.x;
+        baseSumZ += wp.z;
+        baseCount++;
+      }
+    }
+  }
+  if (baseCount > 0) {
+    pivotX = baseSumX / baseCount;
+    pivotZ = baseSumZ / baseCount;
+  }
+
+  let apexX = fBB.centerWorld.x;
+  let apexY = fBB.maximumWorld.y;
+  let apexZ = fBB.centerWorld.z;
+  if (fPos) {
+    let bestY = -Infinity;
+    for (let i = 0; i < fPos.length; i += 3) {
+      const wp = Vector3.TransformCoordinates(new Vector3(fPos[i], fPos[i + 1], fPos[i + 2]), fWm);
+      if (wp.y > bestY) {
+        bestY = wp.y;
+        apexX = wp.x;
+        apexY = wp.y;
+        apexZ = wp.z;
+      }
+    }
+  }
+
+  const srcAxis = new Vector3(apexX - pivotX, apexY - pivotY, apexZ - pivotZ);
+  const rawHeight = Math.max(2.0, srcAxis.length());
+  srcAxis.normalize();
+
+  // Build exact minimal rotation matrix taking srcAxis -> (0, 1, 0) so template pine points dead straight UP!
+  let uprightMat = Matrix.Identity();
+  const dotUp = Math.max(-1, Math.min(1, Vector3.Dot(srcAxis, Vector3.Up())));
+  if (dotUp < 0.99999) {
+    const rotAxis = Vector3.Cross(srcAxis, Vector3.Up());
+    if (rotAxis.lengthSquared() > 1e-6) {
+      rotAxis.normalize();
+      const angle = Math.acos(dotUp);
+      const q = Quaternion.RotationAxis(rotAxis, angle);
+      Matrix.FromQuaternionToRef(q, uprightMat);
+    }
+  }
+
   // Normalize template height to 1.0m unit pine so instance scale directly equals real height in metres!
   const invScaleY = 1.0 / rawHeight;
 
-  const foliageVd = buildCenteredPineTemplate(foliageSrc, pivotX, pivotY, pivotZ, invScaleY);
-  const trunkVd = buildCenteredPineTemplate(trunkSrc, pivotX, pivotY, pivotZ, invScaleY);
+  const foliageVd = buildCenteredPineTemplate(foliageSrc, pivotX, pivotY, pivotZ, invScaleY, uprightMat);
+  const trunkVd = buildCenteredPineTemplate(trunkSrc, pivotX, pivotY, pivotZ, invScaleY, uprightMat);
   if (!foliageVd || !trunkVd) return empty;
 
   // 2. Scatter lush multi-scale alpine pine groves across the big open RIGHT-SIDE rough hillside
@@ -284,13 +367,14 @@ export function createChunkedPineForestScatter(
     }
     if (tooClose) continue;
 
-    // Natural varied pine heights (5.2m saplings up to 11.4m hero pines!) + gentle organic lean
+    // Natural varied pine heights (5.8m saplings up to 11.8m hero pines!) matching original chunky GLB silhouettes
     const sizeRoll = rand();
-    const heightM = 5.4 + Math.pow(sizeRoll, 1.15) * 6.0;
-    const widthMult = 0.86 + rand() * 0.28;
+    const heightM = 5.8 + Math.pow(sizeRoll, 1.1) * 6.0;
+    const widthMult = 0.96 + rand() * 0.24;
     const yaw = rand() * Math.PI * 2;
-    const leanX = (rand() - 0.5) * 0.085;
-    const leanZ = (rand() - 0.5) * 0.085;
+    // Keep pines standing proud & upright (tiny ±1.2° natural organic micro-lean only!)
+    const leanX = (rand() - 0.5) * 0.042;
+    const leanZ = (rand() - 0.5) * 0.042;
 
     const cx = Math.floor(x / chunkSizeM);
     const cz = Math.floor(z / chunkSizeM);

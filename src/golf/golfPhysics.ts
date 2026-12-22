@@ -28,6 +28,8 @@ export interface ShotLaunchInput {
   shotShape: ShotShapeMode;
   /** Fine continuous height/loft adjustment in degrees (-5 = low stinger .. 0 = standard .. +6 = high loft) */
   launchHeightDeltaDeg?: number;
+  /** Optional Draw / Fade shot curve amount (-1.0 = full Draw left .. 0 = pure Straight .. +1.0 = full Fade right) */
+  shotCurveAmount?: number;
   /** User-dialed extra backspin via scroll wheel (0..1) for crisp tour check & spin-back after 1st bounce! */
   userBackspin01?: number;
   lie: SurfaceType;
@@ -186,17 +188,31 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
   const shapeSpinMult = 1.0 + heightNorm * 0.28;
   const shapeSpeedMult = 1.0 - Math.max(0, heightNorm) * 0.055 + Math.max(0, -heightNorm) * 0.03;
 
+  // Optional intentional Draw (-1..0) or Fade (0..+1) — 0 when not selected (ZERO unintended curve!)
+  const curveAmt = Math.max(-1, Math.min(1, input.shotCurveAmount ?? 0));
+  const absCurve = Math.abs(curveAmt);
+  // Real PGA Tour physics: Draws launch slightly hotter with slightly less backspin (penetrating);
+  // Fades launch slightly softer with higher backspin (stops quicker on greens)!
+  const curveSpeedMult = curveAmt < 0 ? 1.0 + absCurve * 0.025 : 1.0 - absCurve * 0.02;
+  const curveBackspinMult = curveAmt < 0 ? 1.0 - absCurve * 0.12 : 1.0 + absCurve * 0.12;
+
   // Accuracy mishit loses slight speed & adds realistic face-path push/pull + sidespin curve
   const mishitPenalty = 1.0 - Math.abs(acc) * 0.08;
-  const speedScale = Math.pow(power, 0.86) * Math.min(1.0, lieProfile.liePowerMult * bunkerClubBonus) * shapeSpeedMult * mishitPenalty;
+  const speedScale =
+    Math.pow(power, 0.86) *
+    Math.min(1.0, lieProfile.liePowerMult * bunkerClubBonus) *
+    shapeSpeedMult *
+    curveSpeedMult *
+    mishitPenalty;
   const ballSpeed = input.club.ballSpeedMs * speedScale;
 
   // Exact shared launch angle (1:1 identical to Height Arrow visual pitch!)
   const launchDeg = computeActualLaunchDeg(input.club, input.launchHeightDeltaDeg, input.shotShape);
   const launchRad = (launchDeg * Math.PI) / 180;
 
-  // Slight initial push/pull angle from accuracy miss (±5.5° max)
-  const yawErrRad = acc * (5.5 * Math.PI) / 180;
+  // Initial start line: Draw starts gently RIGHT (+4.4° at 100%) then bends LEFT; Fade starts LEFT (-4.4°) then bends RIGHT!
+  const curveStartYawDeg = -curveAmt * 4.4;
+  const yawErrRad = ((acc * 5.5 + curveStartYawDeg) * Math.PI) / 180;
   const cosY = Math.cos(yawErrRad);
   const sinY = Math.sin(yawErrRad);
   const horizDir = new Vector3(
@@ -209,15 +225,17 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
   const vVert = ballSpeed * Math.sin(launchRad);
   const vel = new Vector3(horizDir.x * vHoriz, vVert, horizDir.z * vHoriz);
 
-  // Backspin + Sidespin in rad/s (1 RPM = 2π/60 rad/s), including user scroll-wheel extra backspin!
+  // Backspin + Sidespin in rad/s (1 RPM = 2π/60 rad/s), including user scroll-wheel backspin & intentional Draw/Fade!
   const rpmToRad = (2 * Math.PI) / 60;
   const extraBackspin01 = Math.max(0, Math.min(1, input.userBackspin01 ?? 0));
   const backspinRpm =
     (input.club.backspinRpm + extraBackspin01 * 3800) *
     Math.pow(power, 0.75) *
     lieProfile.lieSpinMult *
-    shapeSpinMult;
-  const sidespinRpm = acc * 2100 * Math.pow(power, 0.8);
+    shapeSpinMult *
+    curveBackspinMult;
+  // Authentic Magnus Draw/Fade sidespin (up to ±3200 RPM at 100% curve, cleanly coupled with 3D wind in stepGolfBall!)
+  const sidespinRpm = (acc * 2100 + curveAmt * 3200) * Math.pow(power, 0.82);
 
   // In Left-Handed coordinates: Backspin axis points along -right so (omega × v) lifts UP (+Y)!
   // Sidespin axis points along +Up for slice (curves right) or -Up for draw/hook (curves left)
