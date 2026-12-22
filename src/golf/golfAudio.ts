@@ -10,6 +10,9 @@ class GolfAudioManager {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private birdTimer: number | null = null;
+  private seagullTimer: number | null = null;
+  private waveTimer: number | null = null;
+  private ambientNoiseBuf: AudioBuffer | null = null;
   private _muted = false;
 
   public get muted(): boolean {
@@ -255,7 +258,43 @@ class GolfAudioManager {
     creekGain.connect(master);
     creekSrc.start();
 
-    // 3. Organic Woodland Songbirds (varied natural chirps & melodic trills every 2.2 – 5.8s)
+    this.ambientNoiseBuf = noiseBuf;
+
+    // 3. Distant Coastal Ocean Surf & Crashing Waves (deep low-rumble base + rhythmic shore-break swells!)
+    const oceanBaseSrc = ctx.createBufferSource();
+    oceanBaseSrc.buffer = noiseBuf;
+    oceanBaseSrc.loop = true;
+    oceanBaseSrc.playbackRate.value = 0.62;
+    const oceanBaseLp = ctx.createBiquadFilter();
+    oceanBaseLp.type = 'lowpass';
+    oceanBaseLp.frequency.value = 240;
+    oceanBaseLp.Q.value = 0.7;
+    const oceanBaseGain = ctx.createGain();
+    oceanBaseGain.gain.value = 0.065;
+    oceanBaseSrc.connect(oceanBaseLp);
+    oceanBaseLp.connect(oceanBaseGain);
+    oceanBaseGain.connect(master);
+    oceanBaseSrc.start();
+
+    const scheduleSeaWave = () => {
+      // Natural ocean wave interval (6.5s – 11.5s) with organic surge, cresting foam & receding wash!
+      const delayMs = 6500 + Math.random() * 5000;
+      this.waveTimer = window.setTimeout(() => {
+        if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+          this.playDistantSeaWave(this.ctx, this.ambientMasterGain);
+        }
+        scheduleSeaWave();
+      }, delayMs);
+    };
+    // Trigger first gentle distant wave soon after audio unlocks
+    this.waveTimer = window.setTimeout(() => {
+      if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+        this.playDistantSeaWave(this.ctx, this.ambientMasterGain);
+      }
+      scheduleSeaWave();
+    }, 1800);
+
+    // 4. Organic Woodland Songbirds (varied natural chirps & melodic trills every 2.2 – 5.8s)
     const scheduleBird = () => {
       const delayMs = 2100 + Math.random() * 3800;
       this.birdTimer = window.setTimeout(() => {
@@ -266,6 +305,138 @@ class GolfAudioManager {
       }, delayMs);
     };
     scheduleBird();
+
+    // 5. Occasional Distant Coastal Seagulls (natural sparse calls every 12 – 26s across the bay!)
+    const scheduleSeagull = () => {
+      const delayMs = 12000 + Math.random() * 14000;
+      this.seagullTimer = window.setTimeout(() => {
+        if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+          this.playCoastalSeagull(this.ctx, this.ambientMasterGain);
+        }
+        scheduleSeagull();
+      }, delayMs);
+    };
+    this.seagullTimer = window.setTimeout(() => {
+      if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+        this.playCoastalSeagull(this.ctx, this.ambientMasterGain);
+      }
+      scheduleSeagull();
+    }, 5200);
+  }
+
+  private playDistantSeaWave(ctx: AudioContext, dest: AudioNode): void {
+    if (!this.ambientNoiseBuf) return;
+    const now = ctx.currentTime;
+    const surgeDur = 1.9 + Math.random() * 0.9;
+    const crashDur = 0.55 + Math.random() * 0.35;
+    const recedeDur = 2.8 + Math.random() * 1.4;
+    const totalDur = surgeDur + crashDur + recedeDur;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.ambientNoiseBuf;
+    src.loop = true;
+    src.playbackRate.value = 0.72 + Math.random() * 0.18;
+
+    // Filter opens bright during crest/crash, then mellows softly as the surf recedes!
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 0.85;
+    lp.frequency.setValueAtTime(190, now);
+    lp.frequency.exponentialRampToValueAtTime(760 + Math.random() * 260, now + surgeDur);
+    lp.frequency.exponentialRampToValueAtTime(520, now + surgeDur + crashDur);
+    lp.frequency.exponentialRampToValueAtTime(160, now + totalDur);
+
+    const g = ctx.createGain();
+    const peakVol = 0.085 + Math.random() * 0.045;
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(peakVol * 0.65, now + surgeDur * 0.82);
+    g.gain.linearRampToValueAtTime(peakVol, now + surgeDur + crashDur * 0.35);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + totalDur);
+
+    const pan = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    src.connect(lp);
+    lp.connect(g);
+    if (pan) {
+      // Gentle coastal stereo wash drifting slightly across the distant shoreline
+      const startPan = (Math.random() * 2 - 1) * 0.55;
+      pan.pan.setValueAtTime(startPan, now);
+      pan.pan.linearRampToValueAtTime(startPan * 0.45, now + totalDur);
+      g.connect(pan);
+      pan.connect(dest);
+    } else {
+      g.connect(dest);
+    }
+
+    src.start(now, Math.random() * 3.0);
+    src.stop(now + totalDur + 0.1);
+  }
+
+  private playCoastalSeagull(ctx: AudioContext, dest: AudioNode): void {
+    const now = ctx.currentTime;
+    const pan = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (pan) {
+      pan.pan.value = (Math.random() * 2 - 1) * 0.82;
+      pan.connect(dest);
+    }
+    const target = pan ?? dest;
+
+    // Distant coastal gull: 1 to 3 expressive nasal rising-then-falling cries ("keee-aaah!")
+    const callCount = Math.random() < 0.45 ? 1 : Math.random() < 0.8 ? 2 : 3;
+    const basePitch = 1320 + Math.random() * 320;
+    const vol = 0.015 + Math.random() * 0.014; // Soft distant open-air level!
+
+    let cursor = 0;
+    for (let c = 0; c < callCount; c++) {
+      const dur = 0.34 + Math.random() * 0.22;
+      const t0 = now + cursor;
+      const peakT = t0 + dur * (0.28 + Math.random() * 0.12);
+      const tEnd = t0 + dur;
+      const pitchScale = 1.0 - c * 0.07;
+
+      // Dual slightly detuned oscillators through a vocal nasal formant bandpass -> authentic gull timbre!
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'triangle';
+      osc2.type = 'sawtooth';
+
+      osc1.frequency.setValueAtTime(basePitch * 0.82 * pitchScale, t0);
+      osc1.frequency.exponentialRampToValueAtTime(basePitch * 1.44 * pitchScale, peakT);
+      osc1.frequency.exponentialRampToValueAtTime(basePitch * 0.72 * pitchScale, tEnd);
+
+      osc2.frequency.setValueAtTime(basePitch * 0.835 * pitchScale, t0);
+      osc2.frequency.exponentialRampToValueAtTime(basePitch * 1.46 * pitchScale, peakT);
+      osc2.frequency.exponentialRampToValueAtTime(basePitch * 0.73 * pitchScale, tEnd);
+
+      const formant = ctx.createBiquadFilter();
+      formant.type = 'bandpass';
+      formant.frequency.setValueAtTime(basePitch * 1.35, t0);
+      formant.Q.value = 3.2;
+
+      const g1 = ctx.createGain();
+      g1.gain.value = 0.75;
+      const g2 = ctx.createGain();
+      g2.gain.value = 0.25;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(vol, t0 + dur * 0.18);
+      env.gain.setValueAtTime(vol * 0.88, peakT);
+      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+      osc1.connect(g1);
+      osc2.connect(g2);
+      g1.connect(formant);
+      g2.connect(formant);
+      formant.connect(env);
+      env.connect(target);
+
+      osc1.start(t0);
+      osc2.start(t0);
+      osc1.stop(tEnd + 0.04);
+      osc2.stop(tEnd + 0.04);
+
+      cursor += dur + 0.16 + Math.random() * 0.18;
+    }
   }
 
   private playWoodlandBird(ctx: AudioContext, dest: AudioNode): void {
@@ -322,6 +493,14 @@ class GolfAudioManager {
     if (this.birdTimer !== null) {
       window.clearTimeout(this.birdTimer);
       this.birdTimer = null;
+    }
+    if (this.seagullTimer !== null) {
+      window.clearTimeout(this.seagullTimer);
+      this.seagullTimer = null;
+    }
+    if (this.waveTimer !== null) {
+      window.clearTimeout(this.waveTimer);
+      this.waveTimer = null;
     }
   }
 

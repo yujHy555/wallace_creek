@@ -164,16 +164,17 @@ void main() {
     0.5 +
     0.28 * sin(vWorldPos.x * 0.08 + vWorldPos.z * 0.14 + uTime * 0.85) +
     0.22 * cos(vWorldPos.x * 0.15 - vWorldPos.z * 0.09 + uTime * 0.62);
-  float oceanMix = smoothstep(130.0, 340.0, camDist);
+  float oceanMix = smoothstep(160.0, 460.0, camDist);
 
-  // Near turquoise-sapphire alpine creek -> serene misty alpine sea at infinity matching reference!
+  // Near vivid turquoise-sapphire alpine creek -> rich deep cobalt-azure ocean around the island!
   float band = 0.5 + 0.5 * sin(vWorldPos.x * 0.34 + vWorldPos.z * 0.42 + uTime * 1.15);
   float shallowMix = clamp((1.0 - depth01) * 0.72 + (1.0 - shoreDist01) * 0.38, 0.0, 1.0);
-  vec3 channelCol = mix(uDeepColor, uShallowColor, 0.30 + 0.20 * band + 0.22 * softRibbon + 0.12 * microWave);
-  vec3 edgeTurquoise = vec3(0.36, 0.86, 0.94);
-  vec3 creekWater = mix(channelCol, edgeTurquoise, shallowMix * 0.66);
+  vec3 channelCol = mix(uDeepColor, uShallowColor, 0.26 + 0.18 * band + 0.20 * softRibbon + 0.10 * microWave);
+  vec3 edgeTurquoise = vec3(0.24, 0.82, 0.94);
+  vec3 creekWater = mix(channelCol, edgeTurquoise, shallowMix * 0.58);
 
-  vec3 distantSeaBase = mix(vec3(0.42, 0.63, 0.75), vec3(0.64, 0.79, 0.87), 0.35 + 0.45 * farSwell);
+  // Vivid deep sapphire-azure open sea close/mid around the island (stays rich blue until distant mountains!)
+  vec3 distantSeaBase = mix(vec3(0.04, 0.34, 0.72), vec3(0.13, 0.50, 0.84), 0.30 + 0.45 * farSwell);
   vec3 baseWater = mix(creekWater, distantSeaBase, oceanMix);
 
   // Adaptive surface normal (intricate ripples near creek, wide calm sea swells in distance!)
@@ -185,9 +186,9 @@ void main() {
       cos(vWorldPos.z * 0.12 + uTime * 0.7) * 0.04
   ));
 
-  float fresnel = pow(1.0 - max(dot(viewDir, nrm), 0.0), 3.0);
-  vec3 skyReflectTint = mix(vec3(0.75, 0.93, 1.0), uHorizonColor, 0.45 + 0.45 * oceanMix);
-  vec3 col = mix(baseWater, skyReflectTint, clamp(fresnel * (0.34 + 0.34 * oceanMix), 0.0, 0.72));
+  float fresnel = pow(1.0 - max(dot(viewDir, nrm), 0.0), 4.0);
+  vec3 skyReflectTint = mix(vec3(0.28, 0.70, 0.96), uHorizonColor, 0.18 + 0.58 * smoothstep(380.0, 920.0, camDist));
+  vec3 col = mix(baseWater, skyReflectTint, clamp(fresnel * (0.16 + 0.22 * oceanMix), 0.0, 0.38));
 
   // Fine stylized caustics in the creek (fades cleanly before distant sea!)
   float causticVis = 0.28 + 0.26 * shallowMix;
@@ -243,9 +244,9 @@ void main() {
   float sparkle = smoothstep(0.32, 0.72, spec) * (0.78 - 0.35 * oceanMix);
   col += vec3(1.0, 0.98, 0.90) * sparkle;
 
-  // === SEAMLESS INFINITE HORIZON ATMOSPHERIC BLEND (Zero visible plane cutoff anywhere!) ===
-  float horizonFade = smoothstep(260.0, 1080.0, camDist);
-  col = mix(col, uHorizonColor, clamp(horizonFade * 0.96, 0.0, 0.98));
+  // === SEAMLESS INFINITE HORIZON ATMOSPHERIC BLEND (Starts fading whiter ONLY out by the distant mountains!) ===
+  float horizonFade = smoothstep(420.0, 1280.0, camDist);
+  col = mix(col, uHorizonColor, clamp(horizonFade * 0.95, 0.0, 0.98));
 
   // Optional Dev Zone exponential alpine fog
   if (uFogDensity > 0.0001) {
@@ -438,8 +439,8 @@ export function createStylizedWater(
     },
   );
   mat.backFaceCulling = false;
-  mat.setColor3('uShallowColor', Color3.FromHexString('#34bee8'));
-  mat.setColor3('uDeepColor', Color3.FromHexString('#1273ad'));
+  mat.setColor3('uShallowColor', Color3.FromHexString('#26b4e8'));
+  mat.setColor3('uDeepColor', Color3.FromHexString('#0b62b0'));
   mat.setColor3('uFoamColor', Color3.FromHexString('#e8fcff'));
   mat.setColor3('uFogColor', Color3.FromHexString('#d6e5f0'));
   mat.setColor3('uHorizonColor', Color3.FromHexString('#dce7ef'));

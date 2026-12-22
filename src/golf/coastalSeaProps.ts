@@ -180,24 +180,15 @@ export function createCoastalSeaScenery(
   mistMat.disableLighting = true;
   mistMat.disableDepthWrite = true;
   mistMat.backFaceCulling = false;
-  mistMat.alpha = 0.52;
+  mistMat.alpha = 0.40;
 
-  // Inner soft mist veil drifting gently near the back sea-mountain base (~250m radius)
-  const nearMistRing = MeshBuilder.CreateCylinder(
-    'wallaceMountainMistVeilNear',
-    { diameter: 520, height: 58, tessellation: 40, sideOrientation: Mesh.DOUBLESIDE, hasRings: false },
-    scene,
-  );
-  // Open-ended cylinder (remove caps by scaling? Better: CreateTube or open cylinder via enclose=false!
-  // In Babylon CreateCylinder, enclose=false is not a cap remover — CreateCylinder with cap: Mesh.NO_CAP removes top & bottom caps!)
-  nearMistRing.dispose();
-
+  // Inner soft mist veil drifting ONLY out by the distant back sea-mountain base (~390m radius)
   const mountainMistVeil = MeshBuilder.CreateCylinder(
     'wallaceMountainMistVeil',
-    { diameter: 540, height: 64, tessellation: 40, cap: Mesh.NO_CAP },
+    { diameter: 780, height: 74, tessellation: 40, cap: Mesh.NO_CAP },
     scene,
   );
-  mountainMistVeil.position.set(midCourse.x, waterLevelY + 22, midCourse.z);
+  mountainMistVeil.position.set(midCourse.x, waterLevelY + 24, midCourse.z);
   mountainMistVeil.material = mistMat;
   mountainMistVeil.isPickable = false;
   mountainMistVeil.applyFog = false;
@@ -205,7 +196,7 @@ export function createCoastalSeaScenery(
 
   const farHorizonVeil = MeshBuilder.CreateCylinder(
     'wallaceFarHorizonSoftBlurVeil',
-    { diameter: 1120, height: 145, tessellation: 40, cap: Mesh.NO_CAP },
+    { diameter: 1240, height: 150, tessellation: 40, cap: Mesh.NO_CAP },
     scene,
   );
   farHorizonVeil.position.set(midCourse.x, waterLevelY + 46, midCourse.z);

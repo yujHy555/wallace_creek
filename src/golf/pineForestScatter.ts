@@ -270,17 +270,19 @@ export function createChunkedPineForestScatter(
   const trunkVd = buildCenteredPineTemplate(trunkSrc, pivotX, pivotY, pivotZ, invScaleY, uprightMat);
   if (!foliageVd || !trunkVd) return empty;
 
-  // 2. Scatter lush multi-scale alpine pine groves across the big open RIGHT-SIDE rough hillside
+  // 2. Scatter lush multi-scale alpine pine groves across BOTH the open RIGHT-SIDE rough hillside
+  //    AND the open LEFT-SIDE rough hillside (behind/left of the bunker out to the left coastal rocks!)
   //    using exact coordinate-invariant (teePos -> pinPos) forward & right basis vectors!
   const rand = mulberry32(482917);
-  const targetCount = isMobile ? 76 : 135;
+  const rightTarget = isMobile ? 74 : 132;
+  const leftTarget = isMobile ? 38 : 68;
   const minSpacingM = isMobile ? 4.2 : 3.35;
   const minSpacingSq = minSpacingM * minSpacingM;
 
   const fwd = new Vector3(pinPos.x - teePos.x, 0, pinPos.z - teePos.z);
   const holeLen = Math.max(20, fwd.length());
   fwd.scaleInPlace(1 / holeLen);
-  // Left-Handed Babylon: Up × Forward = Right (points straight into the sprawling open right-side hillside!)
+  // Left-Handed Babylon: Up × Forward = Right (positive sideM = right hillside, negative sideM = left hillside!)
   const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
 
   interface PlacedPine {
@@ -298,99 +300,132 @@ export function createChunkedPineForestScatter(
   const placed: PlacedPine[] = [];
   const chunkSizeM = 24;
 
-  // Primary scatter region: the ENTIRE open right-side rough hillside (foreground-right, mid-right & far-right
-  // slope behind the creek/bridge all the way out to the right-side grey coastal boulders!)
-  const zones = [
-    { minAlong: 18, maxAlong: holeLen + 26, minSide: 12, maxSide: 96, weight: 0.88 },
-    { minAlong: holeLen - 12, maxAlong: holeLen + 45, minSide: -8, maxSide: 72, weight: 0.12 },
-  ];
-
-  const maxAttempts = targetCount * 24;
-  for (let attempt = 0; attempt < maxAttempts && placed.length < targetCount; attempt++) {
-    const zPick = rand() < zones[0].weight ? zones[0] : zones[1];
-    const alongM = zPick.minAlong + rand() * (zPick.maxAlong - zPick.minAlong);
-    const sideM = zPick.minSide + rand() * (zPick.maxSide - zPick.minSide);
-    const x = teePos.x + fwd.x * alongM + right.x * sideM;
-    const z = teePos.z + fwd.z * alongM + right.z * sideM;
-
-    // Keep clear of tee box, pin island, and main Hole 1 shot sightline!
-    if (Math.hypot(x - teePos.x, z - teePos.z) < 16) continue;
-    if (Math.hypot(x - pinPos.x, z - pinPos.z) < 20) continue;
-    if (alongM > 10 && alongM < holeLen + 8 && Math.abs(sideM) < 12.0) continue;
-
-    // Sample exact terrain surface: must be strictly 'rough' at center, trunk rim (±0.7m), AND wide apron (±2.3m)
-    const centerSample = sampleTerrain(x, z, 32);
-    if (!centerSample.hit || centerSample.surface !== 'rough') continue;
-
-    let safeGround = true;
-    let lowestTrunkY = centerSample.y;
-    for (const [ox, oz, checkTrunk] of [
-      [0.7, 0, true],
-      [-0.7, 0, true],
-      [0, 0.7, true],
-      [0, -0.7, true],
-      [2.3, 0, false],
-      [-2.3, 0, false],
-      [0, 2.3, false],
-      [0, -2.3, false],
-    ] as const) {
-      const s = sampleTerrain(x + ox, z + oz, centerSample.y + 8);
-      if (!s.hit || s.surface !== 'rough') {
-        safeGround = false;
-        break;
+  const tryScatterRegion = (
+    regionTarget: number,
+    zones: Array<{ minAlong: number; maxAlong: number; minSide: number; maxSide: number; weight: number }>,
+    apronRadiusM: number,
+    sightlineHalfWidthM: number,
+  ) => {
+    let regionPlaced = 0;
+    const maxAttempts = regionTarget * 34;
+    for (let attempt = 0; attempt < maxAttempts && regionPlaced < regionTarget; attempt++) {
+      let r = rand();
+      let zPick = zones[zones.length - 1];
+      for (let zi = 0; zi < zones.length; zi++) {
+        if (r <= zones[zi].weight) {
+          zPick = zones[zi];
+          break;
+        }
+        r -= zones[zi].weight;
       }
-      if (checkTrunk && s.y < lowestTrunkY) lowestTrunkY = s.y;
-    }
-    if (!safeGround) continue;
 
-    // Enforce clean Poisson-disc spacing from existing GLB trees & already-placed scattered pines
-    let tooClose = false;
-    for (let i = 0; i < existingTreeCenters.length; i++) {
-      const ex = existingTreeCenters[i];
-      const dx = x - ex.x;
-      const dz = z - ex.z;
-      if (dx * dx + dz * dz < 3.8 * 3.8) {
-        tooClose = true;
-        break;
+      const alongM = zPick.minAlong + rand() * (zPick.maxAlong - zPick.minAlong);
+      const sideM = zPick.minSide + rand() * (zPick.maxSide - zPick.minSide);
+      const x = teePos.x + fwd.x * alongM + right.x * sideM;
+      const z = teePos.z + fwd.z * alongM + right.z * sideM;
+
+      // Keep clear of tee box, pin island, and main Hole 1 shot sightline!
+      if (Math.hypot(x - teePos.x, z - teePos.z) < 16) continue;
+      if (Math.hypot(x - pinPos.x, z - pinPos.z) < 20) continue;
+      if (alongM > 10 && alongM < holeLen + 8 && Math.abs(sideM) < sightlineHalfWidthM) continue;
+
+      // Sample exact terrain surface: must be strictly 'rough' at center, trunk rim (±0.7m), AND wide apron
+      const centerSample = sampleTerrain(x, z, 32);
+      if (!centerSample.hit || centerSample.surface !== 'rough') continue;
+
+      let safeGround = true;
+      let lowestTrunkY = centerSample.y;
+      for (const [ox, oz, checkTrunk] of [
+        [0.7, 0, true],
+        [-0.7, 0, true],
+        [0, 0.7, true],
+        [0, -0.7, true],
+        [apronRadiusM, 0, false],
+        [-apronRadiusM, 0, false],
+        [0, apronRadiusM, false],
+        [0, -apronRadiusM, false],
+      ] as const) {
+        const s = sampleTerrain(x + ox, z + oz, centerSample.y + 8);
+        if (!s.hit || s.surface !== 'rough') {
+          safeGround = false;
+          break;
+        }
+        if (checkTrunk && s.y < lowestTrunkY) lowestTrunkY = s.y;
       }
-    }
-    if (tooClose) continue;
+      if (!safeGround) continue;
 
-    for (let i = 0; i < placed.length; i++) {
-      const pl = placed[i];
-      const dx = x - pl.x;
-      const dz = z - pl.z;
-      if (dx * dx + dz * dz < minSpacingSq) {
-        tooClose = true;
-        break;
+      // Enforce clean Poisson-disc spacing from existing GLB trees & already-placed scattered pines
+      let tooClose = false;
+      for (let i = 0; i < existingTreeCenters.length; i++) {
+        const ex = existingTreeCenters[i];
+        const dx = x - ex.x;
+        const dz = z - ex.z;
+        if (dx * dx + dz * dz < 3.8 * 3.8) {
+          tooClose = true;
+          break;
+        }
       }
+      if (tooClose) continue;
+
+      for (let i = 0; i < placed.length; i++) {
+        const pl = placed[i];
+        const dx = x - pl.x;
+        const dz = z - pl.z;
+        if (dx * dx + dz * dz < minSpacingSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      // Natural varied pine heights (5.8m saplings up to 11.8m hero pines!) matching original chunky GLB silhouettes
+      const sizeRoll = rand();
+      const heightM = 5.8 + Math.pow(sizeRoll, 1.1) * 6.0;
+      const widthMult = 0.96 + rand() * 0.24;
+      const yaw = rand() * Math.PI * 2;
+      // Stand clearly upright with subtle natural ±2.8° organic tilt variation!
+      const leanX = (rand() - 0.5) * 0.095;
+      const leanZ = (rand() - 0.5) * 0.095;
+
+      const cx = Math.floor(x / chunkSizeM);
+      const cz = Math.floor(z / chunkSizeM);
+      placed.push({
+        x,
+        // Sink 0.52m below the lowest downhill trunk-edge terrain probe so EVERY pine trunk intersects the terrain solidly!
+        y: lowestTrunkY - 0.52,
+        z,
+        heightM,
+        widthMult,
+        yaw,
+        leanX,
+        leanZ,
+        chunkKey: `${cx}_${cz}`,
+      });
+      regionPlaced++;
     }
-    if (tooClose) continue;
+  };
 
-    // Natural varied pine heights (5.8m saplings up to 11.8m hero pines!) matching original chunky GLB silhouettes
-    const sizeRoll = rand();
-    const heightM = 5.8 + Math.pow(sizeRoll, 1.1) * 6.0;
-    const widthMult = 0.96 + rand() * 0.24;
-    const yaw = rand() * Math.PI * 2;
-    // Keep pines standing proud & upright (tiny ±1.2° natural organic micro-lean only!)
-    const leanX = (rand() - 0.5) * 0.042;
-    const leanZ = (rand() - 0.5) * 0.042;
+  // Region A: Open RIGHT-SIDE rough hillside (foreground-right, mid-right & far-right slope)
+  tryScatterRegion(
+    rightTarget,
+    [
+      { minAlong: 18, maxAlong: holeLen + 26, minSide: 12, maxSide: 96, weight: 0.88 },
+      { minAlong: holeLen - 12, maxAlong: holeLen + 45, minSide: -8, maxSide: 72, weight: 0.12 },
+    ],
+    2.3,
+    12.0,
+  );
 
-    const cx = Math.floor(x / chunkSizeM);
-    const cz = Math.floor(z / chunkSizeM);
-    placed.push({
-      x,
-      // Sink 0.52m below the lowest downhill trunk-edge terrain probe so EVERY pine trunk intersects the terrain solidly!
-      y: lowestTrunkY - 0.52,
-      z,
-      heightM,
-      widthMult,
-      yaw,
-      leanX,
-      leanZ,
-      chunkKey: `${cx}_${cz}`,
-    });
-  }
+  // Region B: Open LEFT-SIDE rough hillside (behind/left of the sand bunker & between left boulders and horizon trees!)
+  tryScatterRegion(
+    leftTarget,
+    [
+      { minAlong: 22, maxAlong: holeLen + 14, minSide: -86, maxSide: -16, weight: 0.82 },
+      { minAlong: 8, maxAlong: 48, minSide: -78, maxSide: -22, weight: 0.18 },
+    ],
+    2.9,
+    15.0,
+  );
 
   if (placed.length === 0) return empty;
 

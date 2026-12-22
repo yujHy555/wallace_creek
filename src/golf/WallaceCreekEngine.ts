@@ -472,6 +472,7 @@ interface PickableSurfaceMesh {
 
 interface OccludableProp {
   mesh: AbstractMesh;
+  isRock: boolean;
   center: Vector3;
   radius: number;
   minX: number;
@@ -511,6 +512,7 @@ export class WallaceCreekEngine {
   private lensRingTex: DynamicTexture | null = null;
   private lensStreakTex: DynamicTexture | null = null;
   private cloudMeshes: AbstractMesh[] = [];
+  private softCloudShaderMat: ShaderMaterial | null = null;
   private greenTurfRig: ParametricGreenRig | null = null;
   private teeInnerTurfRig: ParametricGreenRig | null = null;
   private teeOuterTurfRig: ParametricGreenRig | null = null;
@@ -2183,14 +2185,105 @@ export class WallaceCreekEngine {
             const isSkyCloud = lowerName.includes('cloud');
             const isDistantMountain = lowerName.includes('mountain');
             if (isSkyCloud) {
-              // Crisp pure emissive white cartoon cloud material (clean in all lighting, softly blends in dense fog!)
-              const cloudMat = new StandardMaterial(`wallaceEmissiveCloudMat_${mesh.name}`, this.scene);
-              cloudMat.emissiveColor = new Color3(0.98, 0.99, 1.0);
-              cloudMat.diffuseColor = Color3.White();
-              cloudMat.specularColor = Color3.Black();
-              cloudMat.disableLighting = true;
-              cloudMat.fogEnabled = this.postProcess.fogEnabled;
-              mesh.material = cloudMat;
+              // Soft volumetric sunlit cumulus cloud shader matching the sky & menu cumulus clouds!
+              if (!this.softCloudShaderMat) {
+                if (!Effect.ShadersStore['wallaceSoftVolCloudVertexShader']) {
+                  Effect.ShadersStore['wallaceSoftVolCloudVertexShader'] = `
+                    precision highp float;
+                    attribute vec3 position;
+                    attribute vec3 normal;
+                    uniform mat4 world;
+                    uniform mat4 worldViewProjection;
+                    varying vec3 vWorldPos;
+                    varying vec3 vWorldNormal;
+                    void main() {
+                      vec4 wp = world * vec4(position, 1.0);
+                      vWorldPos = wp.xyz;
+                      vWorldNormal = normalize((world * vec4(normal, 0.0)).xyz);
+                      gl_Position = worldViewProjection * vec4(position, 1.0);
+                    }
+                  `;
+                  Effect.ShadersStore['wallaceSoftVolCloudFragmentShader'] = `
+                    precision highp float;
+                    uniform float uTime;
+                    uniform vec3 uCameraPos;
+                    uniform vec3 uSunDir;
+                    varying vec3 vWorldPos;
+                    varying vec3 vWorldNormal;
+
+                    float clHash(vec3 p) {
+                      p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+                      p += dot(p, p.yxz + 33.33);
+                      return fract((p.x + p.y) * p.z);
+                    }
+
+                    float clNoise(vec3 p) {
+                      vec3 i = floor(p);
+                      vec3 f = fract(p);
+                      f = f * f * (3.0 - 2.0 * f);
+                      return mix(
+                        mix(
+                          mix(clHash(i), clHash(i + vec3(1, 0, 0)), f.x),
+                          mix(clHash(i + vec3(0, 1, 0)), clHash(i + vec3(1, 1, 0)), f.x),
+                          f.y
+                        ),
+                        mix(
+                          mix(clHash(i + vec3(0, 0, 1)), clHash(i + vec3(1, 0, 1)), f.x),
+                          mix(clHash(i + vec3(0, 1, 1)), clHash(i + vec3(1, 1, 1)), f.x),
+                          f.y
+                        ),
+                        f.z
+                      );
+                    }
+
+                    void main() {
+                      vec3 N = normalize(vWorldNormal);
+                      vec3 V = normalize(uCameraPos - vWorldPos);
+                      vec3 L = normalize(-uSunDir);
+
+                      // Subtle drifting 3D cloud billow turbulence so low-poly silhouettes melt into soft puffs!
+                      vec3 sampleP = vWorldPos * 0.085 + vec3(uTime * 0.045, 0.0, -uTime * 0.02);
+                      float billow = clNoise(sampleP) * 0.65 + clNoise(sampleP * 2.15 + 3.7) * 0.35;
+
+                      // Soft volumetric Fresnel feathering melts hard mesh edges into airy cumulus wisps
+                      float ndv = abs(dot(N, V));
+                      float edgeSoft = smoothstep(0.08, 0.64, ndv + (billow - 0.5) * 0.32);
+
+                      // Volumetric sunlit cumulus shading matching menu clouds & sky dome clouds!
+                      float topLight = clamp(N.y * 0.55 + 0.50 + dot(N, L) * 0.25 + (billow - 0.5) * 0.28, 0.0, 1.0);
+                      vec3 shadowUnder = vec3(0.75, 0.85, 0.95);
+                      vec3 brightCrown = vec3(1.00, 0.995, 0.98);
+                      vec3 silverRim = vec3(1.00, 0.985, 0.93);
+
+                      vec3 col = mix(shadowUnder, brightCrown, smoothstep(0.16, 0.86, topLight));
+                      float rim = (1.0 - smoothstep(0.28, 0.82, ndv)) * smoothstep(0.35, 0.9, topLight);
+                      col = mix(col, silverRim, rim * 0.38);
+
+                      float alpha = clamp(edgeSoft * 0.82, 0.0, 0.86);
+                      if (alpha < 0.02) discard;
+                      gl_FragColor = vec4(col, alpha);
+                    }
+                  `;
+                }
+
+                const volMat = new ShaderMaterial(
+                  'wallaceSoftVolCloudMat',
+                  this.scene,
+                  { vertex: 'wallaceSoftVolCloud', fragment: 'wallaceSoftVolCloud' },
+                  {
+                    attributes: ['position', 'normal'],
+                    uniforms: ['world', 'worldViewProjection', 'uTime', 'uCameraPos', 'uSunDir'],
+                    needAlphaBlending: true,
+                  },
+                );
+                volMat.backFaceCulling = true;
+                volMat.disableDepthWrite = true;
+                volMat.setFloat('uTime', 0);
+                volMat.setVector3('uCameraPos', this.camera.position);
+                volMat.setVector3('uSunDir', this.sunLight.direction);
+                this.softCloudShaderMat = volMat;
+              }
+              mesh.material = this.softCloudShaderMat;
               mesh.receiveShadows = false;
               mesh.applyFog = this.postProcess.fogEnabled;
               this.cloudMeshes.push(mesh);
@@ -2215,22 +2308,30 @@ export class WallaceCreekEngine {
             } else {
               mesh.isPickable = false;
             }
-            // Register ONLY tall sightline-blocking obstacles (trees, pines, big boulders — NEVER low tee marker logs or stumps!)
+            // Register ALL sightline-blocking trees, pines, AND boulders/rocks (including large shoreline rocks — NEVER low tee marker logs!)
             if (!isSkyCloud && !isDistantMountain) {
               const bs = mesh.getBoundingInfo().boundingSphere;
               const bb = mesh.getBoundingInfo().boundingBox;
               const sizeY = bb.maximumWorld.y - bb.minimumWorld.y;
               const propMatLower = matName.toLowerCase();
+              const isAnyRockProp =
+                isRockMesh ||
+                propMatLower.includes('rock') ||
+                propMatLower.includes('stone') ||
+                propMatLower.includes('material.030') ||
+                propMatLower.includes('material.021');
               const isLowGroundProp =
                 propMatLower.includes('material.001') ||
                 propMatLower.includes('material.005') ||
                 propMatLower.includes('material.081') ||
                 propMatLower.includes('material.017') ||
                 lowerName.includes('tee_marker') ||
-                sizeY < 1.25;
-              if (!isLowGroundProp && bs.radiusWorld > 0.45 && bs.radiusWorld < 24) {
+                sizeY < (isAnyRockProp ? 0.65 : 1.25);
+              const maxAllowedRadius = isAnyRockProp ? 85 : 28;
+              if (!isLowGroundProp && bs.radiusWorld > 0.45 && bs.radiusWorld < maxAllowedRadius) {
                 this.occludableProps.push({
                   mesh,
+                  isRock: isAnyRockProp,
                   center: bs.centerWorld.clone(),
                   radius: bs.radiusWorld,
                   minX: bb.minimumWorld.x,
@@ -4081,6 +4182,11 @@ export class WallaceCreekEngine {
     if (this.glowArrowShaderMat) {
       this.glowArrowShaderMat.setFloat('uTime', this.elapsedTotal);
     }
+    if (this.softCloudShaderMat) {
+      this.softCloudShaderMat.setFloat('uTime', this.elapsedTotal);
+      this.softCloudShaderMat.setVector3('uCameraPos', this.camera.position);
+      this.softCloudShaderMat.setVector3('uSunDir', this.sunLight.direction);
+    }
     if (this.heightArrowRoot.isEnabled()) {
       this.updateCurvedArrowVisuals();
     }
@@ -4714,19 +4820,54 @@ export class WallaceCreekEngine {
     const segZ = goalZ - camPos.z;
     const segLenSq = segX * segX + segY * segY + segZ * segZ;
     if (segLenSq < 0.25) return;
+    const segLen = Math.sqrt(segLenSq);
 
-    const invDx = Math.abs(segX) > 1e-5 ? 1 / segX : 1e9;
-    const invDy = Math.abs(segY) > 1e-5 ? 1 / segY : 1e9;
-    const invDz = Math.abs(segZ) > 1e-5 ? 1 / segZ : 1e9;
-    const fadeRate = Math.min(1, dt * 14);
-    const pad = 0.45;
-    const lensClearSq = 2.35 * 2.35;
+    // Camera horizontal right vector for wide-frustum rock & branch sightline clearance!
+    const hLen = Math.hypot(segX, segZ) || 1;
+    const rightX = segZ / hLen;
+    const rightZ = -segX / hLen;
+
+    const fadeRate = Math.min(1, dt * 16);
+    const slabHit = (
+      ox: number,
+      oy: number,
+      oz: number,
+      dx: number,
+      dy: number,
+      dz: number,
+      p: OccludableProp,
+      pad: number,
+    ): boolean => {
+      const invX = Math.abs(dx) > 1e-5 ? 1 / dx : 1e9;
+      const invY = Math.abs(dy) > 1e-5 ? 1 / dy : 1e9;
+      const invZ = Math.abs(dz) > 1e-5 ? 1 / dz : 1e9;
+
+      const tx1 = (p.minX - pad - ox) * invX;
+      const tx2 = (p.maxX + pad - ox) * invX;
+      let tmin = Math.min(tx1, tx2);
+      let tmax = Math.max(tx1, tx2);
+
+      const ty1 = (p.minY - pad - oy) * invY;
+      const ty2 = (p.maxY + pad - oy) * invY;
+      tmin = Math.max(tmin, Math.min(ty1, ty2));
+      tmax = Math.min(tmax, Math.max(ty1, ty2));
+
+      const tz1 = (p.minZ - pad - oz) * invZ;
+      const tz2 = (p.maxZ + pad - oz) * invZ;
+      tmin = Math.max(tmin, Math.min(tz1, tz2));
+      tmax = Math.min(tmax, Math.max(tz1, tz2));
+
+      return tmax >= Math.max(0.0, tmin) && tmin <= 0.94;
+    };
 
     for (let i = 0; i < props.length; i++) {
       const p = props[i];
       let blocked = false;
+      const pad = p.isRock ? 0.65 : 0.45;
+      const lensClear = p.isRock ? 3.5 : 2.5;
+      const lensClearSq = lensClear * lensClear;
 
-      // 1. Camera Lens Proximity Guard: clip ANY tree/boulder intruding within 2.35m of camera lens!
+      // 1. Camera Lens Proximity Guard: clip ANY tree/boulder intruding close to the camera lens!
       const cx = Math.max(p.minX, Math.min(camPos.x, p.maxX));
       const cy = Math.max(p.minY, Math.min(camPos.y, p.maxY));
       const cz = Math.max(p.minZ, Math.min(camPos.z, p.maxZ));
@@ -4734,26 +4875,62 @@ export class WallaceCreekEngine {
         (camPos.x - cx) * (camPos.x - cx) +
         (camPos.y - cy) * (camPos.y - cy) +
         (camPos.z - cz) * (camPos.z - cz);
-      if (dLensSq < lensClearSq) {
-        blocked = true;
-      } else {
-        // 2. Exact 3D Slab Ray-vs-AABB intersection along segment camera -> golfer/ball (t in [0.02..0.92])
-        const tx1 = (p.minX - pad - camPos.x) * invDx;
-        const tx2 = (p.maxX + pad - camPos.x) * invDx;
-        let tmin = Math.min(tx1, tx2);
-        let tmax = Math.max(tx1, tx2);
 
-        const ty1 = (p.minY - pad - camPos.y) * invDy;
-        const ty2 = (p.maxY + pad - camPos.y) * invDy;
-        tmin = Math.max(tmin, Math.min(ty1, ty2));
-        tmax = Math.min(tmax, Math.max(ty1, ty2));
+      const aabbCloseOrHit =
+        dLensSq < lensClearSq ||
+        // Center golfer/ball sightline
+        slabHit(camPos.x, camPos.y, camPos.z, segX, segY, segZ, p, pad) ||
+        // Lower ball & aiming-arrow sightline
+        slabHit(camPos.x, camPos.y - 0.25, camPos.z, segX, segY - 0.85, segZ, p, pad) ||
+        // Wide right & left lens-shoulder sightlines (catches huge diagonal boulders slicing across the viewport!)
+        (p.isRock &&
+          (slabHit(
+            camPos.x + rightX * 1.6,
+            camPos.y - 0.35,
+            camPos.z + rightZ * 1.6,
+            segX - rightX * 0.7,
+            segY - 0.75,
+            segZ - rightZ * 0.7,
+            p,
+            pad,
+          ) ||
+            slabHit(
+              camPos.x - rightX * 1.6,
+              camPos.y - 0.35,
+              camPos.z - rightZ * 1.6,
+              segX + rightX * 0.7,
+              segY - 0.75,
+              segZ + rightZ * 0.7,
+              p,
+              pad,
+            )));
 
-        const tz1 = (p.minZ - pad - camPos.z) * invDz;
-        const tz2 = (p.maxZ + pad - camPos.z) * invDz;
-        tmin = Math.max(tmin, Math.min(tz1, tz2));
-        tmax = Math.min(tmax, Math.max(tz1, tz2));
-
-        if (tmax >= Math.max(0.02, tmin) && tmin <= 0.92) {
+      if (aabbCloseOrHit) {
+        if (p.isRock && p.radius > 14) {
+          // For wide/merged multi-boulder rock meshes, verify with exact fast triangle-level camera cone rays
+          // so we clip ONLY when an actual rock face truly blocks the view (zero false positives!)
+          const probeOffsets: Array<[number, number, number, number, number, number]> = [
+            [0, 0, 0, 0, 0, 0],
+            [0, -0.25, 0, 0, -0.85, 0],
+            [rightX * 1.35, -0.3, rightZ * 1.35, rightX * 0.5, -0.75, rightZ * 0.5],
+            [-rightX * 1.35, -0.3, -rightZ * 1.35, -rightX * 0.5, -0.75, -rightZ * 0.5],
+          ];
+          const maxHitDist = Math.max(3.8, segLen - 0.35);
+          for (let r = 0; r < probeOffsets.length; r++) {
+            const [ox, oy, oz, gx, gy, gz] = probeOffsets[r];
+            const ro = new Vector3(camPos.x + ox, camPos.y + oy, camPos.z + oz);
+            const rd = new Vector3(goalX + gx - ro.x, goalY + gy - ro.y, goalZ + gz - ro.z);
+            const len = rd.length();
+            if (len < 0.2) continue;
+            rd.scaleInPlace(1 / len);
+            const ray = new Ray(ro, rd, maxHitDist);
+            const hit = ray.intersectsMesh(p.mesh, false);
+            if (hit.hit && hit.distance < maxHitDist) {
+              blocked = true;
+              break;
+            }
+          }
+        } else {
           blocked = true;
         }
       }
@@ -5212,6 +5389,7 @@ export class WallaceCreekEngine {
     this.menuFlybyClouds.dispose();
     this.ssaoPipeline?.dispose();
     this.glowArrowShaderMat?.dispose();
+    this.softCloudShaderMat?.dispose();
     this.drawArrowShaderMat?.dispose();
     this.fadeArrowShaderMat?.dispose();
     this.compassGlowTex?.dispose();
