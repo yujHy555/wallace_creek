@@ -141,11 +141,13 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
           <div className="flex items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
-              onClick={(e) => {
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
                 e.stopPropagation();
                 onSelectCurveMode('draw');
               }}
-              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1 ${
+              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1 touch-none ${
                 compact ? 'px-2.5 py-0.5 text-[10px]' : 'px-4 py-1.5 text-xs sm:text-sm'
               } ${
                 shotCurveMode === 'draw'
@@ -163,11 +165,13 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
             {shotCurveMode !== 'straight' && (
               <button
                 type="button"
-                onClick={(e) => {
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
                   e.stopPropagation();
                   onSelectCurveMode('straight');
                 }}
-                className={`rounded-full font-black uppercase cursor-pointer transition bg-slate-900/85 hover:bg-slate-800 text-slate-200 border border-sky-300/50 ${
+                className={`rounded-full font-black uppercase cursor-pointer transition bg-slate-900/85 hover:bg-slate-800 text-slate-200 border border-sky-300/50 touch-none ${
                   compact ? 'px-2 py-0.5 text-[9.5px]' : 'px-3 py-1 text-[11px]'
                 }`}
                 title="Cancel Draw/Fade and hit pure Straight shot"
@@ -178,11 +182,13 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
 
             <button
               type="button"
-              onClick={(e) => {
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
                 e.stopPropagation();
                 onSelectCurveMode('fade');
               }}
-              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1 ${
+              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1 touch-none ${
                 compact ? 'px-2.5 py-0.5 text-[10px]' : 'px-4 py-1.5 text-xs sm:text-sm'
               } ${
                 shotCurveMode === 'fade'

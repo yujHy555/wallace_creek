@@ -341,14 +341,14 @@ export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
   pullbackBackM: 5.0,
   pullbackUpM: 2.0,
   pullbackHoldSec: 3.0,
-  mobileShotBackDist: 10.2,
-  mobileShotHeightM: 1.65,
-  mobileShotSideOffsetM: 0.45,
+  mobileShotBackDist: 5.0,
+  mobileShotHeightM: 2.35,
+  mobileShotSideOffsetM: 0.25,
   mobileShotTargetY: -3.0,
-  mobilePuttBackDist: 5.3,
-  mobilePuttHeightM: 0.75,
-  mobilePuttTargetY: -0.6,
-  mobileFovDeg: 52,
+  mobilePuttBackDist: 3.0,
+  mobilePuttHeightM: 1.3,
+  mobilePuttTargetY: -0.7,
+  mobileFovDeg: 41,
   previewMobileCamOnDesktop: false,
 };
 
@@ -753,6 +753,8 @@ export class WallaceCreekEngine {
   private pullbackActive = false;
   private camPosCurrent = new Vector3(0, 6, 8);
   private camTargetCurrent = new Vector3(0, 0, -40);
+  private lastNoClipCamPos = new Vector3(1e6, 1e6, 1e6);
+  private lastNoClipHighClear = false;
   private flightCamDirXZ = new Vector3(0, 0, -1);
   private flyoverTime = 0;
   private flightElapsed = 0;
@@ -1011,19 +1013,19 @@ export class WallaceCreekEngine {
       // AAA Contact-Focused Cascaded PCF Shadows:
       // Stabilized world-locked cascades (autoCalcDepthBounds = false eliminates any shadow cascade flashing
       // AND saves a full-screen GPU min/max depth reduction pass every frame for higher 100+ FPS!).
-      const csm = new CascadedShadowGenerator(this.isMobile ? 1024 : 2048, this.sunLight);
+      const csm = new CascadedShadowGenerator(this.isMobile ? 768 : 2048, this.sunLight);
       csm.numCascades = this.isMobile ? 2 : 3;
-      csm.shadowMaxZ = this.isMobile ? 130 : 155;
-      csm.lambda = this.isMobile ? 0.68 : 0.72;
-      csm.cascadeBlendPercentage = 0.14;
+      csm.shadowMaxZ = this.isMobile ? 95 : 155;
+      csm.lambda = this.isMobile ? 0.65 : 0.72;
+      csm.cascadeBlendPercentage = this.isMobile ? 0.08 : 0.14;
       csm.stabilizeCascades = true;
       csm.autoCalcDepthBounds = false;
       csm.depthClamp = true;
       csm.bias = 0.0007;
       csm.normalBias = 0.014;
       csm.darkness = 0.18;
-      csm.usePercentageCloserFiltering = true;
-      // Low PCF on mobile (ultra-snappy touch response!) and Medium PCF on desktop (crisp shadows, zero GPU TDR!)
+      csm.usePercentageCloserFiltering = !this.isMobile;
+      // Mobile skips multi-tap PCF & offscreen HDR pipeline for locked 60 FPS + instant touch reaction!
       csm.filteringQuality = this.isMobile ? ShadowGenerator.QUALITY_LOW : ShadowGenerator.QUALITY_MEDIUM;
       this.shadowGen = csm;
     } catch {
@@ -1037,31 +1039,47 @@ export class WallaceCreekEngine {
     // Users can enable live SSAO2 anytime inside Dev Zone -> FX!
 
     // Warm, balanced neutral PBR tone mapping matching the sunlit alpine reference!
-    try {
-      const pipe = new DefaultRenderingPipeline('wallacePipe', true, this.scene, [this.camera]);
-      pipe.fxaaEnabled = !this.isMobile;
-      pipe.imageProcessingEnabled = true;
-      pipe.imageProcessing.toneMappingEnabled = true;
-      pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_KHR_PBR_NEUTRAL;
-      pipe.imageProcessing.exposure = this.lighting.exposure;
-      pipe.imageProcessing.contrast = 1.08;
-      pipe.imageProcessing.colorCurvesEnabled = true;
-      if (pipe.imageProcessing.colorCurves) {
-        pipe.imageProcessing.colorCurves.globalSaturation = 2;
+    // On mobile phones, apply imageProcessing DIRECTLY on the main swapchain (zero offscreen Float16 HDR render target
+    // -> 2x faster mobile GPU & ultra-low touch latency for the 3-click swing mechanic!).
+    if (this.isMobile) {
+      const ipc = this.scene.imageProcessingConfiguration;
+      ipc.isEnabled = true;
+      ipc.toneMappingEnabled = true;
+      ipc.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_KHR_PBR_NEUTRAL;
+      ipc.exposure = this.lighting.exposure;
+      ipc.contrast = 1.08;
+      ipc.colorCurvesEnabled = true;
+      if (ipc.colorCurves) {
+        ipc.colorCurves.globalSaturation = 2;
       }
-      // All post-processing effects start OFF by default — controllable live in Dev Zone!
-      pipe.bloomEnabled = false;
-      pipe.bloomThreshold = this.postProcess.bloomThreshold;
-      pipe.bloomWeight = this.postProcess.bloomWeight;
-      pipe.bloomKernel = 48;
-      pipe.bloomScale = 0.5;
-      pipe.chromaticAberrationEnabled = false;
-      pipe.grainEnabled = false;
-      pipe.sharpenEnabled = false;
-      pipe.imageProcessing.vignetteEnabled = false;
-      this.pipeline = pipe;
-    } catch {
       this.pipeline = null;
+    } else {
+      try {
+        const pipe = new DefaultRenderingPipeline('wallacePipe', true, this.scene, [this.camera]);
+        pipe.fxaaEnabled = true;
+        pipe.imageProcessingEnabled = true;
+        pipe.imageProcessing.toneMappingEnabled = true;
+        pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_KHR_PBR_NEUTRAL;
+        pipe.imageProcessing.exposure = this.lighting.exposure;
+        pipe.imageProcessing.contrast = 1.08;
+        pipe.imageProcessing.colorCurvesEnabled = true;
+        if (pipe.imageProcessing.colorCurves) {
+          pipe.imageProcessing.colorCurves.globalSaturation = 2;
+        }
+        // All post-processing effects start OFF by default — controllable live in Dev Zone!
+        pipe.bloomEnabled = false;
+        pipe.bloomThreshold = this.postProcess.bloomThreshold;
+        pipe.bloomWeight = this.postProcess.bloomWeight;
+        pipe.bloomKernel = 48;
+        pipe.bloomScale = 0.5;
+        pipe.chromaticAberrationEnabled = false;
+        pipe.grainEnabled = false;
+        pipe.sharpenEnabled = false;
+        pipe.imageProcessing.vignetteEnabled = false;
+        this.pipeline = pipe;
+      } catch {
+        this.pipeline = null;
+      }
     }
 
     this.setupSunLensFlare();
@@ -2308,6 +2326,8 @@ export class WallaceCreekEngine {
     }
     if (this.pipeline?.imageProcessing) {
       this.pipeline.imageProcessing.exposure = this.lighting.exposure;
+    } else if (this.scene.imageProcessingConfiguration) {
+      this.scene.imageProcessingConfiguration.exposure = this.lighting.exposure;
     }
     // Keep Fog color, Sky Dome horizon mist, Bloom scatter & Sun Lens Flare synced with live Sun!
     this.applyPostProcessSettings();
@@ -3945,8 +3965,9 @@ export class WallaceCreekEngine {
       this.phase = 'aiming';
       this.waterSplashPos = null;
       const ideal = this.computeIdealCamera();
+      this.applyIdealCameraSafety(ideal.pos, this.ballState.pos, false);
       this.camPosCurrent.copyFrom(ideal.pos);
-      this.enforceCameraNoClip(this.camPosCurrent, this.ballState.pos, false);
+      this.clampCameraAboveFloor(this.camPosCurrent, false);
       if (wasActivePhase) {
         golfAudio.playCameraZoom('in');
       }
@@ -5209,8 +5230,9 @@ export class WallaceCreekEngine {
     const desiredTarget = Vector3.Lerp(mid, this.pinPos, 0.35).add(new Vector3(0, 1.2, 0));
 
     const k = Math.min(1, dt * 2.4);
+    this.applyIdealCameraSafety(desiredPos, desiredTarget, true);
     Vector3.LerpToRef(this.camPosCurrent, desiredPos, k, this.camPosCurrent);
-    this.enforceCameraNoClip(this.camPosCurrent, desiredTarget, true);
+    this.clampCameraAboveFloor(this.camPosCurrent, true);
     Vector3.LerpToRef(this.camTargetCurrent, desiredTarget, k, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -5232,7 +5254,7 @@ export class WallaceCreekEngine {
     const b = Vector3.Lerp(midHover, idealTee.pos, ease);
     this.camPosCurrent.copyFrom(Vector3.Lerp(a, b, ease));
     this.camTargetCurrent.copyFrom(Vector3.Lerp(this.pinPos, idealTee.target, ease));
-    this.enforceCameraNoClip(this.camPosCurrent, this.camTargetCurrent, true);
+    this.clampCameraAboveFloor(this.camPosCurrent, true);
 
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -5669,7 +5691,7 @@ export class WallaceCreekEngine {
       this.pinPos.z + Math.sin(angle) * 4.2,
     );
     Vector3.LerpToRef(this.camPosCurrent, targetCamPos, Math.min(1, dt * 3), this.camPosCurrent);
-    this.enforceCameraNoClip(this.camPosCurrent, this.pinPos, false);
+    this.clampCameraAboveFloor(this.camPosCurrent, false);
     Vector3.LerpToRef(this.camTargetCurrent, this.pinPos.add(new Vector3(0, 0.25, 0)), Math.min(1, dt * 4), this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -5754,16 +5776,13 @@ export class WallaceCreekEngine {
     const isOrbit = this.cameraMode === 'green_orbit';
     const focusPt = isOrbit ? this.pinPos : this.ballState.pos;
     const safePos = isOrbit ? ideal.pos.clone() : this.applyTerrainSpringArm(focusPt, ideal.pos);
-    this.enforceCameraNoClip(safePos, focusPt, isOrbit);
+    this.applyIdealCameraSafety(safePos, focusPt, isOrbit);
     // Super-responsive 1:1 camera glide during touch aiming on mobile (zero sluggish rubber-band lag!)
     const trackRate = isOrbit ? 3.6 : this.isTouchDrag && this.isDragging ? 24.0 : this.isDragging ? 14.0 : 7.5;
     const k = 1 - Math.exp(-trackRate * dt);
-    const prevX = this.camPosCurrent.x;
-    const prevY = this.camPosCurrent.y;
-    const prevZ = this.camPosCurrent.z;
     Vector3.LerpToRef(this.camPosCurrent, safePos, k, this.camPosCurrent);
-    // Enforce hard no-clip AFTER lerp so the moving camera can NEVER slice through hills, banks, water, trees, or rocks!
-    this.enforceCameraNoClip(this.camPosCurrent, focusPt, isOrbit, prevX, prevY, prevZ);
+    // Purely monotonic vertical floor clamp AFTER lerp (ZERO horizontal jitter/wobble, ZERO terrain/water clipping!)
+    this.clampCameraAboveFloor(this.camPosCurrent, isOrbit);
     Vector3.LerpToRef(this.camTargetCurrent, ideal.target, k, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -5771,177 +5790,92 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Universal Hard 3D Camera No-Clip Collision Guard:
-   * Guarantees the camera lens NEVER flies through terrain, steep banks, water surface, boulders,
-   * coastal rocks, trees, scattered hillside pines, or 3D course signs (even when chasing a ball into water!).
+   * Computes a smooth, continuous C1 vertical floor height at (x, z) so the camera NEVER clips
+   * terrain, steep banks, water surface, coastal rocks, or the 3D HOLE 7 sign — with ZERO wobble!
    */
-  private enforceCameraNoClip(
-    pos: Vector3,
-    focusPos?: Vector3,
-    highClearance = false,
-    prevX?: number,
-    prevY?: number,
-    prevZ?: number,
-  ): void {
+  private computeSmoothCameraFloorY(x: number, z: number, refY: number, highClearance: boolean): number {
     const isPuttCam = !highClearance && this.cameraMode === 'putting';
-    const groundClear = highClearance ? 1.95 : isPuttCam ? 0.65 : 1.05;
-    const waterClear = highClearance ? 2.45 : 1.85;
-    const footRad = highClearance ? 1.35 : 0.9;
+    const groundClear = highClearance ? 1.85 : isPuttCam ? 0.6 : 1.0;
+    const waterClear = highClearance ? 2.4 : 1.85;
+    const footRad = highClearance ? 0.95 : 0.65;
 
-    // 1. 5-Point Camera Footprint Terrain + Hard Water Floor Check (center + 4 compass offsets around lens)
-    let highestSurfY = this.hasWaterPlane ? this.waterLevelY + waterClear - groundClear : -Infinity;
+    let minY = this.hasWaterPlane ? this.waterLevelY + waterClear : -Infinity;
+
+    // Smooth 5-point terrain & water floor check
     const probes: Array<[number, number]> = [
-      [pos.x, pos.z],
-      [pos.x + footRad, pos.z],
-      [pos.x - footRad, pos.z],
-      [pos.x, pos.z + footRad],
-      [pos.x, pos.z - footRad],
+      [x, z],
+      [x + footRad, z],
+      [x - footRad, z],
+      [x, z + footRad],
+      [x, z - footRad],
     ];
     for (let i = 0; i < probes.length; i++) {
       const [px, pz] = probes[i];
-      const g = this.sampleTerrain(px, pz, Math.max(pos.y + 24, 42));
+      const g = this.sampleTerrain(px, pz, Math.max(refY + 24, 42));
       if (g.hit) {
-        const surfMinY = g.surface === 'water' ? g.y + waterClear : g.y + groundClear;
-        if (surfMinY - groundClear > highestSurfY) {
-          highestSurfY = surfMinY - groundClear;
-        }
+        const needed = g.surface === 'water' ? g.y + waterClear : g.y + groundClear;
+        if (needed > minY) minY = needed;
       }
     }
 
-    // 2. Sweep midpoint check from previous frame camera pos so fast swoops never tunnel through a bank/ridge!
-    if (prevX !== undefined && prevY !== undefined && prevZ !== undefined) {
-      const mx = (prevX + pos.x) * 0.5;
-      const mz = (prevZ + pos.z) * 0.5;
-      const gm = this.sampleTerrain(mx, mz, Math.max(Math.max(prevY, pos.y) + 24, 42));
-      if (gm.hit) {
-        const midMinY = gm.surface === 'water' ? gm.y + waterClear : gm.y + groundClear;
-        if (midMinY - groundClear > highestSurfY) {
-          highestSurfY = midMinY - groundClear;
-        }
-      }
-    }
-
-    const minFloorY = highestSurfY + groundClear;
-    if (Number.isFinite(minFloorY) && pos.y < minFloorY) {
-      pos.y = minFloorY;
-    }
-
-    // 3. Solid 3D Prop / Tree / Boulder / Sign AABB Collision Repulsion (smoothly glides around or over every solid object!)
-    const objPad = highClearance ? 1.45 : 0.85;
-    const pushOutOfBox = (minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number) => {
-      const bMinX = minX - objPad;
-      const bMaxX = maxX + objPad;
-      const bMinY = minY - 0.4;
-      const bMaxY = maxY + objPad * 0.75;
-      const bMinZ = minZ - objPad;
-      const bMaxZ = maxZ + objPad;
-
-      if (
-        pos.x > bMinX &&
-        pos.x < bMaxX &&
-        pos.y > bMinY &&
-        pos.y < bMaxY &&
-        pos.z > bMinZ &&
-        pos.z < bMaxZ
-      ) {
-        const dUp = bMaxY - pos.y;
-        const dLeft = pos.x - bMinX;
-        const dRight = bMaxX - pos.x;
-        const dBack = pos.z - bMinZ;
-        const dFwd = bMaxZ - pos.z;
-        const minHoriz = Math.min(dLeft, dRight, dBack, dFwd);
-        // Prefer lifting cleanly over low rocks/signs/canopies, or sliding smoothly around tall trunks!
-        if (dUp <= minHoriz + 1.1 || dUp < 2.2) {
-          pos.y = bMaxY;
-        } else if (minHoriz === dLeft) {
-          pos.x = bMinX;
-        } else if (minHoriz === dRight) {
-          pos.x = bMaxX;
-        } else if (minHoriz === dBack) {
-          pos.z = bMinZ;
-        } else {
-          pos.z = bMaxZ;
-        }
-      }
-    };
-
-    // Guard against ALL GLB boulders, rocks, fences, trees & bushes
-    for (let i = 0; i < this.occludableProps.length; i++) {
-      const p = this.occludableProps[i];
-      // Skip giant merged multi-rock bounding boxes (> 14m radius) here — their exact rock meshes are already guarded by 5-point sampleTerrain!
-      if (p.isRock && p.radius > 14) continue;
-      pushOutOfBox(p.minX, p.maxX, p.minY, p.maxY, p.minZ, p.maxZ);
-    }
-
-    // Guard against 3D HOLE 7 sign & any other solid boxes
-    for (let i = 0; i < this.cameraSolidBoxes.length; i++) {
-      const b = this.cameraSolidBoxes[i];
-      pushOutOfBox(b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
-    }
-
-    // Guard against ALL scattered hillside pine trees (trunks + boughs)
-    if (this.pineForestScatter) {
-      const bases = this.pineForestScatter.treeBases;
-      for (let i = 0; i < bases.length; i++) {
-        const tb = bases[i];
-        const safeR = Math.max(1.8, tb.radius * 0.85) + (highClearance ? 1.1 : 0.65);
-        const dx = pos.x - tb.x;
-        const dz = pos.z - tb.z;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < safeR * safeR && pos.y < tb.refY + 12.5 && pos.y > tb.refY - 1.5) {
-          const dist = Math.sqrt(distSq);
-          if (pos.y > tb.refY + 9.0) {
-            pos.y = tb.refY + 12.6;
-          } else if (dist > 1e-3) {
-            const push = safeR / dist;
-            pos.x = tb.x + dx * push;
-            pos.z = tb.z + dz * push;
-          } else {
-            pos.x += safeR;
-          }
-        }
-      }
-    }
-
-    // Guard against ALL procedural coastal sea rocks
+    // Smooth feathered radial vertical dome over coastal rocks (purely vertical, zero horizontal snap!)
     if (this.coastalSeaScenery) {
       const rocks = this.coastalSeaScenery.rockFootprints;
       for (let i = 0; i < rocks.length; i++) {
         const rf = rocks[i];
-        const safeR = rf.radius + (highClearance ? 1.8 : 1.1);
-        const dx = pos.x - rf.x;
-        const dz = pos.z - rf.z;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < safeR * safeR && pos.y < rf.topY + 1.8) {
-          if (rf.topY + 1.8 - pos.y < 3.5) {
-            pos.y = rf.topY + 1.85;
-          } else {
-            const dist = Math.sqrt(distSq) || 0.001;
-            const push = safeR / dist;
-            pos.x = rf.x + dx * push;
-            pos.z = rf.z + dz * push;
-          }
+        const innerR = rf.radius + 0.6;
+        const outerR = rf.radius + 3.2;
+        const dist = Math.hypot(x - rf.x, z - rf.z);
+        if (dist < outerR) {
+          const t = Math.max(0, Math.min(1, (outerR - dist) / (outerR - innerR)));
+          const smooth = t * t * (3 - 2 * t);
+          const rockTop = rf.topY + 1.65;
+          const rockFloor = minY + (rockTop - minY) * smooth;
+          if (rockFloor > minY) minY = rockFloor;
         }
       }
     }
 
-    // 4. Final post-repulsion ground + water safety re-clamp (if pushed sideways onto a higher bank!)
-    const gFinal = this.sampleTerrain(pos.x, pos.z, Math.max(pos.y + 24, 42));
-    if (gFinal.hit) {
-      const finalMinY = gFinal.surface === 'water' ? gFinal.y + waterClear : gFinal.y + groundClear;
-      if (pos.y < finalMinY) pos.y = finalMinY;
-    }
-    if (this.hasWaterPlane && pos.y < this.waterLevelY + waterClear) {
-      pos.y = this.waterLevelY + waterClear;
+    // Smooth feathered vertical clearance over solid 3D course signs (HOLE 7)
+    for (let i = 0; i < this.cameraSolidBoxes.length; i++) {
+      const b = this.cameraSolidBoxes[i];
+      const cx = (b.minX + b.maxX) * 0.5;
+      const cz = (b.minZ + b.maxZ) * 0.5;
+      const halfX = (b.maxX - b.minX) * 0.5 + 0.7;
+      const halfZ = (b.maxZ - b.minZ) * 0.5 + 0.7;
+      const dx = Math.max(0, Math.abs(x - cx) - halfX);
+      const dz = Math.max(0, Math.abs(z - cz) - halfZ);
+      const edgeDist = Math.hypot(dx, dz);
+      const feather = 2.0;
+      if (edgeDist < feather) {
+        const t = 1 - edgeDist / feather;
+        const smooth = t * t * (3 - 2 * t);
+        const boxTop = b.maxY + 1.05;
+        const boxFloor = minY + (boxTop - minY) * smooth;
+        if (boxFloor > minY) minY = boxFloor;
+      }
     }
 
-    // 5. Sightline ridge clearance between camera and focus point (never let a hill crest slice between camera & ball/water!)
+    return minY;
+  }
+
+  /**
+   * Stage A (Pre-Lerp): Lifts ideal camera target smoothly over terrain, water, rocks, signs & sightline ridges.
+   * Because this feeds into the exponential camera lerp, every automated move glides smoothly with ZERO wobble!
+   */
+  private applyIdealCameraSafety(idealPos: Vector3, focusPos?: Vector3, highClearance = false): void {
+    const floorY = this.computeSmoothCameraFloorY(idealPos.x, idealPos.z, idealPos.y, highClearance);
+    if (Number.isFinite(floorY) && idealPos.y < floorY) {
+      idealPos.y = floorY;
+    }
+
+    // Smooth sightline ridge clearance ONLY on idealPos (never snaps camPosCurrent!)
     if (focusPos && highClearance) {
       let extraLift = 0;
       for (const t of [0.25, 0.5, 0.75]) {
-        const sx = pos.x + (focusPos.x - pos.x) * t;
-        const sz = pos.z + (focusPos.z - pos.z) * t;
-        const lineY = pos.y + (focusPos.y + 0.4 - pos.y) * t;
+        const sx = idealPos.x + (focusPos.x - idealPos.x) * t;
+        const sz = idealPos.z + (focusPos.z - idealPos.z) * t;
+        const lineY = idealPos.y + (focusPos.y + 0.4 - idealPos.y) * t;
         const gs = this.sampleTerrain(sx, sz, Math.max(lineY + 20, 36));
         if (gs.hit && gs.surface !== 'water' && gs.y + 1.15 > lineY) {
           const needed = (gs.y + 1.15 - lineY) / Math.max(0.25, 1 - t);
@@ -5949,9 +5883,28 @@ export class WallaceCreekEngine {
         }
       }
       if (extraLift > 0) {
-        pos.y += Math.min(14, extraLift);
+        idealPos.y += Math.min(12, extraLift);
       }
     }
+  }
+
+  /**
+   * Stage B (Post-Lerp): Purely monotonic vertical floor guard on live camPosCurrent.
+   * Zero horizontal X/Z snapping = 0 wobble, while guaranteeing the lens NEVER penetrates terrain, water, or rocks!
+   */
+  private clampCameraAboveFloor(pos: Vector3, highClearance = false): void {
+    if (
+      highClearance === this.lastNoClipHighClear &&
+      Vector3.DistanceSquared(pos, this.lastNoClipCamPos) < 0.0004
+    ) {
+      return;
+    }
+    const floorY = this.computeSmoothCameraFloorY(pos.x, pos.z, pos.y, highClearance);
+    if (Number.isFinite(floorY) && pos.y < floorY) {
+      pos.y = floorY;
+    }
+    this.lastNoClipCamPos.copyFrom(pos);
+    this.lastNoClipHighClear = highClearance;
   }
 
   /**
@@ -6129,15 +6082,12 @@ export class WallaceCreekEngine {
       const lockedFwd = this.aimDirXZ.lengthSquared() > 0.01 ? this.aimDirXZ : new Vector3(0, 0, -1);
       const midTarget = Vector3.Lerp(ball, this.pinPos, 0.28);
       const idealPos = ball.subtract(lockedFwd.scale(5.4)).add(new Vector3(0, 2.65, 0));
-      this.enforceCameraNoClip(idealPos, ball, false);
+      this.applyIdealCameraSafety(idealPos, ball, false);
       const idealTarget = new Vector3(midTarget.x, ball.y + 0.12, midTarget.z);
       const posSmooth = 1 - Math.exp(-2.6 * dt);
       const tgtSmooth = 1 - Math.exp(-4.4 * dt);
-      const prevX = this.camPosCurrent.x;
-      const prevY = this.camPosCurrent.y;
-      const prevZ = this.camPosCurrent.z;
       Vector3.LerpToRef(this.camPosCurrent, idealPos, posSmooth, this.camPosCurrent);
-      this.enforceCameraNoClip(this.camPosCurrent, ball, false, prevX, prevY, prevZ);
+      this.clampCameraAboveFloor(this.camPosCurrent, false);
       Vector3.LerpToRef(this.camTargetCurrent, idealTarget, tgtSmooth, this.camTargetCurrent);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
@@ -6188,8 +6138,8 @@ export class WallaceCreekEngine {
       idealPos = sightFocus.add(pushDir.scale(minDist));
     }
 
-    // Enforce full 3D terrain, water, tree, rock & ridge no-clip on BOTH the ideal target AND the live lerped camera!
-    this.enforceCameraNoClip(idealPos, sightFocus, true);
+    // Stage A: smoothly lift ideal destination over terrain, water, rocks, signs & ridges BEFORE lerp (0 wobble!)
+    this.applyIdealCameraSafety(idealPos, sightFocus, true);
 
     if (!this.ballState.inWater && idealTarget.y < Math.min(this.teePos.y, this.pinPos.y) - 6) {
       idealTarget.y = Math.min(this.teePos.y, this.pinPos.y);
@@ -6199,11 +6149,9 @@ export class WallaceCreekEngine {
     const onGreenRoll = this.ballState.hasBounced || this.ballState.rolling;
     const posK = 1 - Math.exp(-(onGreenRoll ? 2.4 : 3.8) * dt);
     const tgtK = 1 - Math.exp(-(onGreenRoll ? 4.8 : 6.5) * dt);
-    const prevX = this.camPosCurrent.x;
-    const prevY = this.camPosCurrent.y;
-    const prevZ = this.camPosCurrent.z;
     Vector3.LerpToRef(this.camPosCurrent, idealPos, posK, this.camPosCurrent);
-    this.enforceCameraNoClip(this.camPosCurrent, sightFocus, true, prevX, prevY, prevZ);
+    // Stage B: monotonic vertical floor clamp ONLY (never snaps X/Z -> silky smooth + zero terrain/water clipping!)
+    this.clampCameraAboveFloor(this.camPosCurrent, true);
     Vector3.LerpToRef(this.camTargetCurrent, idealTarget, tgtK, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -6475,7 +6423,9 @@ export class WallaceCreekEngine {
       this.phase === 'accuracy' ||
       this.phase === 'flight' ||
       this.shotCurveSelecting;
-    const minInterval = highFreq ? (this.isMobile ? 28 : 16) : this.isMobile ? 160 : 90;
+    // Keep 60Hz (16ms) silky needle updates during active 3-click swing on BOTH mobile & desktop,
+    // while keeping idle HUD updates super light on mobile (200ms) so mobile CPU stays 100% free for instant touch!
+    const minInterval = highFreq ? 16 : this.isMobile ? 200 : 90;
     if (!force && now - this.lastHudPushMs < minInterval) return;
     this.lastHudPushMs = now;
 

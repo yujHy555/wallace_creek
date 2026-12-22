@@ -57,7 +57,7 @@ function worldToMap(
   };
 }
 
-export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRandomizeWind }) => {
+const HoleMinimapInner: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRandomizeWind }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { minimap, ballXZ, predictedLandingXZ, windSpeedMs, windRelativeDeg } = snap;
   const compact = size < 135;
@@ -314,3 +314,16 @@ export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRa
     </div>
   );
 };
+
+export const HoleMinimap = React.memo(HoleMinimapInner, (prev, next) => {
+  return (
+    prev.size === next.size &&
+    prev.snap.minimap === next.snap.minimap &&
+    prev.snap.ballXZ.x === next.snap.ballXZ.x &&
+    prev.snap.ballXZ.z === next.snap.ballXZ.z &&
+    prev.snap.predictedLandingXZ.x === next.snap.predictedLandingXZ.x &&
+    prev.snap.predictedLandingXZ.z === next.snap.predictedLandingXZ.z &&
+    prev.snap.windSpeedMs === next.snap.windSpeedMs &&
+    Math.round(prev.snap.windRelativeDeg) === Math.round(next.snap.windRelativeDeg)
+  );
+});

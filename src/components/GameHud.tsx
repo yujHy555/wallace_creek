@@ -273,6 +273,15 @@ export const GameHud: React.FC<GameHudProps> = ({
     golfAudio.unlockAndPreload();
     golfAudio.playUiClick(freq);
   };
+  /** Instant 0ms touch/mouse-down handler (eliminates 100-300ms mobile click-release delay!) */
+  const onFastTap =
+    (action: () => void) =>
+    (e: React.PointerEvent<HTMLElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      action();
+    };
 
   const mobileToolItems: Array<{
     id: string;
@@ -599,11 +608,12 @@ export const GameHud: React.FC<GameHudProps> = ({
               {/* Top-Left Always-On-Screen Stack: Pause/Menu + Glossy Red Quit Game Button (ALL versions!) */}
               <div className="flex flex-col items-center gap-1.5 shrink-0">
                 <button
-                  onClick={() => {
+                  type="button"
+                  onPointerDown={onFastTap(() => {
                     clickSfx(500);
                     onReturnToMenu();
-                  }}
-                  className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
+                  })}
+                  className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
                     vp.isMobilePortrait
                       ? 'w-10 h-10 rounded-xl'
                       : vp.isShortLandscape
@@ -624,11 +634,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  onPointerDown={onFastTap(() => {
                     clickSfx(420);
                     onQuitGame();
-                  }}
-                  className={`arcade-btn-red rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
+                  })}
+                  className={`arcade-btn-red rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
                     vp.isMobilePortrait
                       ? 'w-10 h-10 rounded-xl gap-0.5'
                       : vp.isShortLandscape
@@ -676,11 +686,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <div className="flex items-center gap-1.5 max-w-[calc(100vw-185px)]">
                     <button
                       type="button"
-                      onClick={() => {
+                      onPointerDown={onFastTap(() => {
                         clickSfx(mobileToolsOpen ? 480 : 680);
                         setMobileToolsOpen((v) => !v);
-                      }}
-                      className={`w-12 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shrink-0 ${
+                      })}
+                      className={`w-12 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shrink-0 touch-none ${
                         mobileToolsOpen ? 'arcade-btn-gold' : 'arcade-pill'
                       }`}
                       title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Scrollable Tools Menu'}
@@ -929,11 +939,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                 onRandomizeWind={onRandomizeWind}
               />
               <button
-                onClick={() => {
+                type="button"
+                onPointerDown={onFastTap(() => {
                   clickSfx(650);
                   onToggleScout();
-                }}
-                className={`rounded-2xl flex items-center justify-center cursor-pointer transition active:scale-95 shrink-0 ${
+                })}
+                className={`rounded-2xl flex items-center justify-center cursor-pointer transition active:scale-95 shrink-0 touch-none ${
                   vp.isMobilePortrait || vp.isShortLandscape ? 'w-9 h-9 rounded-xl' : 'w-11 h-11 sm:w-13 sm:h-13'
                 } ${
                   cameraMode === 'scout'
@@ -952,11 +963,11 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div className="fixed right-2 top-[204px] z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
               <button
                 type="button"
-                onClick={() => {
+                onPointerDown={onFastTap(() => {
                   clickSfx(mobileToolsOpen ? 480 : 680);
                   setMobileToolsOpen((v) => !v);
-                }}
-                className={`w-13 h-13 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shadow-xl ${
+                })}
+                className={`w-13 h-13 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shadow-xl touch-none ${
                   mobileToolsOpen ? 'arcade-btn-gold' : 'arcade-pill'
                 }`}
                 title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Scrollable Tools Menu'}
@@ -1131,11 +1142,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
                 <div className="arcade-pill rounded-xl px-1 py-0.5 flex items-center gap-0.5 text-white">
                   <button
-                    onClick={() => {
+                    type="button"
+                    onPointerDown={onFastTap(() => {
                       clickSfx(560);
                       onCycleClub(-1);
-                    }}
-                    className="p-1 cursor-pointer active:scale-90"
+                    })}
+                    className="p-1.5 cursor-pointer active:scale-90 touch-none"
                   >
                     <ChevronLeft className="w-4.5 h-4.5 stroke-[3.2]" />
                   </button>
@@ -1146,11 +1158,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                     </div>
                   </div>
                   <button
-                    onClick={() => {
+                    type="button"
+                    onPointerDown={onFastTap(() => {
                       clickSfx(620);
                       onCycleClub(1);
-                    }}
-                    className="p-1 cursor-pointer active:scale-90"
+                    })}
+                    className="p-1.5 cursor-pointer active:scale-90 touch-none"
                   >
                     <ChevronRight className="w-4.5 h-4.5 stroke-[3.2]" />
                   </button>
@@ -1160,11 +1173,12 @@ export const GameHud: React.FC<GameHudProps> = ({
               {/* Clean Zero-Overlap Center Swing Mechanic with Responsive Scaling */}
               <div className="flex-1 min-w-0 flex items-end justify-center gap-1 max-w-[360px] mb-0.5 pointer-events-auto">
                 <button
-                  onClick={() => {
+                  type="button"
+                  onPointerDown={onFastTap(() => {
                     clickSfx(540);
                     onAdjustAimDeg(-0.5);
-                  }}
-                  className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0"
+                  })}
+                  className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0 touch-none"
                   title="Fine Aim Left (-0.5°)"
                 >
                   <ChevronLeft className="w-5.5 h-5.5 stroke-[3.5]" />
@@ -1179,11 +1193,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   />
                 </div>
                 <button
-                  onClick={() => {
+                  type="button"
+                  onPointerDown={onFastTap(() => {
                     clickSfx(580);
                     onAdjustAimDeg(0.5);
-                  }}
-                  className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0"
+                  })}
+                  className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0 touch-none"
                   title="Fine Aim Right (+0.5°)"
                 >
                   <ChevronRight className="w-5.5 h-5.5 stroke-[3.5]" />
@@ -1192,8 +1207,9 @@ export const GameHud: React.FC<GameHudProps> = ({
 
               <div className="flex items-center gap-1 pointer-events-auto shrink-0">
                 <button
-                  onClick={handleCycleShotShape}
-                  className={`w-10 h-12 rounded-xl text-[9.5px] font-black text-white cursor-pointer active:scale-95 flex flex-col items-center justify-center ${
+                  type="button"
+                  onPointerDown={onFastTap(handleCycleShotShape)}
+                  className={`w-10 h-12 rounded-xl text-[9.5px] font-black text-white cursor-pointer active:scale-95 flex flex-col items-center justify-center touch-none ${
                     shotShape === 'high' ? 'arcade-btn-red' : shotShape === 'low' ? 'arcade-btn-blue' : 'arcade-pill'
                   }`}
                   title="Cycle Shot Loft"
@@ -1202,17 +1218,19 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <span>{snap.actualLaunchDeg}°</span>
                 </button>
                 <button
-                  onClick={onSwingClick}
-                  className="arcade-btn-green px-3.5 h-12 rounded-2xl text-lg font-black text-white arcade-text-shadow cursor-pointer active:scale-95 min-w-[94px]"
+                  type="button"
+                  onPointerDown={onFastTap(onSwingClick)}
+                  className="arcade-btn-green px-3.5 h-12 rounded-2xl text-lg font-black text-white arcade-text-shadow cursor-pointer active:scale-95 min-w-[94px] touch-none"
                 >
                   {swingBtnLabel}
                 </button>
                 <button
-                  onClick={() => {
+                  type="button"
+                  onPointerDown={onFastTap(() => {
                     clickSfx(620);
                     setSettingsOpen(true);
-                  }}
-                  className="arcade-pill w-10 h-12 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95"
+                  })}
+                  className="arcade-pill w-10 h-12 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95 touch-none"
                   title="Settings"
                 >
                   <Settings className="w-5 h-5" />
@@ -1328,8 +1346,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <div className="flex flex-col justify-between gap-2">
                     <div className="arcade-pill p-1.5 rounded-2xl">
                       <button
-                        onClick={onSwingClick}
-                        className="arcade-btn-green px-8 lg:px-10 h-[74px] rounded-xl flex flex-col items-center justify-center text-white cursor-pointer select-none min-w-[238px] lg:min-w-[272px]"
+                        type="button"
+                        onPointerDown={onFastTap(onSwingClick)}
+                        className="arcade-btn-green px-8 lg:px-10 h-[74px] rounded-xl flex flex-col items-center justify-center text-white cursor-pointer select-none min-w-[238px] lg:min-w-[272px] touch-none"
                       >
                         <span className="text-4xl font-black tracking-wider arcade-text-shadow leading-none whitespace-nowrap">
                           {swingBtnLabel}

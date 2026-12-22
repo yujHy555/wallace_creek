@@ -295,11 +295,19 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   const updateActiveMown = turfZone === 'green' ? onUpdateGreenTurf : onUpdateTeeOuterTurf;
   const activeZoneLabel = turfZone === 'green' ? 'PUTTING GREEN' : 'TEE BOX';
 
-  const filteredMaterials =
-    objCat === 'All' ? sceneMaterials : sceneMaterials.filter((m) => m.category === objCat);
-  const selectedMat = selectedMaterialId
-    ? (sceneMaterials.find((m) => m.id === selectedMaterialId) ?? null)
-    : null;
+  // Fast-path: when Dev Zone is closed AND top pill is hidden (active mobile landscape play!),
+  // bail out immediately with ZERO work so 60Hz swing updates never pay DevZone reconciliation overhead!
+  if (!open && hideTopPill) {
+    return null;
+  }
+
+  const filteredMaterials = open
+    ? objCat === 'All'
+      ? sceneMaterials
+      : sceneMaterials.filter((m) => m.category === objCat)
+    : [];
+  const selectedMat =
+    open && selectedMaterialId ? (sceneMaterials.find((m) => m.id === selectedMaterialId) ?? null) : null;
 
   const anyPostOn =
     postProcess.fogEnabled ||
