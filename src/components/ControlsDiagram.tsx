@@ -123,16 +123,17 @@ export const ControlsDiagram: React.FC<ControlsDiagramProps> = ({ gamepadStatus 
               <text x="142" y="98" textAnchor="end" fill="#fff" fontSize="11" fontWeight="700">Longer Club</text>
 
               <line x1="228" y1="154" x2="150" y2="154" stroke="#4ade80" strokeWidth="2" />
-              <text x="142" y="148" textAnchor="end" fill="#86efac" fontSize="11" fontWeight="900">LEFT STICK / D-PAD</text>
-              <text x="142" y="162" textAnchor="end" fill="#fff" fontSize="11" fontWeight="700">Aim L/R & Loft Up/Down</text>
-              <text x="142" y="176" textAnchor="end" fill="#a7f3d0" fontSize="10" fontWeight="700">Click L3: Green Grid</text>
+              <text x="142" y="142" textAnchor="end" fill="#86efac" fontSize="11" fontWeight="900">LEFT STICK / D-PAD</text>
+              <text x="142" y="156" textAnchor="end" fill="#fff" fontSize="10.5" fontWeight="700">Aim L/R & Loft Up/Down</text>
+              <text x="142" y="170" textAnchor="end" fill="#fcd34d" fontSize="10.5" fontWeight="900">Push Down (≤50m): Backspin!</text>
+              <text x="142" y="184" textAnchor="end" fill="#a7f3d0" fontSize="10" fontWeight="700">Click L3: Green Grid</text>
 
               <line x1="355" y1="162" x2="310" y2="305" stroke="#cbd5e1" strokeWidth="1.8" strokeDasharray="4 3" />
               <text x="305" y="318" textAnchor="end" fill="#e2e8f0" fontSize="11" fontWeight="900">VIEW / SELECT: Mulligan</text>
 
               {/* === RIGHT CALLOUTS === */}
               <line x1="540" y1="64" x2="610" y2="34" stroke="#fbbf24" strokeWidth="2" />
-              <text x="618" y="32" textAnchor="start" fill="#fcd34d" fontSize="11" fontWeight="900">RT / R2 · IN FLIGHT</text>
+              <text x="618" y="32" textAnchor="start" fill="#fcd34d" fontSize="11" fontWeight="900">RT / R2 · ALT BACKSPIN</text>
               <text x="618" y="46" textAnchor="start" fill="#fff" fontSize="11" fontWeight="700">50m Backspin Boost</text>
 
               <line x1="535" y1="90" x2="610" y2="86" stroke="#fde047" strokeWidth="2" />
@@ -170,7 +171,7 @@ export const ControlsDiagram: React.FC<ControlsDiagramProps> = ({ gamepadStatus 
             <div className="bg-slate-900/60 rounded-xl p-2.5 border border-sky-400/25">
               <div className="font-black text-amber-300 mb-1">PRO TIPS</div>
               • Hold <strong className="text-cyan-300">LT / L2</strong> while steering for silky precision fine aim.<br />
-              • On shots ≥ 100 m, pull <strong className="text-amber-300">RT / R2</strong> inside the 50 m window for backspin bite!<br />
+              • On shots ≥ 100 m, push <strong className="text-amber-300">Left Stick Down</strong> (or pull <strong className="text-amber-300">RT</strong>) inside the 50 m window for backspin bite!<br />
               • Works automatically with Xbox, DualSense/DS4 & Switch Pro pads.
             </div>
           </div>

@@ -78,17 +78,22 @@ export class GamepadPollController {
     const aimInput = lx + (dpadRight ? 0.65 : 0) - (dpadLeft ? 0.65 : 0);
     const heightInput = -ly + (dpadUp ? 0.65 : 0) - (dpadDown ? 0.65 : 0);
 
-    if (Math.abs(aimInput) > 0.01) {
-      engine.adjustAimDeg(aimInput * 0.85 * fineMult, true);
-    }
-    if (Math.abs(heightInput) > 0.01) {
-      engine.adjustLaunchHeightDeg(heightInput * 0.36 * fineMult, true);
+    if (phase !== 'flight') {
+      if (Math.abs(aimInput) > 0.01) {
+        engine.adjustAimDeg(aimInput * 0.85 * fineMult, true);
+      }
+      if (Math.abs(heightInput) > 0.01) {
+        engine.adjustLaunchHeightDeg(heightInput * 0.36 * fineMult, true);
+      }
     }
 
-    // === 2. RIGHT TRIGGER (RT / Button 7): IN-FLIGHT 50M BACKSPIN BOOST ===
+    // === 2. LEFT STICK DOWN (OR RT / R2): IN-FLIGHT 50M BACKSPIN BOOST ===
+    // Pulling Left Stick down (ly > 0.22) or pressing D-Pad Down / RT during the 50m window adds backspin!
     const rtVal = gp.buttons[7]?.value ?? 0;
-    if (phase === 'flight' && rtVal > 0.35) {
-      this.backspinAccum += rtVal * 0.035;
+    const stickDownBackspin = Math.max(0, ly) + (dpadDown ? 0.85 : 0);
+    const backspinPull = Math.max(stickDownBackspin, rtVal > 0.35 ? rtVal : 0);
+    if (phase === 'flight' && backspinPull > 0.2) {
+      this.backspinAccum += backspinPull * 0.042;
       if (this.backspinAccum >= 0.08) {
         engine.adjustBackspin(this.backspinAccum);
         this.backspinAccum = 0;

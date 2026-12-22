@@ -17,6 +17,7 @@ import {
   LensFlare,
   LensFlareSystem,
   LinesMesh,
+  Matrix,
   Mesh,
   MeshBuilder,
   PBRMaterial,
@@ -2341,8 +2342,8 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Aligns the golfer to the current aim direction AND terrain slope so his feet stay cleanly
-   * planted on hills, sidehills, and downhill lies without ever clipping through the ground!
+   * Aligns the golfer to the current aim direction AND exact terrain slope so BOTH shoes stay
+   * planted flush on hills, sidehills, mounds, and downhill lies with ZERO floating or clipping!
    */
   private alignGolferToBallAndAim(exactRaycastFeet = false): void {
     if (!this.golferPivot) return;
@@ -2354,7 +2355,7 @@ export class WallaceCreekEngine {
     const dot = a.x * b.x + a.z * b.z;
     const yaw = Math.atan2(crossY, dot);
 
-    // 2. Compute exact rotated world XZ of the golfer's feet around the ball!
+    // 2. Compute exact rotated world XZ of the golfer's stance center & left/right shoes around the ball
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
     const ox = this.golferStanceOffsetLocal.x;
@@ -2364,35 +2365,81 @@ export class WallaceCreekEngine {
     const footWorldX = this.ballState.pos.x + rotOffX;
     const footWorldZ = this.ballState.pos.z + rotOffZ;
 
-    // 3. Evaluate terrain height under the golfer's feet (fast plane math during drag, exact raycast on stop!)
+    // 3. Evaluate exact terrain height & slope normal across the golfer's left foot, right foot, and ball!
     const n = this.currentBallNormal;
     const ny = Math.max(0.35, n.y);
     let footGroundY = this.currentBallGroundY - (n.x * rotOffX + n.z * rotOffZ) / ny;
-    let slopeN = n;
+    let slopeN = n.clone();
 
     if (exactRaycastFeet) {
-      const gFoot = this.sampleTerrain(footWorldX, footWorldZ, this.ballState.pos.y + 6);
-      if (gFoot.hit) {
-        footGroundY = gFoot.y;
-        if (gFoot.normal.lengthSquared() > 0.1) {
-          slopeN = gFoot.normal.normalize();
+      const stanceHalfW = 0.24;
+      const gMid = this.sampleTerrain(footWorldX, footWorldZ, this.ballState.pos.y + 4.5);
+      const gLead = this.sampleTerrain(
+        footWorldX + b.x * stanceHalfW,
+        footWorldZ + b.z * stanceHalfW,
+        this.ballState.pos.y + 4.5,
+      );
+      const gTrail = this.sampleTerrain(
+        footWorldX - b.x * stanceHalfW,
+        footWorldZ - b.z * stanceHalfW,
+        this.ballState.pos.y + 4.5,
+      );
+
+      // Filter out sudden boulder/rock spikes above terrain so standing near a rock never levitates the golfer!
+      const validGroundY = (s: TerrainSample): number | null => {
+        if (!s.hit) return null;
+        if (s.surface === 'rock' && s.y > this.currentBallGroundY + 0.35) return null;
+        return s.y;
+      };
+
+      const yMid = validGroundY(gMid);
+      const yLead = validGroundY(gLead);
+      const yTrail = validGroundY(gTrail);
+      const validYs = [yMid, yLead, yTrail].filter((v): v is number => v !== null);
+
+      if (validYs.length > 0) {
+        const avgY = validYs.reduce((acc, v) => acc + v, 0) / validYs.length;
+        const minY = Math.min(...validYs);
+        // Clamp extreme rock/cliff jumps relative to ball ground so club stays naturally connected to ball
+        const rawPlantedY = avgY * 0.65 + minY * 0.35;
+        footGroundY = Math.max(this.currentBallGroundY - 0.55, Math.min(this.currentBallGroundY + 0.45, rawPlantedY));
+      }
+
+      // Compute true local terrain slope normal directly from the 3-point triangle (Ball, Lead Foot, Trail Foot)!
+      if (yLead !== null && yTrail !== null) {
+        const pBall = new Vector3(this.ballState.pos.x, this.currentBallGroundY, this.ballState.pos.z);
+        const pLead = new Vector3(footWorldX + b.x * stanceHalfW, yLead, footWorldZ + b.z * stanceHalfW);
+        const pTrail = new Vector3(footWorldX - b.x * stanceHalfW, yTrail, footWorldZ - b.z * stanceHalfW);
+        const v1 = pLead.subtract(pBall);
+        const v2 = pTrail.subtract(pBall);
+        const triN = Vector3.Cross(v1, v2);
+        if (triN.lengthSquared() > 1e-4) {
+          triN.normalize();
+          if (triN.y < 0) triN.scaleInPlace(-1);
+          // Blend sampled triangle normal (70%) with surface normal (30%) for silky natural slope alignment!
+          const gNorm = gMid.hit && gMid.surface !== 'rock' ? gMid.normal : n;
+          slopeN = triN.scale(0.7).add(gNorm.scale(0.3)).normalize();
         }
+      } else if (gMid.hit && gMid.surface !== 'rock' && gMid.normal.lengthSquared() > 0.1) {
+        slopeN = gMid.normal.normalize();
       }
     }
 
-    // 4. Gently conform golfer stance tilt to terrain slope (capped at ±14° so he stays balanced & athletic)
-    // and add slight uphill heel clearance so shoes NEVER sink into steep grass slopes!
-    const slopeTiltMag = Math.hypot(slopeN.x, slopeN.z);
-    const footClearance = Math.min(0.14, slopeTiltMag * 0.22);
-    this.golferPivot.position.set(this.ballState.pos.x, footGroundY + footClearance, this.ballState.pos.z);
-
-    // Project terrain normal into golfer's yaw frame to apply smooth pitch/roll tilt (45% natural athletic blend)
+    // 4. Conform golfer stance cleanly to terrain slope (80% blend capped at ±22° for natural athletic balance)
     const localNx = slopeN.x * cosY - slopeN.z * sinY;
     const localNz = slopeN.x * sinY + slopeN.z * cosY;
-    const maxTiltRad = (14 * Math.PI) / 180;
-    const tiltX = Math.max(-maxTiltRad, Math.min(maxTiltRad, Math.atan2(localNz, Math.max(0.35, slopeN.y)) * 0.45));
-    const tiltZ = Math.max(-maxTiltRad, Math.min(maxTiltRad, -Math.atan2(localNx, Math.max(0.35, slopeN.y)) * 0.45));
+    const maxTiltRad = (22 * Math.PI) / 180;
+    const tiltX = Math.max(-maxTiltRad, Math.min(maxTiltRad, Math.atan2(localNz, Math.max(0.35, slopeN.y)) * 0.8));
+    const tiltZ = Math.max(-maxTiltRad, Math.min(maxTiltRad, -Math.atan2(localNx, Math.max(0.35, slopeN.y)) * 0.8));
 
+    // 5. EXACT PIVOT-COMPENSATED FOOT GROUNDING:
+    // Because golferPivot rotates around the ball while his shoes sit at local (ox, 0, oz),
+    // subtract the exact rotated Y offset of his shoes so his soles ALWAYS sit flush on `footGroundY`!
+    const rotMat = Matrix.RotationYawPitchRoll(yaw, tiltX, tiltZ);
+    const rotatedFoot = Vector3.TransformCoordinates(new Vector3(ox, 0, oz), rotMat);
+    const pivotY = footGroundY - rotatedFoot.y + 0.006;
+
+    this.golferPivot.position.set(this.ballState.pos.x, pivotY, this.ballState.pos.z);
     this.golferPivot.rotation.set(tiltX, yaw, tiltZ);
   }
 
