@@ -615,21 +615,21 @@ export interface RoughGrassSettings {
 }
 
 export const DEFAULT_ROUGH_GRASS: RoughGrassSettings = {
-  style: 'thick_tufted',
-  tuftScaleM: 0.78,
-  bladeDensity: 0.72,
-  thicknessDepth: 0.68,
-  windSwayStrength: 0.44,
-  patchVariation: 0.54,
-  roughness: 0.96,
-  tipHex: '#7fb522',
-  baseHex: '#466f14',
-  accentHex: '#9cb028',
-  mownEnabled: false,
-  mownPattern: 'stripes',
-  mownStripeWidthM: 2.6,
-  mownAngleDeg: 28,
-  mownContrast: 0.55,
+  style: 'lush_meadow',
+  tuftScaleM: 2.0,
+  bladeDensity: 0.32,
+  thicknessDepth: 0.14,
+  windSwayStrength: 0.46,
+  patchVariation: 0.72,
+  roughness: 0.95,
+  tipHex: '#96cf2b',
+  baseHex: '#568816',
+  accentHex: '#bad63e',
+  mownEnabled: true,
+  mownPattern: 'diamond',
+  mownStripeWidthM: 1.4,
+  mownAngleDeg: 35,
+  mownContrast: 1.0,
 };
 
 export interface RoughGrassPreset {
@@ -642,28 +642,28 @@ export const ROUGH_GRASS_PRESETS: RoughGrassPreset[] = [
   {
     id: 'thick_tufted',
     label: 'Thick Tufted',
-    settings: { ...DEFAULT_ROUGH_GRASS },
+    settings: {
+      style: 'thick_tufted',
+      tuftScaleM: 0.78,
+      bladeDensity: 0.72,
+      thicknessDepth: 0.68,
+      windSwayStrength: 0.44,
+      patchVariation: 0.54,
+      roughness: 0.96,
+      tipHex: '#7fb522',
+      baseHex: '#466f14',
+      accentHex: '#9cb028',
+      mownEnabled: false,
+      mownPattern: 'stripes',
+      mownStripeWidthM: 2.6,
+      mownAngleDeg: 28,
+      mownContrast: 0.55,
+    },
   },
   {
     id: 'lush_meadow',
     label: 'Lush Meadow',
-    settings: {
-      style: 'lush_meadow',
-      tuftScaleM: 0.95,
-      bladeDensity: 0.64,
-      thicknessDepth: 0.52,
-      windSwayStrength: 0.36,
-      patchVariation: 0.5,
-      roughness: 0.95,
-      tipHex: '#96cf2b',
-      baseHex: '#568816',
-      accentHex: '#bad63e',
-      mownEnabled: true,
-      mownPattern: 'stripes',
-      mownStripeWidthM: 2.8,
-      mownAngleDeg: 24,
-      mownContrast: 0.52,
-    },
+    settings: { ...DEFAULT_ROUGH_GRASS },
   },
   {
     id: 'alpine_fescue',
@@ -836,10 +836,10 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             return clamp(1.0 - sqrt(minD) * 1.28, 0.0, 1.0);
           }
 
-          // Anti-aliased mower stripe wave for optional manicured mown rough!
+          // Anti-aliased mower stripe wave for optional manicured mown rough (sharp up close, zero-moire far!)
           float rMowWave(float coord) {
-            float fw = max(0.004, fwidth(coord) * 1.25);
-            float hs = clamp(max(0.045, fw), 0.01, 0.22);
+            float fw = max(0.003, fwidth(coord) * 1.15);
+            float hs = clamp(max(0.022, fw), 0.008, 0.18);
             float f = fract(coord);
             float r1 = smoothstep(0.0, hs, f);
             float f1 = 1.0 - smoothstep(0.5 - hs, 0.5 + hs, f);
@@ -902,8 +902,23 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float accentAmt = accentPatch * (0.14 + pVar * 0.34) * (rStyle > 1.5 ? 1.25 : 0.85);
             grassCol = mix(grassCol, uRoughAccentCol, clamp(accentAmt, 0.0, 0.58));
 
-            // Subtle organic large-scale sunlit meadow modulation
-            float patchMod = 1.0 + (macroPatch - 0.5) * 0.26 * pVar + breezeHighlight;
+            // Distance-faded CRISP close-up grass blades & fine turf grain (stays razor-sharp up close, zero moire far!)
+            float camDist = length(vPositionW - vEyePosition.xyz);
+            float nearFade = 1.0 - smoothstep(10.0, 42.0, camDist);
+            float ultraCloseFade = 1.0 - smoothstep(4.0, 22.0, camDist);
+            float fineClumps = rGrassNoise(wp * 4.6 + vec2(swayDisp * 0.55, -swayDisp * 0.35));
+            float fineBladesA = rGrassNoise(vec2(wp.x * 17.5 + swayDisp * 1.5, wp.y * 44.0));
+            float fineBladesB = rGrassNoise(vec2(wp.x * 36.0 - wp.y * 15.0, wp.y * 29.0 + wp.x * 19.0));
+            float microTips = rGrassNoise(wp * 68.0);
+            float closeBladeVal = fineClumps * 0.26 + fineBladesA * 0.36 + fineBladesB * 0.24 + microTips * 0.14;
+            float closeTipMask = smoothstep(0.56, 0.86, closeBladeVal) * nearFade;
+            float closeRootMask = (1.0 - smoothstep(0.16, 0.44, closeBladeVal)) * nearFade;
+            grassCol = mix(grassCol, uRoughTipCol * 1.08, closeTipMask * (0.28 + 0.16 * ultraCloseFade));
+            grassCol = mix(grassCol, uRoughBaseCol * 0.88, closeRootMask * (0.26 + 0.16 * ultraCloseFade));
+
+            // Subtle organic large-scale sunlit meadow modulation + crisp close-up fiber contrast
+            float closeGrainMod = 1.0 + (closeBladeVal - 0.5) * (0.26 * nearFade + 0.20 * ultraCloseFade);
+            float patchMod = (1.0 + (macroPatch - 0.5) * 0.26 * pVar + breezeHighlight) * closeGrainMod;
 
             // Optional Manicured Mown Rough Pattern (Stripes / Checker / Diamond / Contour!)
             float mowOn = uRoughParamsB.w;
@@ -914,8 +929,10 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
               float mCon = uRoughMowA.w;
               float mPat = uRoughMowB;
               vec2 mRot = vec2(wp.x * mCos - wp.y * mSin, wp.x * mSin + wp.y * mCos);
-              float mu = mRot.x * mInvT;
-              float mv = mRot.y * mInvT;
+              // Subtle real-grass blade edge feathering on mower stripes up close!
+              float bladeEdge = (fineBladesA - 0.5) * 0.024 * nearFade;
+              float mu = mRot.x * mInvT + bladeEdge;
+              float mv = mRot.y * mInvT - bladeEdge;
               float wU = rMowWave(mu);
               float wV = rMowWave(mv);
               float mowVal = wU;
@@ -934,11 +951,13 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
 
             surfaceAlbedo = clamp(grassCol * patchMod, vec3(0.01), vec3(1.0));
 
-            // Perturb world normal with thick tuft domes & directional blades so sunlight carves real grass depth!
+            // Perturb world normal with thick tuft domes + razor-crisp close-up grass blades so sunlight carves real grass depth!
             float nx = (tuftA - tuftB) * 0.42 + (bladeStrands - 0.5) * 0.35 * bDens;
             float nz = (tuftB - microBlades) * 0.36 + (windWave - 0.5) * 0.16 * wSway;
             float bumpStr = 0.22 + tDepth * 0.48;
-            normalW = normalize(normalW + vec3(nx * bumpStr, 0.0, nz * bumpStr));
+            float closeNx = (fineBladesA - 0.5) * 0.46 * nearFade + (fineBladesB - 0.5) * 0.32 * ultraCloseFade;
+            float closeNz = (fineClumps - 0.5) * 0.38 * nearFade + (microTips - 0.5) * 0.26 * ultraCloseFade;
+            normalW = normalize(normalW + vec3(nx * bumpStr + closeNx, 0.0, nz * bumpStr + closeNz));
           }
         #endif
       `,
@@ -1034,15 +1053,15 @@ export interface BankMaterialSettings {
 
 export const DEFAULT_BANK_MATERIAL: BankMaterialSettings = {
   style: 'alpine_clay',
-  strataScale: 1.45,
-  grainDetail: 0.72,
-  wetlineHeightM: 0.85,
-  wetnessDarken: 0.62,
-  mossBlend: 0.42,
-  roughness: 0.92,
-  topHex: '#cf874c',
-  deepHex: '#8d4f27',
-  mossHex: '#6c9c1e',
+  strataScale: 1.55,
+  grainDetail: 0.78,
+  wetlineHeightM: 0.9,
+  wetnessDarken: 0.68,
+  mossBlend: 0.48,
+  roughness: 0.9,
+  topHex: '#d49052',
+  deepHex: '#7d441f',
+  mossHex: '#6ea31e',
 };
 
 export interface BankMaterialPreset {
@@ -1062,15 +1081,15 @@ export const BANK_MATERIAL_PRESETS: BankMaterialPreset[] = [
     label: 'Layered Earth',
     settings: {
       style: 'layered_earth',
-      strataScale: 2.1,
-      grainDetail: 0.8,
+      strataScale: 2.05,
+      grainDetail: 0.84,
       wetlineHeightM: 0.95,
-      wetnessDarken: 0.68,
-      mossBlend: 0.34,
-      roughness: 0.94,
-      topHex: '#c68249',
-      deepHex: '#733e1c',
-      mossHex: '#5f8f1c',
+      wetnessDarken: 0.72,
+      mossBlend: 0.36,
+      roughness: 0.92,
+      topHex: '#d9985a',
+      deepHex: '#6b3617',
+      mossHex: '#63961a',
     },
   },
   {
@@ -1078,15 +1097,15 @@ export const BANK_MATERIAL_PRESETS: BankMaterialPreset[] = [
     label: 'River Pebble',
     settings: {
       style: 'river_pebble',
-      strataScale: 1.8,
+      strataScale: 1.75,
       grainDetail: 0.92,
-      wetlineHeightM: 1.05,
-      wetnessDarken: 0.66,
-      mossBlend: 0.28,
-      roughness: 0.88,
-      topHex: '#b99874',
-      deepHex: '#6e5a47',
-      mossHex: '#6a9622',
+      wetlineHeightM: 1.1,
+      wetnessDarken: 0.74,
+      mossBlend: 0.3,
+      roughness: 0.85,
+      topHex: '#c6ad8e',
+      deepHex: '#5e4e3f',
+      mossHex: '#6a9b20',
     },
   },
   {
@@ -1094,15 +1113,15 @@ export const BANK_MATERIAL_PRESETS: BankMaterialPreset[] = [
     label: 'Mossy Stone',
     settings: {
       style: 'mossy_stone',
-      strataScale: 1.3,
-      grainDetail: 0.85,
+      strataScale: 1.35,
+      grainDetail: 0.88,
       wetlineHeightM: 1.15,
-      wetnessDarken: 0.7,
-      mossBlend: 0.72,
-      roughness: 0.9,
-      topHex: '#8e8476',
-      deepHex: '#514b44',
-      mossHex: '#5f9a1c',
+      wetnessDarken: 0.75,
+      mossBlend: 0.74,
+      roughness: 0.88,
+      topHex: '#9a9389',
+      deepHex: '#484542',
+      mossHex: '#5da11c',
     },
   },
 ];
@@ -1115,14 +1134,14 @@ function bankStyleToFloat(s: BankStyleId): number {
 }
 
 class StylizedBankPlugin extends MaterialPluginBase {
-  public topLinear = new Color3(0.62, 0.25, 0.08);
-  public deepLinear = new Color3(0.26, 0.08, 0.02);
-  public mossLinear = new Color3(0.15, 0.34, 0.01);
-  public strataScale = 1.45;
-  public grainDetail = 0.72;
-  public wetlineHeightM = 0.85;
-  public wetnessDarken = 0.62;
-  public mossBlend = 0.42;
+  public topLinear = new Color3(0.66, 0.28, 0.09);
+  public deepLinear = new Color3(0.21, 0.06, 0.015);
+  public mossLinear = new Color3(0.16, 0.37, 0.014);
+  public strataScale = 1.55;
+  public grainDetail = 0.78;
+  public wetlineHeightM = 0.9;
+  public wetnessDarken = 0.68;
+  public mossBlend = 0.48;
   public styleId = 0.0;
   public waterLevelY = -16.65;
 
@@ -1200,19 +1219,64 @@ class StylizedBankPlugin extends MaterialPluginBase {
             return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
           }
 
-          float bankPebbles(vec2 x) {
+          float bankFbm(vec2 p) {
+            float v = 0.0;
+            float a = 0.52;
+            for (int k = 0; k < 3; k++) {
+              v += a * bankNoise(p);
+              p = p * 2.07 + vec2(17.3, -11.9);
+              a *= 0.48;
+            }
+            return v;
+          }
+
+          // True triplanar noise sampling — ZERO vertical wall stretching on steep creek banks!
+          float bankTriNoise(vec3 wp, vec3 tw, float freq) {
+            return bankNoise(wp.zy * freq) * tw.x +
+                   bankNoise(wp.xz * freq) * tw.y +
+                   bankNoise(wp.xy * freq) * tw.z;
+          }
+
+          float bankTriFbm(vec3 wp, vec3 tw, float freq) {
+            return bankFbm(wp.zy * freq) * tw.x +
+                   bankFbm(wp.xz * freq) * tw.y +
+                   bankFbm(wp.xy * freq) * tw.z;
+          }
+
+          // Voronoi cobble/stone cell evaluator: returns vec3(domeHeight, creviceEdge, cellIdHash)
+          vec3 bankVoronoiStone(vec2 x) {
             vec2 n = floor(x);
             vec2 f = fract(x);
-            float md = 8.0;
+            float f1 = 8.0;
+            float f2 = 8.0;
+            float cid = 0.0;
             for (int j = -1; j <= 1; j++) {
               for (int i = -1; i <= 1; i++) {
                 vec2 g = vec2(float(i), float(j));
                 vec2 o = vec2(bankHash(n + g), bankHash(n + g + vec2(13.7, 29.2)));
                 vec2 r = g + o - f;
-                md = min(md, dot(r, r));
+                float d = dot(r, r);
+                if (d < f1) {
+                  f2 = f1;
+                  f1 = d;
+                  cid = bankHash(n + g + vec2(71.1, 43.9));
+                } else if (d < f2) {
+                  f2 = d;
+                }
               }
             }
-            return clamp(1.0 - sqrt(md) * 1.35, 0.0, 1.0);
+            float d1 = sqrt(f1);
+            float d2 = sqrt(f2);
+            float edge = clamp(d2 - d1, 0.0, 1.0);
+            float dome = clamp(1.0 - d1 * 1.15, 0.0, 1.0);
+            return vec3(dome, edge, cid);
+          }
+
+          vec3 bankTriStone(vec3 wp, vec3 tw, float freq) {
+            vec3 sx = bankVoronoiStone(wp.zy * freq);
+            vec3 sy = bankVoronoiStone(wp.xz * freq);
+            vec3 sz = bankVoronoiStone(wp.xy * freq);
+            return sx * tw.x + sy * tw.y + sz * tw.z;
           }
         #endif
       `,
@@ -1227,55 +1291,124 @@ class StylizedBankPlugin extends MaterialPluginBase {
             float bStyle = uBankParamsB.y;
             float wLevel = uBankParamsB.z;
 
-            // Triplanar-style horizontal earth strata + organic erosion curves + river pebbles
-            float hAboveWater = vPositionW.y - wLevel;
-            float warp = (bankNoise(vPositionW.xz * 0.32) - 0.5) * 0.65;
-            float strataCoord = (vPositionW.y + warp) * bScale * 2.2;
-            float strataWave = 0.5 + 0.5 * sin(strataCoord * 3.14159 + bankNoise(vPositionW.xz * 0.8) * 2.4);
-            float soilGrit = bankNoise(vPositionW.xz * (3.2 * bScale) + vPositionW.y * 2.1);
-            float fineGrit = bankNoise(vPositionW.xz * (9.5 * bScale));
-            float pebbleCell = bankPebbles(vPositionW.xz * (1.8 * bScale) + vec2(vPositionW.y * 1.4, 0.0));
+            vec3 wp = vPositionW;
+            // Crisp triplanar blend weights from world normal (eliminates all stretched mud on steep banks!)
+            vec3 tw = pow(abs(normalW), vec3(4.0));
+            tw /= max(0.0001, tw.x + tw.y + tw.z);
 
-            float patternMix = strataWave * 0.55 + soilGrit * 0.45;
-            if (bStyle > 1.5 && bStyle < 2.5) {
-              // River Pebble style
-              patternMix = mix(pebbleCell, strataWave * 0.4 + soilGrit * 0.6, 0.32);
-            } else if (bStyle >= 2.5) {
-              // Mossy Stone style
-              patternMix = mix(pebbleCell * 0.6 + strataWave * 0.4, soilGrit, 0.35);
-            } else if (bStyle > 0.5) {
-              // Layered Earth style (crisp stylized horizontal canyon strata)
-              patternMix = smoothstep(0.18, 0.82, strataWave) * 0.72 + soilGrit * 0.28;
+            // Distance-aware close-up detail envelope (crisp pebbles/soil cracks up close, zero aliasing far!)
+            float camDist = length(wp - vEyePosition.xyz);
+            float nearFade = 1.0 - smoothstep(14.0, 52.0, camDist);
+
+            float hAboveWater = wp.y - wLevel;
+
+            // Organic sculpted geological strata + rain-wash erosion gullies
+            float macroWarp = (bankTriFbm(wp, tw, 0.38 * bScale) - 0.5) * 0.62;
+            float strataY = (wp.y + macroWarp) * (1.85 * bScale);
+            float strataBandA = 0.5 + 0.5 * sin(strataY * 3.14159);
+            float strataBandB = 0.5 + 0.5 * sin(strataY * 6.8 + 1.4 + macroWarp * 2.2);
+            float strataLedge = smoothstep(0.18, 0.82, strataBandA * 0.68 + strataBandB * 0.32);
+
+            // Subtle vertical rain-erosion rills running down the bank wall
+            float rainRills = bankFbm(vec2((wp.x + wp.z) * (2.2 * bScale), wp.y * (0.55 * bScale)));
+
+            // Triplanar multi-octave soil clods & crisp fine mineral grit
+            float medSoil = bankTriFbm(wp, tw, 2.6 * bScale);
+            float fineGrit = bankTriNoise(wp, tw, 11.5 * bScale);
+            float microPores = bankTriNoise(wp, tw, 28.0 * bScale);
+
+            // True Voronoi stones / river cobbles (x=dome, y=creviceEdge, z=perStoneTint)
+            float stoneFreq = bStyle >= 2.5 ? (1.15 * bScale) : (2.15 * bScale);
+            vec3 stoneData = bankTriStone(wp, tw, stoneFreq);
+            float stoneCrevice = smoothstep(0.03, 0.16, stoneData.y);
+            float stoneDome = stoneData.x;
+            float stoneTint = (stoneData.z - 0.5) * 0.28;
+
+            vec3 bankCol = uBankDeepCol;
+            float reliefH = 0.5;
+
+            if (bStyle < 0.5) {
+              // 0. ALPINE CLAY: Sculpted warm terraced clay + rain erosion gullies + embedded smooth river pebbles!
+              float clayMix = clamp(strataLedge * 0.50 + medSoil * 0.32 + rainRills * 0.18, 0.0, 1.0);
+              bankCol = mix(uBankDeepCol, uBankTopCol, clayMix);
+              // Subtle embedded river pebbles peeking from clay wall
+              float pebbleMask = smoothstep(0.58, 0.78, stoneDome) * stoneCrevice * (0.35 + 0.45 * bGrain);
+              vec3 pebbleCol = mix(uBankDeepCol * 0.9, uBankTopCol * 1.12, 0.45 + stoneTint);
+              bankCol = mix(bankCol, pebbleCol, pebbleMask * 0.55);
+              // Dark shadow in strata undercuts & erosion cracks
+              float crackAO = mix(0.76, 1.06, smoothstep(0.15, 0.85, strataBandB * 0.6 + rainRills * 0.4));
+              bankCol *= crackAO;
+              reliefH = clayMix * 0.62 + pebbleMask * 0.24 + fineGrit * 0.14;
+            } else if (bStyle < 1.5) {
+              // 1. LAYERED EARTH: Dramatic crisp terraced canyon strata bands + deep fractured horizontal ledges!
+              float stepBand = floor(strataY * 2.5) * 0.17;
+              float bandRand = bankHash(vec2(stepBand, 4.7));
+              float crispStep = smoothstep(0.26, 0.74, fract(strataY * 1.65));
+              float ledgeDark = smoothstep(0.0, 0.22, fract(strataY * 1.65));
+              float mixT = clamp(mix(strataLedge, bandRand, 0.42) * 0.75 + medSoil * 0.25, 0.0, 1.0);
+              bankCol = mix(uBankDeepCol, uBankTopCol, mixT);
+              bankCol *= mix(0.68, 1.08, ledgeDark) * (0.88 + 0.22 * crispStep);
+              reliefH = crispStep * 0.58 + ledgeDark * 0.22 + medSoil * 0.20;
+            } else if (bStyle < 2.5) {
+              // 2. RIVER PEBBLE: Packed rounded multi-tone river cobbles with recessed wet mud mortar!
+              vec3 cobbleCol = mix(uBankDeepCol * 0.95, uBankTopCol * 1.15, clamp(0.5 + stoneTint * 1.4 + stoneDome * 0.35, 0.0, 1.0));
+              // Subtle warm/cool mineral hue shift per cobble
+              cobbleCol *= vec3(1.0 + stoneTint * 0.25, 1.0 + stoneTint * 0.08, 1.0 - stoneTint * 0.28);
+              vec3 mortarCol = uBankDeepCol * 0.52;
+              bankCol = mix(mortarCol, cobbleCol, stoneCrevice);
+              // Sunlit top bevel on rounded cobbles
+              bankCol *= 0.84 + 0.28 * stoneDome;
+              reliefH = stoneDome * stoneCrevice * 0.78 + fineGrit * 0.22;
+            } else {
+              // 3. MOSSY STONE: Sculpted faceted alpine river-cliff stone blocks + deep shadowed mortar + crevice moss!
+              float blockFace = smoothstep(0.05, 0.20, stoneData.y);
+              vec3 rockCol = mix(uBankDeepCol, uBankTopCol, clamp(0.45 + stoneTint * 1.3 + medSoil * 0.35, 0.0, 1.0));
+              // Highlight sunlit stone bevels near joints
+              float bevelRim = (1.0 - smoothstep(0.16, 0.32, stoneData.y)) * blockFace;
+              rockCol += uBankTopCol * bevelRim * 0.22;
+              vec3 deepJoint = uBankDeepCol * 0.36;
+              bankCol = mix(deepJoint, rockCol, blockFace);
+              // Velvety moss creeping inside rock joints!
+              float jointMoss = (1.0 - blockFace) * smoothstep(0.28, 0.75, medSoil) * bMoss * 0.85;
+              bankCol = mix(bankCol, uBankMossCol * 0.9, jointMoss);
+              reliefH = blockFace * (0.55 + stoneDome * 0.30) + medSoil * 0.15;
             }
 
-            vec3 bankCol = mix(uBankDeepCol, uBankTopCol, clamp(patternMix, 0.0, 1.0));
-            bankCol *= 1.0 + (fineGrit - 0.5) * 0.24 * bGrain;
+            // Crisp close-up triplanar soil & mineral grain (never flat or muddy!)
+            float grainMod = 1.0 + ((fineGrit - 0.5) * 0.22 + (microPores - 0.5) * 0.18 * nearFade) * bGrain;
+            bankCol *= grainMod;
 
-            // Overhanging moss / grass transition on gentler upward-facing upper bank lips!
-            float upFacing = smoothstep(0.58, 0.90, normalW.y);
-            float aboveWaterMask = smoothstep(bWetH * 0.8, bWetH * 1.85, hAboveWater);
-            float mossNoise = smoothstep(0.28, 0.74, bankNoise(vPositionW.xz * 0.75));
-            float mossAmt = clamp(upFacing * aboveWaterMask * (0.45 + 0.55 * mossNoise) * bMoss, 0.0, 0.88);
-            bankCol = mix(bankCol, uBankMossCol, mossAmt);
+            // Lush overhanging moss & grass root lip blending naturally along upper ridge of bank!
+            float upFacing = smoothstep(0.44, 0.86, normalW.y);
+            float aboveWaterMask = smoothstep(bWetH * 0.55, bWetH * 1.55, hAboveWater);
+            float mossClump = smoothstep(0.25, 0.72, bankFbm(wp.xz * 0.95));
+            float mossAmt = clamp(upFacing * aboveWaterMask * (0.42 + 0.58 * mossClump) * bMoss * 1.15, 0.0, 0.92);
+            vec3 shadedMoss = uBankMossCol * (0.85 + 0.30 * fineGrit);
+            bankCol = mix(bankCol, shadedMoss, mossAmt);
 
-            // Damp water-soaked shoreline band hugging the EXACT creek waterline where white water foam laps!
-            float wetJitter = (soilGrit - 0.5) * 0.22 * bWetH;
+            // Damp water-soaked shoreline band hugging the EXACT creek waterline where waves lap!
+            float wetJitter = (medSoil - 0.5) * 0.26 * bWetH;
             float wetZone = 1.0 - smoothstep(-0.08, bWetH, hAboveWater + wetJitter);
-            float dampDarkFactor = 1.0 - wetZone * bWetDark * 0.52;
-            // Subtle crisp pale splash-rim glint right at water contact (0..0.14m above waterline)
-            float foamKiss = (1.0 - smoothstep(0.0, 0.14, abs(hAboveWater))) * bWetDark * 0.22;
-            bankCol = bankCol * dampDarkFactor + vec3(0.55, 0.68, 0.72) * foamKiss;
+            float dampDarkFactor = 1.0 - wetZone * bWetDark * 0.56;
+            // Subtle crisp wet sheen highlight on water-splashed stones/clay near shoreline
+            float wetSheen = wetZone * pow(max(0.0, stoneDome * 0.6 + fineGrit * 0.4), 2.0) * bWetDark * 0.14;
+            // Delicate pale splash-foam kiss right at water contact (0..0.15m above waterline)
+            float foamKiss = (1.0 - smoothstep(0.0, 0.15, abs(hAboveWater))) * bWetDark * 0.24;
+            bankCol = bankCol * dampDarkFactor + vec3(0.58, 0.72, 0.78) * (foamKiss + wetSheen * 0.45);
 
             surfaceAlbedo = clamp(bankCol, vec3(0.01), vec3(1.0));
 
-            // Stylized earth / pebble / strata normal relief!
-            float nStr = (0.18 + bGrain * 0.34);
-            vec3 nPerturb = vec3(
-              (soilGrit - 0.5) * nStr + (pebbleCell - 0.5) * nStr * 0.65,
-              (strataWave - 0.5) * nStr * 0.45,
-              (fineGrit - 0.5) * nStr + (strataWave - 0.5) * nStr * 0.4
+            // Crisp 3D triplanar geological normal relief (carves strata ledges, pebbles, rock joints & close grit!)
+            float nStr = (0.28 + bGrain * 0.46);
+            float dX = (bankTriNoise(wp + vec3(0.07, 0.0, 0.0), tw, 4.2 * bScale) - bankTriNoise(wp - vec3(0.07, 0.0, 0.0), tw, 4.2 * bScale));
+            float dY = (bankTriNoise(wp + vec3(0.0, 0.07, 0.0), tw, 4.2 * bScale) - bankTriNoise(wp - vec3(0.0, 0.07, 0.0), tw, 4.2 * bScale));
+            float dZ = (bankTriNoise(wp + vec3(0.0, 0.0, 0.07), tw, 4.2 * bScale) - bankTriNoise(wp - vec3(0.0, 0.0, 0.07), tw, 4.2 * bScale));
+            vec3 microN = vec3(dX, dY, dZ) * (1.85 * nStr) + vec3(
+              (reliefH - 0.5) * 0.45 * nStr,
+              (strataLedge - 0.5) * 0.55 * nStr,
+              (stoneDome - 0.5) * 0.45 * nStr
             );
-            normalW = normalize(normalW + nPerturb);
+            normalW = normalize(normalW + microN);
           }
         #endif
       `,
@@ -1300,8 +1433,8 @@ export function createStylizedBankMaterial(
   mat.albedoColor = Color3.White();
   mat.metallic = 0.0;
   mat.roughness = Math.max(0.7, initial.roughness);
-  mat.specularIntensity = 0.14;
-  mat.environmentIntensity = 0.28;
+  mat.specularIntensity = 0.22;
+  mat.environmentIntensity = 0.34;
   // Two-sided on creek banks so shoreline walls stay 100% solid from every angle!
   mat.backFaceCulling = false;
   mat.twoSidedLighting = true;
@@ -1341,7 +1474,7 @@ export function createStylizedBankMaterial(
 }
 
 // ============================================================================
-// PARAMETRIC STYLIZED BUNKER SAND PBR (GPU World-Space Raked Sand & Dunes!)
+// PARAMETRIC STYLIZED BUNKER SAND PBR (AAA Sculpted Raked Sand, Dunes & Quartz!)
 // ============================================================================
 
 export type BunkerSandStyleId = 'tour_raked' | 'golden_dunes' | 'alpine_silica' | 'warm_coastal';
@@ -1370,15 +1503,15 @@ export interface BunkerSandSettings {
 
 export const DEFAULT_BUNKER_SAND: BunkerSandSettings = {
   style: 'tour_raked',
-  rakeWidthM: 0.42,
+  rakeWidthM: 0.44,
   rakeAngleDeg: 32,
-  rakeDepth: 0.66,
-  sandGrain: 0.68,
-  duneWaves: 0.46,
-  roughness: 0.93,
-  lightHex: '#f5dfaa',
-  shadowHex: '#cfa968',
-  accentHex: '#e6c684',
+  rakeDepth: 0.72,
+  sandGrain: 0.76,
+  duneWaves: 0.48,
+  roughness: 0.92,
+  lightHex: '#f8e6bb',
+  shadowHex: '#cba462',
+  accentHex: '#e5c481',
 };
 
 export interface BunkerSandPreset {
@@ -1398,14 +1531,14 @@ export const BUNKER_SAND_PRESETS: BunkerSandPreset[] = [
     label: 'Alpine Silica',
     settings: {
       style: 'alpine_silica',
-      rakeWidthM: 0.36,
+      rakeWidthM: 0.34,
       rakeAngleDeg: 40,
-      rakeDepth: 0.58,
-      sandGrain: 0.74,
-      duneWaves: 0.38,
-      roughness: 0.92,
-      lightHex: '#faf2dc',
-      shadowHex: '#d9ccb0',
+      rakeDepth: 0.64,
+      sandGrain: 0.84,
+      duneWaves: 0.36,
+      roughness: 0.9,
+      lightHex: '#fcf6e6',
+      shadowHex: '#d5c7ab',
       accentHex: '#ede1c4',
     },
   },
@@ -1414,15 +1547,15 @@ export const BUNKER_SAND_PRESETS: BunkerSandPreset[] = [
     label: 'Golden Dunes',
     settings: {
       style: 'golden_dunes',
-      rakeWidthM: 0.78,
+      rakeWidthM: 0.74,
       rakeAngleDeg: 18,
-      rakeDepth: 0.74,
-      sandGrain: 0.62,
-      duneWaves: 0.85,
-      roughness: 0.94,
-      lightHex: '#f2cf83',
-      shadowHex: '#c28e42',
-      accentHex: '#dea958',
+      rakeDepth: 0.82,
+      sandGrain: 0.68,
+      duneWaves: 0.88,
+      roughness: 0.93,
+      lightHex: '#f5d285',
+      shadowHex: '#ba8338',
+      accentHex: '#dea654',
     },
   },
   {
@@ -1430,15 +1563,15 @@ export const BUNKER_SAND_PRESETS: BunkerSandPreset[] = [
     label: 'Warm Coastal',
     settings: {
       style: 'warm_coastal',
-      rakeWidthM: 0.54,
+      rakeWidthM: 0.52,
       rakeAngleDeg: 55,
-      rakeDepth: 0.52,
-      sandGrain: 0.82,
-      duneWaves: 0.64,
-      roughness: 0.95,
-      lightHex: '#edd39e',
-      shadowHex: '#b88f54',
-      accentHex: '#d4ae72',
+      rakeDepth: 0.58,
+      sandGrain: 0.88,
+      duneWaves: 0.66,
+      roughness: 0.94,
+      lightHex: '#f0d8a5',
+      shadowHex: '#b3884d',
+      accentHex: '#d4ac6f',
     },
   },
 ];
@@ -1451,14 +1584,14 @@ function bunkerStyleToFloat(s: BunkerSandStyleId): number {
 }
 
 class StylizedBunkerSandPlugin extends MaterialPluginBase {
-  public lightLinear = new Color3(0.9, 0.74, 0.4);
-  public shadowLinear = new Color3(0.62, 0.4, 0.14);
-  public accentLinear = new Color3(0.79, 0.56, 0.23);
-  public rakeWidthM = 0.42;
+  public lightLinear = new Color3(0.93, 0.79, 0.49);
+  public shadowLinear = new Color3(0.59, 0.37, 0.12);
+  public accentLinear = new Color3(0.78, 0.55, 0.22);
+  public rakeWidthM = 0.44;
   public rakeAngleRad = (32 * Math.PI) / 180;
-  public rakeDepth = 0.66;
-  public sandGrain = 0.68;
-  public duneWaves = 0.46;
+  public rakeDepth = 0.72;
+  public sandGrain = 0.76;
+  public duneWaves = 0.48;
   public styleId = 0.0;
 
   constructor(material: PBRMaterial) {
@@ -1534,6 +1667,33 @@ class StylizedBunkerSandPlugin extends MaterialPluginBase {
             float d = sandHash(i + vec2(1.0, 1.0));
             return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
           }
+
+          float sandFbm(vec2 p) {
+            return sandNoise(p) * 0.58 + sandNoise(p * 2.13 + vec2(9.1, -5.7)) * 0.28 + sandNoise(p * 4.37 + vec2(-3.4, 8.2)) * 0.14;
+          }
+
+          // Analytical sculpted heightfield for PGA Tour bunker raking & wind-carved sand dunes!
+          float evalBunkerHeight(vec2 rot, float invRW, float sDunes, float sStyle) {
+            float gentleCurve = (sandFbm(rot * 0.26) - 0.5) * (0.48 + sDunes * 1.15);
+            float phase = (rot.x * invRW + gentleCurve) * 6.2831853;
+            // Sculpted asymmetric rake ridge (crisp peak + smooth V-trough!)
+            float baseWave = 0.5 + 0.5 * sin(phase);
+            float crispRake = pow(baseWave, 1.35);
+            // Secondary fine bunker-rake tine micro-grooves!
+            float fineTines = (0.5 + 0.5 * sin(phase * 3.0 + 0.5)) * 0.18;
+            // Soft sweeping wind-sculpted sand drifts across the wider bunker bowl
+            float windDrift = 0.5 + 0.5 * sin(rot.x * 0.72 + rot.y * 0.38 + gentleCurve * 2.6);
+            float crossRipple = 0.5 + 0.5 * sin(rot.y * (invRW * 0.62) + gentleCurve * 1.8);
+            if (sStyle > 1.5 && sStyle < 2.5) {
+              // Golden Dunes: sculpted flowing wind-carved ripples + soft wide dunes
+              return mix(crispRake, windDrift * 0.7 + crossRipple * 0.3, 0.52);
+            } else if (sStyle >= 2.5) {
+              // Warm Coastal: organic soft wind-swept links sand
+              return mix(crispRake * 0.75 + fineTines, windDrift * 0.65 + crossRipple * 0.35, 0.44);
+            }
+            // Tour Raked & Alpine Silica: crisp manicured championship rake grooves!
+            return mix(crispRake * 0.84 + fineTines, windDrift, sDunes * 0.28);
+          }
         #endif
       `,
       CUSTOM_FRAGMENT_BEFORE_LIGHTS: `
@@ -1552,37 +1712,49 @@ class StylizedBunkerSandPlugin extends MaterialPluginBase {
               vPositionW.x * sSin + vPositionW.z * sCos
             );
 
-            // Organic sculpted sand drift wave warping the bunker rake strokes gently
-            float driftWarp = (sandNoise(rot * 0.42) - 0.5) * (0.45 + sDunes * 1.15);
-            float rakePhase = (rot.x * invRW + driftWarp) * 6.2831853;
-            float rakeRidge = 0.5 + 0.5 * sin(rakePhase);
-            // Soft stylized dune undulation across the wider bunker bowl
-            float duneRoll = 0.5 + 0.5 * sin(rot.x * 0.85 + rot.y * 0.45 + driftWarp * 2.4);
+            // Distance-faded razor-sharp close-up quartz micro-grain & crystalline sunlight sparkle!
+            float camDist = length(vPositionW - vEyePosition.xyz);
+            float nearFade = 1.0 - smoothstep(10.0, 44.0, camDist);
+            float ultraClose = 1.0 - smoothstep(3.5, 20.0, camDist);
 
-            float ridgeVal = sStyle > 1.5
-              ? mix(rakeRidge, duneRoll, 0.52)
-              : mix(rakeRidge, duneRoll, sDunes * 0.36);
+            // Sample sculpted rake/dune heightfield + analytic finite-difference slope for crisp 3D relief!
+            float eps = 0.035;
+            float hC = evalBunkerHeight(rot, invRW, sDunes, sStyle);
+            float hX = evalBunkerHeight(rot + vec2(eps, 0.0), invRW, sDunes, sStyle);
+            float hY = evalBunkerHeight(rot + vec2(0.0, eps), invRW, sDunes, sStyle);
+            float dHdX = (hX - hC) / eps;
+            float dHdY = (hY - hC) / eps;
 
-            // Crisp micro-sand grains & sunlit quartz sparkle flecks
-            float grainMed = sandNoise(rot * 18.0);
-            float grainFine = sandNoise(rot * 54.0);
-            float sparkle = smoothstep(0.84, 0.98, sandHash(floor(vPositionW.xz * 72.0))) * sGrain * 0.14;
+            // Multi-scale sand grains + tiny natural warm shell flecks + sunlit quartz mica glints!
+            float macroDrift = sandFbm(rot * 0.35);
+            float grainMed = sandNoise(rot * 16.0);
+            float grainFine = sandNoise(rot * 52.0);
+            float grainMicro = sandNoise(rot * 118.0);
+            float shellSpeck = smoothstep(0.86, 0.96, sandNoise(rot * 34.0)) * sGrain * nearFade;
+            float sparkleCell = sandHash(floor(vPositionW.xz * 82.0));
+            float sparkle = smoothstep(0.90, 0.995, sparkleCell) * sGrain * (0.16 * nearFade + 0.22 * ultraClose);
 
-            // Blend sunlit sand ridge -> raked trough -> subtle golden drift accent
-            float troughMix = clamp(mix(0.5, ridgeVal, 0.25 + rDepth * 0.75), 0.0, 1.0);
+            // Natural PGA bunker wall lip shading (steeper bunker lips get subtly warmer deeper shadow!)
+            float lipSlope = 1.0 - smoothstep(0.68, 0.96, normalW.y);
+
+            // Blend sunlit raked ridge -> warm shadow trough -> golden drift accent
+            float troughMix = clamp(mix(0.5, hC, 0.24 + rDepth * 0.76), 0.0, 1.0);
             vec3 sandCol = mix(uSandShadowCol, uSandLightCol, troughMix);
-            sandCol = mix(sandCol, uSandAccentCol, (1.0 - duneRoll) * 0.28 * sDunes);
-            sandCol *= 1.0 + (grainMed - 0.5) * 0.12 * sGrain + (grainFine - 0.5) * 0.10 * sGrain;
-            sandCol += vec3(sparkle);
+            sandCol = mix(sandCol, uSandAccentCol, clamp((1.0 - macroDrift) * 0.32 * sDunes + lipSlope * 0.45, 0.0, 0.65));
+            // Subtle warm pebble/shell flecks & crisp close-up mineral grain
+            sandCol = mix(sandCol, uSandShadowCol * 0.88, shellSpeck * 0.28);
+            sandCol *= 1.0 + (grainMed - 0.5) * 0.11 * sGrain + ((grainFine - 0.5) * 0.14 + (grainMicro - 0.5) * 0.12 * ultraClose) * sGrain * nearFade;
+            sandCol *= 1.0 - lipSlope * 0.14;
+            sandCol += vec3(sparkle * 1.05, sparkle * 1.0, sparkle * 0.90);
 
             surfaceAlbedo = clamp(sandCol, vec3(0.02), vec3(1.0));
 
-            // Perturb world normal perpendicular to rake ridges so sunlight creates crisp 3D raked sand relief!
-            float ridgeSlope = cos(rakePhase) * rDepth * 0.34;
+            // Perturb world normal directly from sculpted rake heightfield gradient + crisp micro-grain!
             vec3 rakeT = vec3(sCos, 0.0, -sSin);
             vec3 rakeB = vec3(sSin, 0.0,  sCos);
-            float gritBump = (grainFine - 0.5) * 0.16 * sGrain;
-            normalW = normalize(normalW + rakeT * (ridgeSlope + gritBump) + rakeB * ((duneRoll - 0.5) * 0.18 * sDunes + gritBump));
+            float slopeScale = rDepth * 0.11;
+            float gritBump = ((grainFine - 0.5) * 0.20 + (grainMicro - 0.5) * 0.16 * ultraClose) * sGrain * nearFade;
+            normalW = normalize(normalW - rakeT * (dHdX * slopeScale - gritBump) - rakeB * (dHdY * slopeScale - gritBump));
           }
         #endif
       `,
@@ -1626,6 +1798,325 @@ export function createStylizedBunkerSandMaterial(
     plugin.duneWaves = cfg.duneWaves;
     plugin.styleId = bunkerStyleToFloat(cfg.style);
     mat.roughness = Math.max(0.78, Math.min(1.0, cfg.roughness));
+  };
+
+  update(initial);
+
+  return {
+    material: mat,
+    update,
+    dispose: () => {
+      mat.dispose();
+    },
+  };
+}
+
+// ============================================================================
+// PARAMETRIC STYLIZED BUNKER FRINGE / LIP GRASS PBR (Overhanging Collar Turf!)
+// ============================================================================
+
+export type BunkerFringeStyleId = 'tour_lip' | 'links_fescue' | 'emerald_collar' | 'sandy_rim';
+
+export interface BunkerFringeSettings {
+  style: BunkerFringeStyleId;
+  /** World-space scale of tufted grass clumps along bunker collar (0.25 .. 1.6 m) */
+  tuftScaleM: number;
+  /** Fine overhanging grass blade crispness & fiber detail (0 .. 1) */
+  bladeDetail: number;
+  /** Warm sandy root dust dusting the lower/steeper lip edge meeting sand (0 .. 1) */
+  sandDustBlend: number;
+  /** Recessed overhang shadow depth along bunker lip bevel (0 .. 1) */
+  lipShadowDepth: number;
+  /** Velvety matte turf roughness (0.82 .. 1.0) */
+  roughness: number;
+  /** Sunlit overhanging grass tip color */
+  tipHex: string;
+  /** Rich deeper shaded collar thatch color */
+  baseHex: string;
+  /** Warm sandy dust / dry links grass accent color */
+  sandEdgeHex: string;
+}
+
+export const DEFAULT_BUNKER_FRINGE: BunkerFringeSettings = {
+  style: 'tour_lip',
+  tuftScaleM: 0.56,
+  bladeDetail: 0.82,
+  sandDustBlend: 0.36,
+  lipShadowDepth: 0.58,
+  roughness: 0.96,
+  tipHex: '#7eb828',
+  baseHex: '#3e6912',
+  sandEdgeHex: '#cfb478',
+};
+
+export interface BunkerFringePreset {
+  id: BunkerFringeStyleId;
+  label: string;
+  settings: BunkerFringeSettings;
+}
+
+export const BUNKER_FRINGE_PRESETS: BunkerFringePreset[] = [
+  {
+    id: 'tour_lip',
+    label: 'Tour Lip',
+    settings: { ...DEFAULT_BUNKER_FRINGE },
+  },
+  {
+    id: 'links_fescue',
+    label: 'Links Fescue',
+    settings: {
+      style: 'links_fescue',
+      tuftScaleM: 0.46,
+      bladeDetail: 0.92,
+      sandDustBlend: 0.48,
+      lipShadowDepth: 0.68,
+      roughness: 0.97,
+      tipHex: '#8cb336',
+      baseHex: '#435e16',
+      sandEdgeHex: '#d6be76',
+    },
+  },
+  {
+    id: 'emerald_collar',
+    label: 'Emerald Collar',
+    settings: {
+      style: 'emerald_collar',
+      tuftScaleM: 0.64,
+      bladeDetail: 0.78,
+      sandDustBlend: 0.16,
+      lipShadowDepth: 0.48,
+      roughness: 0.95,
+      tipHex: '#6bbf2b',
+      baseHex: '#2f6611',
+      sandEdgeHex: '#9ac23a',
+    },
+  },
+  {
+    id: 'sandy_rim',
+    label: 'Sandy Coastal',
+    settings: {
+      style: 'sandy_rim',
+      tuftScaleM: 0.52,
+      bladeDetail: 0.86,
+      sandDustBlend: 0.72,
+      lipShadowDepth: 0.62,
+      roughness: 0.95,
+      tipHex: '#86b532',
+      baseHex: '#4a6918',
+      sandEdgeHex: '#e2ca90',
+    },
+  },
+];
+
+function bunkerFringeStyleToFloat(s: BunkerFringeStyleId): number {
+  if (s === 'tour_lip') return 0.0;
+  if (s === 'links_fescue') return 1.0;
+  if (s === 'emerald_collar') return 2.0;
+  return 3.0;
+}
+
+class StylizedBunkerFringePlugin extends MaterialPluginBase {
+  public tipLinear = new Color3(0.21, 0.48, 0.02);
+  public baseLinear = new Color3(0.05, 0.14, 0.008);
+  public sandEdgeLinear = new Color3(0.62, 0.46, 0.19);
+  public tuftScaleM = 0.56;
+  public bladeDetail = 0.82;
+  public sandDustBlend = 0.36;
+  public lipShadowDepth = 0.58;
+  public styleId = 0.0;
+
+  constructor(material: PBRMaterial) {
+    super(material, 'StylizedBunkerFringe', 204, { STYLIZED_BUNKER_FRINGE: true }, true, true);
+    this._enable(true);
+  }
+
+  public override getClassName(): string {
+    return 'StylizedBunkerFringePlugin';
+  }
+
+  public override isCompatible(shaderLanguage: ShaderLanguage): boolean {
+    return shaderLanguage === ShaderLanguage.GLSL;
+  }
+
+  public override prepareDefines(defines: MaterialDefines): void {
+    defines['STYLIZED_BUNKER_FRINGE'] = true;
+  }
+
+  public override getUniforms() {
+    return {
+      ubo: [
+        { name: 'uBFringeTipCol', size: 3, type: 'vec3' },
+        { name: 'uBFringeBaseCol', size: 3, type: 'vec3' },
+        { name: 'uBFringeSandCol', size: 3, type: 'vec3' },
+        { name: 'uBFringeParamsA', size: 4, type: 'vec4' }, // x=invScale, y=bladeDetail, z=sandDust, w=lipShadow
+        { name: 'uBFringeParamsB', size: 4, type: 'vec4' }, // x=styleId, y=0, z=0, w=0
+      ],
+      fragment: `
+        #ifdef STYLIZED_BUNKER_FRINGE
+          uniform vec3 uBFringeTipCol;
+          uniform vec3 uBFringeBaseCol;
+          uniform vec3 uBFringeSandCol;
+          uniform vec4 uBFringeParamsA;
+          uniform vec4 uBFringeParamsB;
+        #endif
+      `,
+    };
+  }
+
+  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+    uniformBuffer.updateColor3('uBFringeTipCol', this.tipLinear);
+    uniformBuffer.updateColor3('uBFringeBaseCol', this.baseLinear);
+    uniformBuffer.updateColor3('uBFringeSandCol', this.sandEdgeLinear);
+    uniformBuffer.updateFloat4(
+      'uBFringeParamsA',
+      1.0 / Math.max(0.22, this.tuftScaleM),
+      this.bladeDetail,
+      this.sandDustBlend,
+      this.lipShadowDepth,
+    );
+    uniformBuffer.updateFloat4('uBFringeParamsB', this.styleId, 0.0, 0.0, 0.0);
+  }
+
+  public override getCustomCode(shaderType: string) {
+    if (shaderType !== 'fragment') return null;
+    return {
+      CUSTOM_FRAGMENT_DEFINITIONS: `
+        #ifdef STYLIZED_BUNKER_FRINGE
+          float bfHash(vec2 p) {
+            p = fract(p * vec2(157.3, 349.7));
+            p += dot(p, p + 31.71);
+            return fract(p.x * p.y);
+          }
+
+          float bfNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = bfHash(i);
+            float b = bfHash(i + vec2(1.0, 0.0));
+            float c = bfHash(i + vec2(0.0, 1.0));
+            float d = bfHash(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+
+          float bfTufts(vec2 x) {
+            vec2 n = floor(x);
+            vec2 f = fract(x);
+            float md = 8.0;
+            for (int j = -1; j <= 1; j++) {
+              for (int i = -1; i <= 1; i++) {
+                vec2 g = vec2(float(i), float(j));
+                vec2 o = vec2(bfHash(n + g), bfHash(n + g + vec2(17.3, 41.9)));
+                vec2 r = g + o - f;
+                md = min(md, dot(r, r));
+              }
+            }
+            return clamp(1.0 - sqrt(md) * 1.32, 0.0, 1.0);
+          }
+        #endif
+      `,
+      CUSTOM_FRAGMENT_BEFORE_LIGHTS: `
+        #ifdef STYLIZED_BUNKER_FRINGE
+          {
+            float invS = uBFringeParamsA.x;
+            float bDet = uBFringeParamsA.y;
+            float sDust = uBFringeParamsA.z;
+            float lipSh = uBFringeParamsA.w;
+            float fStyle = uBFringeParamsB.x;
+
+            vec3 wp = vPositionW;
+            // Triplanar blend so steep vertical bunker-lip walls NEVER smear or stretch!
+            vec3 tw = pow(abs(normalW), vec3(4.0));
+            tw /= max(0.0001, tw.x + tw.y + tw.z);
+
+            float camDist = length(wp - vEyePosition.xyz);
+            float nearFade = 1.0 - smoothstep(10.0, 44.0, camDist);
+
+            // Layered sculpted collar grass tufts + overhanging directional fine grass blades
+            vec2 cXZ = wp.xz * invS;
+            float tuftA = bfTufts(cXZ * 1.35);
+            float tuftB = bfTufts(cXZ * 2.85 + vec2(3.7, -5.2));
+            float bladeTri =
+              bfNoise(vec2(wp.z * 16.0, wp.y * 36.0)) * tw.x +
+              bfNoise(vec2(wp.x * 18.0, wp.z * 38.0)) * tw.y +
+              bfNoise(vec2(wp.x * 16.0, wp.y * 36.0)) * tw.z;
+            float microFibers =
+              bfNoise(wp.zy * 48.0) * tw.x +
+              bfNoise(wp.xz * 48.0) * tw.y +
+              bfNoise(wp.xy * 48.0) * tw.z;
+
+            // Organic sunlit collar clump height (0 = deep root thatch, 1 = crisp sunlit blade tips)
+            float clumpMix = mix(tuftA * 0.58 + tuftB * 0.42, bladeTri, 0.34 * bDet);
+            float heightF = clamp(mix(0.45, clumpMix, 0.42 + 0.58 * bDet), 0.0, 1.0);
+            vec3 turfCol = mix(uBFringeBaseCol, uBFringeTipCol, heightF);
+
+            // Crisp close-up grass fiber tips & micro-crevices
+            float grain = (bladeTri * 0.62 + microFibers * 0.38 - 0.5) * bDet * (0.28 + 0.22 * nearFade);
+            turfCol *= 1.0 + grain;
+
+            // Steepness along the overhanging bunker lip (0 = flat top grass, 1 = steep lip wall dipping into sand!)
+            float steepLip = 1.0 - smoothstep(0.42, 0.90, normalW.y);
+            // Warm sand-dusting & wild golden fescue blades clinging to the bunker rim edge!
+            float dustNoise = smoothstep(0.24, 0.78, bfNoise(wp.xz * 2.4 + vec2(wp.y * 3.0, 0.0)));
+            float wildMask = fStyle > 0.5 && fStyle < 1.5
+              ? clamp((steepLip * 0.65 + dustNoise * 0.55) * sDust, 0.0, 0.78)
+              : clamp((steepLip * 0.85 + (1.0 - heightF) * 0.28) * (0.45 + 0.55 * dustNoise) * sDust, 0.0, 0.82);
+            turfCol = mix(turfCol, uBFringeSandCol * (0.88 + 0.24 * microFibers), wildMask);
+
+            // Natural PGA bunker overhang lip crevice shading (adds tactile depth between rough & sand!)
+            float lipAO = 1.0 - steepLip * lipSh * 0.42;
+            surfaceAlbedo = clamp(turfCol * lipAO, vec3(0.01), vec3(1.0));
+
+            // Crisp 3D tufted collar grass normal relief!
+            float nStr = 0.26 + bDet * 0.44;
+            vec3 nOff = vec3(
+              (tuftA - tuftB) * 0.48 * nStr + (bladeTri - 0.5) * 0.38 * nStr * nearFade,
+              (bladeTri - 0.5) * 0.22 * nStr,
+              (tuftB - microFibers) * 0.42 * nStr + (microFibers - 0.5) * 0.32 * nStr * nearFade
+            );
+            normalW = normalize(normalW + nOff);
+          }
+        #endif
+      `,
+    };
+  }
+}
+
+export interface StylizedBunkerFringeRig {
+  material: PBRMaterial;
+  update: (settings: BunkerFringeSettings) => void;
+  dispose: () => void;
+}
+
+export function createStylizedBunkerFringeMaterial(
+  scene: Scene,
+  bunkerFringeMeshes: AbstractMesh[],
+  initial: BunkerFringeSettings,
+): StylizedBunkerFringeRig {
+  const mat = new PBRMaterial('wallaceStylizedBunkerFringeMat', scene);
+  mat.albedoColor = Color3.White();
+  mat.metallic = 0.0;
+  mat.roughness = Math.max(0.82, initial.roughness);
+  mat.specularIntensity = 0.06;
+  mat.environmentIntensity = 0.22;
+  mat.backFaceCulling = false;
+  mat.twoSidedLighting = true;
+
+  const plugin = new StylizedBunkerFringePlugin(mat);
+  for (const m of bunkerFringeMeshes) {
+    m.material = mat;
+  }
+
+  const update = (cfg: BunkerFringeSettings) => {
+    Color3.FromHexString(cfg.tipHex).toLinearSpaceToRef(plugin.tipLinear);
+    Color3.FromHexString(cfg.baseHex).toLinearSpaceToRef(plugin.baseLinear);
+    Color3.FromHexString(cfg.sandEdgeHex).toLinearSpaceToRef(plugin.sandEdgeLinear);
+    plugin.tuftScaleM = cfg.tuftScaleM;
+    plugin.bladeDetail = cfg.bladeDetail;
+    plugin.sandDustBlend = cfg.sandDustBlend;
+    plugin.lipShadowDepth = cfg.lipShadowDepth;
+    plugin.styleId = bunkerFringeStyleToFloat(cfg.style);
+    mat.roughness = Math.max(0.82, Math.min(1.0, cfg.roughness));
   };
 
   update(initial);

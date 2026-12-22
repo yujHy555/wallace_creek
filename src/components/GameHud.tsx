@@ -30,6 +30,7 @@ import type { PlayerAppearanceSettings } from '../golf/playerCustomizer';
 import type { EditableMaterialParams } from '../golf/sceneMaterialInspector';
 import type {
   BankMaterialSettings,
+  BunkerFringeSettings,
   BunkerSandSettings,
   FringeTurfSettings,
   GreenTurfSettings,
@@ -85,6 +86,7 @@ interface GameHudProps {
   onUpdateRoughGrass: (partial: Partial<RoughGrassSettings>) => void;
   onUpdateBankMaterial: (partial: Partial<BankMaterialSettings>) => void;
   onUpdateBunkerSand: (partial: Partial<BunkerSandSettings>) => void;
+  onUpdateBunkerFringe: (partial: Partial<BunkerFringeSettings>) => void;
   onUpdatePlayerAppearance: (partial: Partial<PlayerAppearanceSettings>) => void;
   onSetObjectPickMode: (enabled: boolean) => void;
   onSelectSceneMaterial: (id: string | null) => void;
@@ -168,6 +170,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUpdateRoughGrass,
   onUpdateBankMaterial,
   onUpdateBunkerSand,
+  onUpdateBunkerFringe,
   onUpdatePlayerAppearance,
   onSetObjectPickMode,
   onSelectSceneMaterial,
@@ -214,6 +217,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     roughGrass,
     bankMaterial,
     bunkerSand,
+    bunkerFringe,
     playerAppearance,
     sceneMaterials,
     selectedMaterialId,
@@ -288,6 +292,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         roughGrass={roughGrass}
         bankMaterial={bankMaterial}
         bunkerSand={bunkerSand}
+        bunkerFringe={bunkerFringe}
         playerAppearance={playerAppearance}
         sceneMaterials={sceneMaterials}
         selectedMaterialId={selectedMaterialId}
@@ -307,6 +312,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         onUpdateRoughGrass={onUpdateRoughGrass}
         onUpdateBankMaterial={onUpdateBankMaterial}
         onUpdateBunkerSand={onUpdateBunkerSand}
+        onUpdateBunkerFringe={onUpdateBunkerFringe}
         onUpdatePlayerAppearance={onUpdatePlayerAppearance}
         onSetObjectPickMode={onSetObjectPickMode}
         onSelectSceneMaterial={onSelectSceneMaterial}

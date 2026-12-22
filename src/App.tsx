@@ -7,6 +7,7 @@ import { DEFAULT_PLAYER_APPEARANCE, type PlayerAppearanceSettings } from './golf
 import type { EditableMaterialParams } from './golf/sceneMaterialInspector';
 import {
   DEFAULT_BANK_MATERIAL,
+  DEFAULT_BUNKER_FRINGE,
   DEFAULT_BUNKER_SAND,
   DEFAULT_FRINGE_TURF,
   DEFAULT_GREEN_TURF,
@@ -14,6 +15,7 @@ import {
   DEFAULT_TEE_INNER_TURF,
   DEFAULT_TEE_OUTER_TURF,
   type BankMaterialSettings,
+  type BunkerFringeSettings,
   type BunkerSandSettings,
   type FringeTurfSettings,
   type GreenTurfSettings,
@@ -78,6 +80,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   roughGrass: { ...DEFAULT_ROUGH_GRASS },
   bankMaterial: { ...DEFAULT_BANK_MATERIAL },
   bunkerSand: { ...DEFAULT_BUNKER_SAND },
+  bunkerFringe: { ...DEFAULT_BUNKER_FRINGE },
   playerAppearance: { ...DEFAULT_PLAYER_APPEARANCE },
   sceneMaterials: [],
   selectedMaterialId: null,
@@ -314,6 +317,7 @@ export function App() {
         onUpdateRoughGrass={(p: Partial<RoughGrassSettings>) => engineRef.current?.updateRoughGrass(p)}
         onUpdateBankMaterial={(p: Partial<BankMaterialSettings>) => engineRef.current?.updateBankMaterial(p)}
         onUpdateBunkerSand={(p: Partial<BunkerSandSettings>) => engineRef.current?.updateBunkerSand(p)}
+        onUpdateBunkerFringe={(p: Partial<BunkerFringeSettings>) => engineRef.current?.updateBunkerFringe(p)}
         onUpdatePlayerAppearance={(p: Partial<PlayerAppearanceSettings>) =>
           engineRef.current?.updatePlayerAppearance(p)
         }

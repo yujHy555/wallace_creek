@@ -236,3 +236,51 @@ body,
 .pixel-art-ui .pixel-panel-shell div[class*="rounded-2xl"] {
   border-radius: 0px !important;
 }
+
+/* === HIGH-READABILITY ENLARGED DEV ZONE STUDIO TYPOGRAPHY & CONTROLS === */
+.dev-zone-readable {
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.dev-zone-readable .text-\[9px\],
+.dev-zone-readable .text-\[9\.5px\] {
+  font-size: 12px !important;
+  line-height: 1.3 !important;
+}
+
+.dev-zone-readable .text-\[10px\],
+.dev-zone-readable .text-\[10\.5px\] {
+  font-size: 13px !important;
+  line-height: 1.32 !important;
+}
+
+.dev-zone-readable .text-\[11px\] {
+  font-size: 14.5px !important;
+  line-height: 1.35 !important;
+}
+
+.dev-zone-readable .text-xs {
+  font-size: 13.5px !important;
+  line-height: 1.35 !important;
+}
+
+.dev-zone-readable input[type="range"] {
+  height: 10px;
+  margin-top: 3px;
+  margin-bottom: 2px;
+}
+
+.dev-zone-readable input[type="color"] {
+  height: 28px !important;
+  min-width: 36px;
+}
+
+.dev-zone-readable label > div.flex.justify-between {
+  margin-bottom: 4px;
+}
+
+.dev-zone-readable button {
+  padding-top: max(5px, 0.35em);
+  padding-bottom: max(5px, 0.35em);
+}

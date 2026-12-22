@@ -23,6 +23,7 @@ import {
   PBRMaterial,
   PointLight,
   PostProcess,
+  Quaternion,
   RawTexture,
   Ray,
   Scene,
@@ -41,6 +42,7 @@ import { createAnimatedFlagstick, type AnimatedFlagstickRig } from './animatedFl
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
 import { createCoastalSeaScenery, type CoastalSeaSceneryRig } from './coastalSeaProps';
 import { ContactShadowSystem } from './contactShadows';
+import { createMenuFlybyClouds, type MenuFlybyCloudsRig } from './menuFlybyClouds';
 import {
   createPlayerCustomizer,
   DEFAULT_PLAYER_APPEARANCE,
@@ -77,9 +79,11 @@ import {
   createParametricGreenMaterial,
   createRealisticFringeMaterial,
   createStylizedBankMaterial,
+  createStylizedBunkerFringeMaterial,
   createStylizedBunkerSandMaterial,
   createStylizedRoughGrassMaterial,
   DEFAULT_BANK_MATERIAL,
+  DEFAULT_BUNKER_FRINGE,
   DEFAULT_BUNKER_SAND,
   DEFAULT_FRINGE_TURF,
   DEFAULT_GREEN_TURF,
@@ -87,6 +91,7 @@ import {
   DEFAULT_TEE_INNER_TURF,
   DEFAULT_TEE_OUTER_TURF,
   type BankMaterialSettings,
+  type BunkerFringeSettings,
   type BunkerSandSettings,
   type FringeTurfSettings,
   type GreenTurfSettings,
@@ -94,6 +99,7 @@ import {
   type RealisticFringeRig,
   type RoughGrassSettings,
   type StylizedBankRig,
+  type StylizedBunkerFringeRig,
   type StylizedBunkerSandRig,
   type StylizedRoughGrassRig,
 } from './turfMaterials';
@@ -164,9 +170,9 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
   },
   {
     id: 'puresky_2k',
-    label: 'Midday PureSky (2K)',
+    label: 'Kloofendal PureSky (2K)',
     clockLabel: '10:30',
-    hdrUrl: '/assets/hdri/wallace_puresky_2k.hdr',
+    hdrUrl: '/assets/hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr',
     fogHex: '#dbe8f2',
     settings: {
       hdriPreset: 'puresky_2k',
@@ -400,6 +406,7 @@ export interface GameHudSnapshot {
   roughGrass: RoughGrassSettings;
   bankMaterial: BankMaterialSettings;
   bunkerSand: BunkerSandSettings;
+  bunkerFringe: BunkerFringeSettings;
   playerAppearance: PlayerAppearanceSettings;
   sceneMaterials: SceneMaterialItem[];
   selectedMaterialId: string | null;
@@ -479,6 +486,7 @@ export class WallaceCreekEngine {
   private roughGrassRig: StylizedRoughGrassRig | null = null;
   private bankMatRig: StylizedBankRig | null = null;
   private bunkerSandRig: StylizedBunkerSandRig | null = null;
+  private bunkerFringeRig: StylizedBunkerFringeRig | null = null;
   private greenTurf: GreenTurfSettings = { ...DEFAULT_GREEN_TURF };
   private teeInnerTurf: GreenTurfSettings = { ...DEFAULT_TEE_INNER_TURF };
   private teeOuterTurf: GreenTurfSettings = { ...DEFAULT_TEE_OUTER_TURF };
@@ -486,6 +494,7 @@ export class WallaceCreekEngine {
   private roughGrass: RoughGrassSettings = { ...DEFAULT_ROUGH_GRASS };
   private bankMaterial: BankMaterialSettings = { ...DEFAULT_BANK_MATERIAL };
   private bunkerSand: BunkerSandSettings = { ...DEFAULT_BUNKER_SAND };
+  private bunkerFringe: BunkerFringeSettings = { ...DEFAULT_BUNKER_FRINGE };
   private playerAppearance: PlayerAppearanceSettings = { ...DEFAULT_PLAYER_APPEARANCE };
   private playerCustomizer: PlayerCustomizerRig | null = null;
   private materialInspector = new SceneMaterialInspector();
@@ -534,6 +543,7 @@ export class WallaceCreekEngine {
   private greenGrid: GreenBreakGrid;
   private turfImpactFx: TurfImpactFxSystem;
   private contactShadows!: ContactShadowSystem;
+  private menuFlybyClouds!: MenuFlybyCloudsRig;
   private stylizedWater: StylizedWaterRig | null = null;
   private coastalSeaScenery: CoastalSeaSceneryRig | null = null;
   private waterLevelY = -16.65;
@@ -578,6 +588,8 @@ export class WallaceCreekEngine {
   // Predicted shot landing (for minimap + aiming ring)
   private predictedLandingPos = Vector3.Zero();
   private predictedCarryM = 124;
+  private cachedArrowSlopeKey = '';
+  private cachedArrowMinDeg = 6;
 
   // Camera state
   private cameraMode: CameraMode = 'address';
@@ -687,6 +699,7 @@ export class WallaceCreekEngine {
     this.greenGrid = new GreenBreakGrid(this.scene);
     this.turfImpactFx = new TurfImpactFxSystem(this.scene);
     this.contactShadows = new ContactShadowSystem(this.scene);
+    this.menuFlybyClouds = createMenuFlybyClouds(this.scene);
 
     this.bindInputEvents();
 
@@ -968,6 +981,12 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  public updateBunkerFringe(partial: Partial<BunkerFringeSettings>): void {
+    this.bunkerFringe = { ...this.bunkerFringe, ...partial };
+    this.bunkerFringeRig?.update(this.bunkerFringe);
+    this.pushHudSnapshot(true);
+  }
+
   public updatePlayerAppearance(partial: Partial<PlayerAppearanceSettings>): void {
     this.playerAppearance = { ...this.playerAppearance, ...partial };
     this.playerCustomizer?.update(this.playerAppearance);
@@ -1012,6 +1031,7 @@ export class WallaceCreekEngine {
       roughGrass: this.roughGrass,
       bankMaterial: this.bankMaterial,
       bunkerSand: this.bunkerSand,
+      bunkerFringe: this.bunkerFringe,
       playerAppearance: this.playerAppearance,
     });
   }
@@ -1488,10 +1508,10 @@ export class WallaceCreekEngine {
 
   private loadHdriPreset(preset: HdriPresetId): void {
     const cfg = TIME_OF_DAY_PRESETS.find((p) => p.id === preset) ?? TIME_OF_DAY_PRESETS[1];
-    // On mobile phones, load our 1K compressed RGBE HDRI (1.39 MB vs 5.2 MB -> 4x faster load & decode!)
+    // On mobile phones, load our 1K compressed RGBE HDRI (1.43 MB vs 5.45 MB -> 4x faster load & decode!)
     const url =
       this.isMobile && cfg.id === 'puresky_2k'
-        ? '/assets/hdri/wallace_puresky_mobile.hdr'
+        ? '/assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr'
         : cfg.hdrUrl;
 
     if (this.skybox) {
@@ -1828,6 +1848,7 @@ export class WallaceCreekEngine {
       const roughMeshes: AbstractMesh[] = [];
       const bankMeshes: AbstractMesh[] = [];
       const bunkerMeshes: AbstractMesh[] = [];
+      const bunkerFringeMeshes: AbstractMesh[] = [];
       const teeMarkerLogMeshes: AbstractMesh[] = [];
       const teeSignMeshes: AbstractMesh[] = [];
       const golferMeshes: AbstractMesh[] = [];
@@ -1996,6 +2017,8 @@ export class WallaceCreekEngine {
               roughMeshes.push(mesh);
             } else if (lowerMat.includes('banks')) {
               bankMeshes.push(mesh);
+            } else if (lowerMat.includes('bunker') && lowerMat.includes('fringe')) {
+              bunkerFringeMeshes.push(mesh);
             } else if (lowerMat.includes('sand_bunker') || (lowerMat.includes('bunker') && !lowerMat.includes('fringe'))) {
               bunkerMeshes.push(mesh);
             } else {
@@ -2087,6 +2110,10 @@ export class WallaceCreekEngine {
         this.bunkerSandRig?.dispose();
         this.bunkerSandRig = createStylizedBunkerSandMaterial(this.scene, bunkerMeshes, this.bunkerSand);
       }
+      if (bunkerFringeMeshes.length > 0) {
+        this.bunkerFringeRig?.dispose();
+        this.bunkerFringeRig = createStylizedBunkerFringeMaterial(this.scene, bunkerFringeMeshes, this.bunkerFringe);
+      }
 
       // Spawn faceted grey coastal sea rocks & dreamy soft horizon mist veil around the back sea mountains!
       // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
@@ -2165,13 +2192,14 @@ export class WallaceCreekEngine {
         engine: this,
       };
 
-      // Seat BOTH tee-box marker logs AND the glossy HOLE 7 3D sign firmly onto sampled terrain (zero floating!)
+      // Seat BOTH tee-box marker logs, the glossy HOLE 7 3D sign, AND any floating/slope-gapped trees cleanly into terrain!
       for (const logMesh of teeMarkerLogMeshes) {
         this.groundTeeMarkerLogs(logMesh);
       }
       for (const signMesh of teeSignMeshes) {
         this.groundMeshToTerrain(signMesh, 0.035);
       }
+      this.groundFloatingTreesToTerrain(result.meshes);
 
       // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, bush, rock, log, HOLE 7 & flag!
       this.contactShadows.bakeStaticSceneContacts(result.meshes, this.sampleTerrain);
@@ -2458,6 +2486,132 @@ export class WallaceCreekEngine {
     mesh.refreshBoundingInfo({});
     mesh.computeWorldMatrix(true);
     mesh.freezeWorldMatrix();
+  }
+
+  /**
+   * Ensures EVERY individual tree (including Hero Oak `Tree 2` on sloped ground left of tee box,
+   * pines, canopy trees, and blossom trees) penetrates solidly into the terrain beneath its trunk
+   * footprint so ZERO tree trunks ever float above downhill grass slopes!
+   */
+  private groundFloatingTreesToTerrain(meshes: AbstractMesh[]): void {
+    const isTreeTrunkMat = (matLower: string) =>
+      matLower.includes('material tree 2') ||
+      matLower.includes('material.013') ||
+      matLower.includes('material.016') ||
+      matLower.includes('material.003');
+
+    // Group sibling tree primitives (trunk + canopy + birdhouse) by their shared TransformNode parent!
+    const treeGroups = new Map<TransformNode, { trunkMeshes: AbstractMesh[]; allMeshes: AbstractMesh[] }>();
+    for (const mesh of meshes) {
+      if (!mesh.isVisible || !mesh.isEnabled() || mesh.getTotalVertices() <= 0) continue;
+      const parentNode = mesh.parent;
+      if (!(parentNode instanceof TransformNode) || parentNode.name === '__root__') continue;
+      let grp = treeGroups.get(parentNode);
+      if (!grp) {
+        grp = { trunkMeshes: [], allMeshes: [] };
+        treeGroups.set(parentNode, grp);
+      }
+      grp.allMeshes.push(mesh);
+      const matLower = (mesh.material?.name ?? '').toLowerCase();
+      if (isTreeTrunkMat(matLower)) {
+        grp.trunkMeshes.push(mesh);
+      }
+    }
+
+    for (const [node, grp] of treeGroups) {
+      if (grp.trunkMeshes.length === 0) continue;
+
+      // Measure trunk world-space base centroid (lowest 15% of trunk vertices) and lowest Y!
+      let trunkMinY = Number.POSITIVE_INFINITY;
+      let trunkMaxY = Number.NEGATIVE_INFINITY;
+      const trunkPts: Vector3[] = [];
+      for (const tm of grp.trunkMeshes) {
+        tm.computeWorldMatrix(true);
+        const pos = tm.getVerticesData(VertexBuffer.PositionKind);
+        if (!pos || pos.length < 9) continue;
+        const wm = tm.getWorldMatrix();
+        for (let i = 0; i < pos.length; i += 3) {
+          const wp = Vector3.TransformCoordinates(new Vector3(pos[i], pos[i + 1], pos[i + 2]), wm);
+          trunkPts.push(wp);
+          if (wp.y < trunkMinY) trunkMinY = wp.y;
+          if (wp.y > trunkMaxY) trunkMaxY = wp.y;
+        }
+      }
+      if (trunkPts.length === 0 || !Number.isFinite(trunkMinY)) continue;
+
+      const baseCutoffY = trunkMinY + Math.max(0.35, (trunkMaxY - trunkMinY) * 0.14);
+      let baseSumX = 0;
+      let baseSumZ = 0;
+      let baseMinX = Number.POSITIVE_INFINITY;
+      let baseMaxX = Number.NEGATIVE_INFINITY;
+      let baseMinZ = Number.POSITIVE_INFINITY;
+      let baseMaxZ = Number.NEGATIVE_INFINITY;
+      let baseCount = 0;
+      for (const wp of trunkPts) {
+        if (wp.y <= baseCutoffY) {
+          baseSumX += wp.x;
+          baseSumZ += wp.z;
+          if (wp.x < baseMinX) baseMinX = wp.x;
+          if (wp.x > baseMaxX) baseMaxX = wp.x;
+          if (wp.z < baseMinZ) baseMinZ = wp.z;
+          if (wp.z > baseMaxZ) baseMaxZ = wp.z;
+          baseCount++;
+        }
+      }
+      if (baseCount === 0) continue;
+
+      // Skip any mega-merged multi-tree cluster (> 6m wide trunk base)
+      const baseSpanX = baseMaxX - baseMinX;
+      const baseSpanZ = baseMaxZ - baseMinZ;
+      if (baseSpanX > 6.0 || baseSpanZ > 6.0) continue;
+
+      const cx = baseSumX / baseCount;
+      const cz = baseSumZ / baseCount;
+      const probeR = Math.max(0.35, Math.min(1.2, Math.max(baseSpanX, baseSpanZ) * 0.52));
+
+      // Sample center + 4 compass points around trunk base to find the lowest downhill slope!
+      const probes = [
+        this.sampleTerrain(cx, cz, trunkMinY + 6),
+        this.sampleTerrain(cx + probeR, cz, trunkMinY + 6),
+        this.sampleTerrain(cx - probeR, cz, trunkMinY + 6),
+        this.sampleTerrain(cx, cz + probeR, trunkMinY + 6),
+        this.sampleTerrain(cx, cz - probeR, trunkMinY + 6),
+      ].filter((s) => s.hit && s.surface !== 'water');
+
+      if (probes.length === 0) continue;
+      const lowestGroundY = Math.min(...probes.map((p) => p.y));
+
+      // Require every tree trunk base to penetrate cleanly at least 38cm below the downhill ground!
+      const desiredPenetration = 0.38;
+      const targetMinY = lowestGroundY - desiredPenetration;
+      const deltaWorldY = targetMinY - trunkMinY;
+      // Only sink trees that are floating or barely kissing the ground (never pull deeply buried trees upward!)
+      if (deltaWorldY >= -0.02 || deltaWorldY < -4.5) continue;
+
+      // Apply exact world-Y shift in the parent node's local coordinate frame (preserves scale/rotation/children!)
+      node.unfreezeWorldMatrix();
+      for (const m of grp.allMeshes) m.unfreezeWorldMatrix();
+      if (node.parent) {
+        node.parent.computeWorldMatrix(true);
+        const invParent = node.parent.getWorldMatrix().clone().invert();
+        const localDelta = Vector3.TransformNormal(new Vector3(0, deltaWorldY, 0), invParent);
+        node.position.addInPlace(localDelta);
+      } else {
+        node.position.y += deltaWorldY;
+      }
+      node.computeWorldMatrix(true);
+      for (const m of grp.allMeshes) {
+        m.computeWorldMatrix(true);
+        m.refreshBoundingInfo({});
+      }
+
+      // Sync cached sightline occluder centers for moved meshes
+      for (const occ of this.occludableProps) {
+        if (grp.allMeshes.includes(occ.mesh)) {
+          occ.center.y += deltaWorldY;
+        }
+      }
+    }
   }
 
   /**
@@ -2961,16 +3115,66 @@ export class WallaceCreekEngine {
     this.updateSetupArrows();
   }
 
+  /**
+   * Computes the minimum upward launch pitch (deg) needed so the 2.6m glowing aiming arrow NEVER
+   * penetrates or clips into uphill slopes or mounds ahead of the ball (cached for constant 100 FPS!).
+   */
+  private computeMinArrowClearanceDeg(aimYaw: number, isPutt: boolean): number {
+    const baseY = this.currentBallGroundY;
+    const n = this.currentBallNormal;
+    // 1. Instant O(1) tangent slope right at the ball along aimDirXZ
+    const slopeTan = -(n.x * this.aimDirXZ.x + n.z * this.aimDirXZ.z) / Math.max(0.25, n.y);
+    const localSlopeDeg = (Math.atan(slopeTan) * 180) / Math.PI + (isPutt ? 6.5 : 8.0);
+
+    // 2. Cached 3-point ahead terrain probe (recomputes only when ball moves or aim yaw turns > 1.5°)
+    const key = `${Math.round(this.ballState.pos.x * 5)},${Math.round(this.ballState.pos.z * 5)},${Math.round(aimYaw * 38)}`;
+    if (key !== this.cachedArrowSlopeKey) {
+      this.cachedArrowSlopeKey = key;
+      let probeMaxDeg = 5.0;
+      const pivotStartY = baseY + 0.09;
+      for (const dist of [0.85, 1.7, 2.55]) {
+        const px = this.ballState.pos.x + this.aimDirXZ.x * dist;
+        const pz = this.ballState.pos.z + this.aimDirXZ.z * dist;
+        const s = this.sampleTerrain(px, pz, pivotStartY + 8);
+        if (s.hit) {
+          // Keep at least +0.18m crisp vertical clearance above terrain along the entire arrow blade!
+          const reqDeg = (Math.atan2(s.y + 0.18 - pivotStartY, dist) * 180) / Math.PI;
+          if (reqDeg > probeMaxDeg) probeMaxDeg = reqDeg;
+        }
+      }
+      this.cachedArrowMinDeg = probeMaxDeg;
+    }
+
+    return Math.min(72, Math.max(isPutt ? 6.0 : 5.0, localSlopeDeg, this.cachedArrowMinDeg));
+  }
+
   private updateSetupArrows(): void {
     const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
     const baseY = this.currentBallGroundY;
 
-    // 1. Reference-Matched Glowing Golden 4-Point Compass Ring parented cleanly around ball/player!
+    // 1. Slope-Aligned Glowing Golden 4-Point Compass Ring (hugs uphill/downhill terrain with ZERO clipping!)
     const showCompass = this.isInSetupPhase();
     this.directionArrowRoot.setEnabled(showCompass);
     if (showCompass) {
-      this.directionArrowRoot.position.set(this.ballState.pos.x, baseY, this.ballState.pos.z);
-      this.directionArrowRoot.rotation.y = aimYaw;
+      const up = this.currentBallNormal.lengthSquared() > 0.01 ? this.currentBallNormal.clone().normalize() : Vector3.Up();
+      const rawFwd = new Vector3(Math.sin(aimYaw), 0, Math.cos(aimYaw));
+      let right = Vector3.Cross(up, rawFwd);
+      if (right.lengthSquared() < 1e-4) right = Vector3.Right();
+      else right.normalize();
+      const fwd = Vector3.Cross(right, up).normalize();
+      const rotMat = Matrix.FromValues(
+        right.x, right.y, right.z, 0,
+        up.x,    up.y,    up.z,    0,
+        fwd.x,   fwd.y,   fwd.z,   0,
+        0,       0,       0,       1,
+      );
+      const slopeLift = 0.045 + Math.max(0, 1 - up.y) * 0.24;
+      this.directionArrowRoot.position.set(
+        this.ballState.pos.x + up.x * slopeLift,
+        baseY + up.y * slopeLift,
+        this.ballState.pos.z + up.z * slopeLift,
+      );
+      this.directionArrowRoot.rotationQuaternion = Quaternion.FromRotationMatrix(rotMat);
       if (this.ballCompassRing) {
         this.ballCompassRing.isVisible = this.ballGridVisible;
       }
@@ -2982,17 +3186,30 @@ export class WallaceCreekEngine {
       this.directionArrowMat.emissiveColor = Color3.FromHexString('#ffb824');
     }
 
-    // 2. Reference-Matched Luminous Translucent Golden Aim & Loft Arrow pitched 1:1 to computeActualLaunchDeg()!
+    // 2. Reference-Matched Luminous Translucent Golden Aim & Loft Arrow (ACTIVE for BOTH full shots AND putting, NEVER clips ground!)
     const club = PGA_TOUR_CLUBS[this.clubIndex];
-    const showHeightArrow = club.category !== 'putter' && this.isInSetupPhase();
+    const isPutt = club.category === 'putter';
+    const showHeightArrow = this.isInSetupPhase();
     this.heightArrowRoot.setEnabled(showHeightArrow);
     if (showHeightArrow) {
-      this.heightArrowRoot.position.set(this.ballState.pos.x, baseY, this.ballState.pos.z);
+      const minClearDeg = this.computeMinArrowClearanceDeg(aimYaw, isPutt);
+      this.heightArrowRoot.position.set(this.ballState.pos.x, baseY + (isPutt ? 0.05 : 0.03), this.ballState.pos.z);
       this.heightArrowRoot.rotation.y = aimYaw;
-      const actualLaunchDeg = computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape);
-      this.heightArrowPivot.rotation.x = -(actualLaunchDeg * Math.PI) / 180;
+      if (isPutt) {
+        // Sleek low putting guide arrow hugging green slope safely above undulations along exact putt aim line!
+        this.heightArrowPivot.rotation.x = -(minClearDeg * Math.PI) / 180;
+        this.heightArrowPivot.scaling.set(0.74, 1.0, 0.92);
+      } else {
+        const actualLaunchDeg = computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape);
+        const safeLaunchDeg = Math.max(actualLaunchDeg, minClearDeg);
+        this.heightArrowPivot.rotation.x = -(safeLaunchDeg * Math.PI) / 180;
+        this.heightArrowPivot.scaling.set(1.0, 1.0, 1.0);
+      }
       if (this.glowArrowShaderMat) {
-        if (this.launchHeightDeltaDeg >= 1.5) {
+        if (isPutt) {
+          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffca38'));
+          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff9d6'));
+        } else if (this.launchHeightDeltaDeg >= 1.5) {
           this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ff7d3b'));
           this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff0b8'));
         } else if (this.launchHeightDeltaDeg <= -1.5) {
@@ -3197,8 +3414,26 @@ export class WallaceCreekEngine {
 
   public adjustLaunchHeightDeg(deltaDeg: number, continuous = false): void {
     if (!this.isInSetupPhase()) return;
-    if (PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') return;
-    this.launchHeightDeltaDeg = Math.max(-5, Math.min(6, this.launchHeightDeltaDeg + deltaDeg));
+    const club = PGA_TOUR_CLUBS[this.clubIndex];
+    if (club.category === 'putter') return;
+    let nextDelta = Math.max(-5, Math.min(6, this.launchHeightDeltaDeg + deltaDeg));
+    // Prevent dragging the aiming/loft arrow downward into an uphill ground slope!
+    if (deltaDeg < 0) {
+      const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
+      const minClearDeg = this.computeMinArrowClearanceDeg(aimYaw, false);
+      const testShape: ShotShapeMode = nextDelta >= 1.5 ? 'high' : nextDelta <= -1.5 ? 'low' : 'standard';
+      const testLaunch = computeActualLaunchDeg(club, nextDelta, testShape);
+      if (testLaunch < minClearDeg) {
+        // Clamp cleanly right above the terrain slope while still allowing upward adjustments!
+        const currLaunch = computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape);
+        if (currLaunch <= minClearDeg) {
+          nextDelta = this.launchHeightDeltaDeg;
+        } else {
+          nextDelta = Math.min(this.launchHeightDeltaDeg, nextDelta + (minClearDeg - testLaunch) * 0.45);
+        }
+      }
+    }
+    this.launchHeightDeltaDeg = Math.max(-5, Math.min(6, nextDelta));
     this.shotShape = this.launchHeightDeltaDeg >= 1.5 ? 'high' : this.launchHeightDeltaDeg <= -1.5 ? 'low' : 'standard';
     // Instant 100 FPS WebGL 3D Height Arrow update — ZERO synchronous raycasts, throttled React HUD during drag!
     this.updateSetupArrows();
@@ -3418,6 +3653,9 @@ export class WallaceCreekEngine {
       default:
         break;
     }
+
+    // Ultra-lightweight volumetric cumulus fly-by clouds ONLY on the Main Menu (0 draw calls during play!)
+    this.menuFlybyClouds.update(dt, this.camera, this.phase === 'menu');
 
     this.pushHudSnapshot(false);
   }
@@ -4335,6 +4573,7 @@ export class WallaceCreekEngine {
       roughGrass: { ...this.roughGrass },
       bankMaterial: { ...this.bankMaterial },
       bunkerSand: { ...this.bunkerSand },
+      bunkerFringe: { ...this.bunkerFringe },
       playerAppearance: { ...this.playerAppearance },
       sceneMaterials: this.materialInspector.getCatalog(),
       selectedMaterialId: this.selectedMaterialId,
@@ -4362,6 +4601,7 @@ export class WallaceCreekEngine {
     this.greenGrid.dispose();
     this.turfImpactFx.dispose();
     this.contactShadows.dispose();
+    this.menuFlybyClouds.dispose();
     this.ssaoPipeline?.dispose();
     this.glowArrowShaderMat?.dispose();
     this.compassGlowTex?.dispose();
@@ -4372,6 +4612,7 @@ export class WallaceCreekEngine {
     this.roughGrassRig?.dispose();
     this.bankMatRig?.dispose();
     this.bunkerSandRig?.dispose();
+    this.bunkerFringeRig?.dispose();
     this.playerCustomizer?.dispose();
     this.animatedFlagstick?.dispose();
     this.coastalSeaScenery?.dispose();
