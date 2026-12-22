@@ -1,19 +1,46 @@
-import React, { useState } from 'react';
-import { Clock, Eye, Leaf, Sliders, Sparkles, Sun, Wind, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 import {
+  Box,
+  Camera,
+  Check,
+  Clock,
+  Copy,
+  Crosshair,
+  Download,
+  Eye,
+  Leaf,
+  Sliders,
+  Sparkles,
+  Sun,
+  Wind,
+  X,
+} from 'lucide-react';
+import type { EditableMaterialParams, SceneMaterialItem } from '../golf/sceneMaterialInspector';
+import {
+  BANK_MATERIAL_PRESETS,
+  BUNKER_SAND_PRESETS,
+  DEFAULT_BANK_MATERIAL,
+  DEFAULT_BUNKER_SAND,
   DEFAULT_FRINGE_TURF,
   DEFAULT_GREEN_TURF,
+  DEFAULT_ROUGH_GRASS,
   DEFAULT_TEE_INNER_TURF,
   DEFAULT_TEE_OUTER_TURF,
   GREEN_TURF_PRESETS,
+  ROUGH_GRASS_PRESETS,
+  type BankMaterialSettings,
+  type BunkerSandSettings,
   type FringeTurfSettings,
   type GreenMowPattern,
   type GreenTurfSettings,
+  type RoughGrassSettings,
 } from '../golf/turfMaterials';
 import {
+  DEFAULT_CAMERA_SETTINGS,
   DEFAULT_POST_PROCESS,
   TIME_OF_DAY_PRESETS,
   type CameraMode,
+  type CameraSettings,
   type HdriPresetId,
   type LightingSettings,
   type PostProcessSettings,
@@ -21,22 +48,38 @@ import {
 
 interface DevZonePanelProps {
   lighting: LightingSettings;
+  cameraSettings: CameraSettings;
   postProcess: PostProcessSettings;
   greenTurf: GreenTurfSettings;
   teeInnerTurf: GreenTurfSettings;
   teeOuterTurf: GreenTurfSettings;
   fringeTurf: FringeTurfSettings;
+  roughGrass: RoughGrassSettings;
+  bankMaterial: BankMaterialSettings;
+  bunkerSand: BunkerSandSettings;
+  sceneMaterials: SceneMaterialItem[];
+  selectedMaterialId: string | null;
+  objectPickMode: boolean;
   cameraMode: CameraMode;
   windSpeedMs: number;
   windDirDeg: number;
   fps: number;
   onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
+  onUpdateCameraSettings: (partial: Partial<CameraSettings>) => void;
   onUpdatePostProcess: (partial: Partial<PostProcessSettings>) => void;
   onUpdateGreenTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateTeeInnerTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateTeeOuterTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateFringeTurf: (partial: Partial<FringeTurfSettings>) => void;
+  onUpdateRoughGrass: (partial: Partial<RoughGrassSettings>) => void;
+  onUpdateBankMaterial: (partial: Partial<BankMaterialSettings>) => void;
+  onUpdateBunkerSand: (partial: Partial<BunkerSandSettings>) => void;
+  onSetObjectPickMode: (enabled: boolean) => void;
+  onSelectSceneMaterial: (id: string | null) => void;
+  onUpdateSceneMaterial: (id: string, partial: Partial<EditableMaterialParams>) => void;
+  onResetSceneMaterial: (id: string) => void;
+  onExportDevJson: () => string;
   onToggleGreenInspect: () => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
 }
@@ -56,30 +99,101 @@ const MOW_PATTERNS: Array<{ id: GreenMowPattern; label: string }> = [
   { id: 'contour', label: 'Contour' },
 ];
 
+const OBJ_CATEGORIES: Array<'All' | SceneMaterialItem['category']> = [
+  'All',
+  'Trees',
+  'Props',
+  'Environment',
+  'Course',
+  'Player',
+];
+
 export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   lighting,
+  cameraSettings,
   postProcess,
   greenTurf,
   teeInnerTurf,
   teeOuterTurf,
   fringeTurf,
+  roughGrass,
+  bankMaterial,
+  bunkerSand,
+  sceneMaterials,
+  selectedMaterialId,
+  objectPickMode,
   cameraMode,
   windSpeedMs,
   windDirDeg,
   fps,
   onApplyPreset,
   onUpdateLighting,
+  onUpdateCameraSettings,
   onUpdatePostProcess,
   onUpdateGreenTurf,
   onUpdateTeeInnerTurf,
   onUpdateTeeOuterTurf,
   onUpdateFringeTurf,
+  onUpdateRoughGrass,
+  onUpdateBankMaterial,
+  onUpdateBunkerSand,
+  onSetObjectPickMode,
+  onSelectSceneMaterial,
+  onUpdateSceneMaterial,
+  onResetSceneMaterial,
+  onExportDevJson,
   onToggleGreenInspect,
   onUpdateWind,
 }) => {
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<'sky' | 'post' | 'turf'>('sky');
-  const [turfZone, setTurfZone] = useState<'green' | 'tee_inner' | 'tee_outer'>('green');
+  const [tab, setTab] = useState<'sky' | 'post' | 'turf' | 'obj' | 'cam'>('sky');
+  const [turfZone, setTurfZone] = useState<'green' | 'tee_inner' | 'tee_outer' | 'fringe' | 'rough' | 'bank' | 'bunker'>('green');
+  const [objCat, setObjCat] = useState<'All' | SceneMaterialItem['category']>('All');
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [savedJson, setSavedJson] = useState(false);
+
+  // Enforce strict rule: 3D scene items are ONLY selectable while Dev Mode is open AND on the Objects tab!
+  useEffect(() => {
+    if (!open || tab !== 'obj') {
+      if (objectPickMode) onSetObjectPickMode(false);
+    }
+  }, [open, tab, objectPickMode, onSetObjectPickMode]);
+
+  const handleClose = () => {
+    if (objectPickMode) onSetObjectPickMode(false);
+    setOpen(false);
+  };
+
+  const handleCopyJson = async () => {
+    const json = onExportDevJson();
+    try {
+      await navigator.clipboard.writeText(json);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = json;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedJson(true);
+    window.setTimeout(() => setCopiedJson(false), 2200);
+  };
+
+  const handleSaveJsonFile = () => {
+    const json = onExportDevJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'wallace_creek_defaults.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setSavedJson(true);
+    window.setTimeout(() => setSavedJson(false), 2400);
+  };
 
   const activeMown =
     turfZone === 'green' ? greenTurf : turfZone === 'tee_inner' ? teeInnerTurf : teeOuterTurf;
@@ -101,6 +215,11 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
       : turfZone === 'tee_inner'
         ? 'INNER TEE BOX'
         : 'OUTER TEE BOX';
+
+  const filteredMaterials =
+    objCat === 'All' ? sceneMaterials : sceneMaterials.filter((m) => m.category === objCat);
+  const selectedMat =
+    sceneMaterials.find((m) => m.id === selectedMaterialId) ?? filteredMaterials[0] ?? null;
 
   const anyPostOn =
     postProcess.fogEnabled ||
@@ -131,11 +250,14 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
         </div>
 
         <button
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            if (open) handleClose();
+            else setOpen(true);
+          }}
           className={`px-2.5 sm:px-3.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs font-black tracking-wider text-white arcade-text-shadow cursor-pointer transition whitespace-nowrap ${
             open ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
           }`}
-          title="Open Dev Zone — Sky/Sun, Post-FX & Parametric Turf Studio"
+          title="Open Dev Zone Studio — Sky, Post-FX, Turf/Rough/Banks, Objects & Camera"
         >
           <Sliders className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
           <span className="sm:hidden">DEV</span>
@@ -143,71 +265,118 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
         </button>
       </div>
 
+      {/* Active 3D Pick Mode Banner when Dev Mode Object Selection is armed */}
+      {open && objectPickMode && (
+        <div className="fixed top-11 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-3.5 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black tracking-wide shadow-lg border-2 border-slate-900">
+          CLICK ANY 3D TREE, ROCK OR OBJECT TO EDIT ITS MATERIAL
+        </div>
+      )}
+
       {/* Collapsible Floating Live Dev Zone Panel */}
       {open && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="pixel-panel-shell fixed top-14 left-1/2 -translate-x-1/2 sm:left-4 sm:translate-x-0 z-50 pointer-events-auto w-[min(92vw,384px)] max-h-[82dvh] overflow-y-auto rounded-3xl p-4 text-white shadow-2xl"
+          className="pixel-panel-shell fixed top-12 sm:top-14 left-2 sm:left-4 z-50 pointer-events-auto w-[min(94vw,408px)] max-h-[82dvh] overflow-y-auto rounded-3xl p-3.5 sm:p-4 text-white shadow-2xl"
           style={{
-            background: 'linear-gradient(180deg, rgba(24,48,104,0.93) 0%, rgba(13,26,62,0.96) 100%)',
+            background: 'linear-gradient(180deg, rgba(24,48,104,0.94) 0%, rgba(13,26,62,0.97) 100%)',
             border: '2.5px solid #9cc8ff',
             boxShadow: '0 0 0 2.5px #0f1f47, 0 16px 36px rgba(0,0,0,0.62)',
             backdropFilter: 'blur(8px)',
           }}
         >
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-1.5">
               <Sun className="w-4 h-4 text-yellow-300" />
-              <span className="text-sm font-black tracking-wider text-yellow-300 arcade-text-shadow">
+              <span className="text-xs sm:text-sm font-black tracking-wider text-yellow-300 arcade-text-shadow">
                 DEV ZONE STUDIO
               </span>
             </div>
-            <button
-              onClick={() => setOpen(false)}
-              className="p-1 rounded-full bg-slate-900/70 hover:bg-slate-800 text-white cursor-pointer"
-              title="Close Dev Zone"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handleSaveJsonFile}
+                className={`px-2 py-1 rounded-full text-[9.5px] font-black flex items-center gap-1 cursor-pointer transition ${
+                  savedJson ? 'bg-emerald-400 text-slate-950' : 'bg-lime-500 hover:bg-lime-400 text-slate-950'
+                }`}
+                title="Download all Dev Zone tweaks as wallace_creek_defaults.json to save as permanent defaults"
+              >
+                {savedJson ? <Check className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+                {savedJson ? 'SAVED!' : 'SAVE .JSON'}
+              </button>
+              <button
+                onClick={() => void handleCopyJson()}
+                className={`px-2 py-1 rounded-full text-[9.5px] font-black flex items-center gap-1 cursor-pointer transition ${
+                  copiedJson ? 'bg-emerald-400 text-slate-950' : 'bg-sky-600 hover:bg-sky-500 text-white'
+                }`}
+                title="Copy all Dev Zone settings as JSON to clipboard"
+              >
+                {copiedJson ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                {copiedJson ? 'COPIED!' : 'COPY'}
+              </button>
+              <button
+                onClick={handleClose}
+                className="p-1 rounded-full bg-slate-900/70 hover:bg-slate-800 text-white cursor-pointer"
+                title="Close Dev Zone"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          {/* 3-Tab Switcher: Sky & Sun | Post FX | Turf & Green */}
-          <div className="grid grid-cols-3 gap-1.5 mb-3">
+          {/* 5-Tab Switcher: SKY | FX | TURF | OBJ | CAM */}
+          <div className="grid grid-cols-5 gap-1 mb-3">
             <button
               onClick={() => setTab('sky')}
-              className={`py-1.5 px-2 rounded-xl text-[10.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'sky' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
-              <Sun className="w-3.5 h-3.5" />
-              SKY & SUN
+              <Sun className="w-3 h-3 shrink-0" />
+              SKY
             </button>
             <button
               onClick={() => setTab('post')}
-              className={`py-1.5 px-2 rounded-xl text-[10.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'post' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              POST FX {anyPostOn ? '●' : ''}
+              <Sparkles className="w-3 h-3 shrink-0" />
+              FX{anyPostOn ? '●' : ''}
             </button>
             <button
               onClick={() => setTab('turf')}
-              className={`py-1.5 px-2 rounded-xl text-[10.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'turf' ? 'arcade-btn-green' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
-              <Leaf className="w-3.5 h-3.5" />
+              <Leaf className="w-3 h-3 shrink-0" />
               TURF
+            </button>
+            <button
+              onClick={() => setTab('obj')}
+              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+                tab === 'obj' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
+              }`}
+            >
+              <Box className="w-3 h-3 shrink-0" />
+              OBJ
+            </button>
+            <button
+              onClick={() => setTab('cam')}
+              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+                tab === 'cam' ? 'arcade-btn-blue' : 'arcade-pill opacity-85 hover:opacity-100'
+              }`}
+            >
+              <Camera className="w-3 h-3 shrink-0" />
+              CAM
             </button>
           </div>
 
+          {/* ==================== SKY & SUN TAB ==================== */}
           {tab === 'sky' && (
             <>
-              {/* 2K Sourced HDRI Time-of-Day Presets */}
               <div className="mb-3">
                 <div className="text-[10px] font-black tracking-widest text-sky-200 uppercase mb-1.5">
-                  2K TIME-OF-DAY HDRI PRESETS
+                  2K TIME-OF-DAY HDRI PRESETS (AUTO-DRIFT LOOP)
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {TIME_OF_DAY_PRESETS.map((preset) => {
@@ -235,7 +404,6 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 </div>
               </div>
 
-              {/* Live Time-of-Day & Linked Sun/HDRI Sliders */}
               <div className="space-y-2.5 bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 text-[11px] font-bold">
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
@@ -335,9 +503,24 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     className="w-full accent-yellow-400 cursor-pointer"
                   />
                 </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span className="text-sky-200">HDRI Cloud Scale (UV Zoom)</span>
+                    <span>{Math.round((1 / Math.max(0.4, lighting.skyCloudScale)) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.45}
+                    max={1.0}
+                    step={0.02}
+                    value={lighting.skyCloudScale}
+                    onChange={(e) => onUpdateLighting({ skyCloudScale: Number(e.target.value) })}
+                    className="w-full accent-sky-300 cursor-pointer"
+                  />
+                </label>
               </div>
 
-              {/* Live Wind Override */}
               <div className="mt-3 bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 text-[11px] font-bold space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-cyan-300 font-black">
@@ -384,8 +567,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </>
           )}
 
+          {/* ==================== POST FX TAB ==================== */}
           {tab === 'post' && (
-            /* === POST-PROCESSING & ATMOSPHERE CONTROLS (ALL OFF BY DEFAULT, EFFECTIVE RANGES!) === */
             <div className="space-y-2.5 text-[11px] font-bold">
               <div className="flex items-center justify-between px-1 gap-1.5">
                 <span className="text-[10px] font-black tracking-widest text-sky-200 uppercase">
@@ -408,7 +591,6 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       })
                     }
                     className="px-2 py-0.5 rounded-full bg-amber-600/90 hover:bg-amber-500 text-[10px] font-black cursor-pointer"
-                    title="Enable synchronized Fog + Bloom + Lens Flare + Vignette"
                   >
                     CINEMATIC
                   </button>
@@ -421,7 +603,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 </div>
               </div>
 
-              {/* 1. Atmospheric Alpine Fog (Synced with Sky Horizon, Clouds & Water!) */}
+              {/* Fog */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-black text-sky-200">Atmospheric Alpine Fog</span>
@@ -438,7 +620,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   <>
                     <label className="block">
                       <div className="flex justify-between mb-0.5">
-                        <span>Fog Density (Mist Depth)</span>
+                        <span>Fog Density</span>
                         <span>{(postProcess.fogDensity * 1000).toFixed(1)}</span>
                       </div>
                       <input
@@ -485,7 +667,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 )}
               </div>
 
-              {/* 2. Glow Bloom */}
+              {/* Bloom */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-black text-yellow-300">HDR Glow Bloom</span>
@@ -532,7 +714,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     </label>
                     <label className="block">
                       <div className="flex justify-between mb-0.5">
-                        <span>Bloom Spread (Kernel)</span>
+                        <span>Bloom Kernel</span>
                         <span>{Math.round(postProcess.bloomKernel)}px</span>
                       </div>
                       <input
@@ -549,7 +731,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 )}
               </div>
 
-              {/* 3. Sun Lens Flare + Solar Corona */}
+              {/* Sun Lens Flare */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-black text-amber-300">Sun Lens Flare & Corona</span>
@@ -584,7 +766,6 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       <button
                         onClick={() => onUpdateLighting({ sunAzimuthDeg: 196, sunElevationDeg: 21 })}
                         className="px-2 py-0.5 rounded-full bg-amber-700/80 hover:bg-amber-600 text-white font-black cursor-pointer shrink-0"
-                        title="Point Sun into clear sky above the valley peaks to preview Lens Flare"
                       >
                         FRAME SUN
                       </button>
@@ -593,25 +774,21 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 )}
               </div>
 
-              {/* 4. Vignette */}
-              <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-purple-200">Cinematic Vignette</span>
-                  <button
-                    onClick={() => onUpdatePostProcess({ vignetteEnabled: !postProcess.vignetteEnabled })}
-                    className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
-                      postProcess.vignetteEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {postProcess.vignetteEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-                {postProcess.vignetteEnabled && (
-                  <label className="block">
-                    <div className="flex justify-between mb-0.5">
-                      <span>Vignette Weight</span>
-                      <span>{postProcess.vignetteWeight.toFixed(1)}</span>
-                    </div>
+              {/* Vignette, Chromatic, Grain, Sharpen */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="bg-slate-950/45 rounded-2xl p-2.5 border border-sky-300/30 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-purple-200 text-[10px]">Vignette</span>
+                    <button
+                      onClick={() => onUpdatePostProcess({ vignetteEnabled: !postProcess.vignetteEnabled })}
+                      className={`px-2 py-0.5 rounded-full text-[9px] font-black cursor-pointer ${
+                        postProcess.vignetteEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {postProcess.vignetteEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                  {postProcess.vignetteEnabled && (
                     <input
                       type="range"
                       min={0.5}
@@ -621,29 +798,22 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       onChange={(e) => onUpdatePostProcess({ vignetteWeight: Number(e.target.value) })}
                       className="w-full accent-purple-400 cursor-pointer"
                     />
-                  </label>
-                )}
-              </div>
-
-              {/* 5. Chromatic Aberration */}
-              <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-cyan-200">Chromatic Aberration</span>
-                  <button
-                    onClick={() => onUpdatePostProcess({ chromaticEnabled: !postProcess.chromaticEnabled })}
-                    className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
-                      postProcess.chromaticEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {postProcess.chromaticEnabled ? 'ON' : 'OFF'}
-                  </button>
+                  )}
                 </div>
-                {postProcess.chromaticEnabled && (
-                  <label className="block">
-                    <div className="flex justify-between mb-0.5">
-                      <span>Aberration Amount</span>
-                      <span>{Math.round(postProcess.chromaticAmount)}</span>
-                    </div>
+
+                <div className="bg-slate-950/45 rounded-2xl p-2.5 border border-sky-300/30 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-cyan-200 text-[10px]">Chromatic</span>
+                    <button
+                      onClick={() => onUpdatePostProcess({ chromaticEnabled: !postProcess.chromaticEnabled })}
+                      className={`px-2 py-0.5 rounded-full text-[9px] font-black cursor-pointer ${
+                        postProcess.chromaticEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {postProcess.chromaticEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                  {postProcess.chromaticEnabled && (
                     <input
                       type="range"
                       min={10}
@@ -653,29 +823,22 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       onChange={(e) => onUpdatePostProcess({ chromaticAmount: Number(e.target.value) })}
                       className="w-full accent-cyan-400 cursor-pointer"
                     />
-                  </label>
-                )}
-              </div>
-
-              {/* 6. Film Grain */}
-              <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-slate-200">Film Grain</span>
-                  <button
-                    onClick={() => onUpdatePostProcess({ grainEnabled: !postProcess.grainEnabled })}
-                    className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
-                      postProcess.grainEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {postProcess.grainEnabled ? 'ON' : 'OFF'}
-                  </button>
+                  )}
                 </div>
-                {postProcess.grainEnabled && (
-                  <label className="block">
-                    <div className="flex justify-between mb-0.5">
-                      <span>Grain Intensity</span>
-                      <span>{Math.round(postProcess.grainIntensity)}</span>
-                    </div>
+
+                <div className="bg-slate-950/45 rounded-2xl p-2.5 border border-sky-300/30 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-slate-200 text-[10px]">Film Grain</span>
+                    <button
+                      onClick={() => onUpdatePostProcess({ grainEnabled: !postProcess.grainEnabled })}
+                      className={`px-2 py-0.5 rounded-full text-[9px] font-black cursor-pointer ${
+                        postProcess.grainEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {postProcess.grainEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                  {postProcess.grainEnabled && (
                     <input
                       type="range"
                       min={4}
@@ -685,29 +848,22 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       onChange={(e) => onUpdatePostProcess({ grainIntensity: Number(e.target.value) })}
                       className="w-full accent-slate-300 cursor-pointer"
                     />
-                  </label>
-                )}
-              </div>
-
-              {/* 7. Crisp Edge Sharpen */}
-              <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-emerald-300">Edge Sharpen</span>
-                  <button
-                    onClick={() => onUpdatePostProcess({ sharpenEnabled: !postProcess.sharpenEnabled })}
-                    className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
-                      postProcess.sharpenEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {postProcess.sharpenEnabled ? 'ON' : 'OFF'}
-                  </button>
+                  )}
                 </div>
-                {postProcess.sharpenEnabled && (
-                  <label className="block">
-                    <div className="flex justify-between mb-0.5">
-                      <span>Sharpness</span>
-                      <span>{postProcess.sharpenAmount.toFixed(2)}</span>
-                    </div>
+
+                <div className="bg-slate-950/45 rounded-2xl p-2.5 border border-sky-300/30 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-emerald-300 text-[10px]">Sharpen</span>
+                    <button
+                      onClick={() => onUpdatePostProcess({ sharpenEnabled: !postProcess.sharpenEnabled })}
+                      className={`px-2 py-0.5 rounded-full text-[9px] font-black cursor-pointer ${
+                        postProcess.sharpenEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {postProcess.sharpenEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                  {postProcess.sharpenEnabled && (
                     <input
                       type="range"
                       min={0.1}
@@ -717,11 +873,11 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                       onChange={(e) => onUpdatePostProcess({ sharpenAmount: Number(e.target.value) })}
                       className="w-full accent-emerald-400 cursor-pointer"
                     />
-                  </label>
-                )}
+                  )}
+                </div>
               </div>
 
-              {/* 8. Complete Pixel Art Style Shader (3D World + Pixel-Art UI Mode!) */}
+              {/* Pixel Art Mode */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-fuchsia-300/40 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-black text-fuchsia-300">Pixel Art Mode (World + UI)</span>
@@ -787,10 +943,9 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </div>
           )}
 
+          {/* ==================== TURF, ROUGH & CREEK BANK STUDIO TAB ==================== */}
           {tab === 'turf' && (
-            /* === PARAMETRIC MOWN PUTTING GREEN + REALISTIC FINE GRASS FRINGE PBR === */
             <div className="space-y-3 text-[11px] font-bold">
-              {/* Quick Close-Up Green & Fringe Inspector Camera */}
               <button
                 onClick={onToggleGreenInspect}
                 className={`w-full py-2 px-3 rounded-xl text-[11px] font-black flex items-center justify-center gap-2 cursor-pointer text-white arcade-text-shadow ${
@@ -798,22 +953,26 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 }`}
               >
                 <Eye className="w-4 h-4" />
-                {cameraMode === 'green_inspect' ? 'BACK TO SHOT VIEW' : 'INSPECT GREEN & FRINGE CLOSE-UP'}
+                {cameraMode === 'green_inspect' ? 'BACK TO SHOT VIEW' : 'INSPECT GREEN, BANK & WATER'}
               </button>
 
-              {/* Surface Zone Selector: Putting Green | Inner Tee | Outer Tee */}
-              <div className="grid grid-cols-3 gap-1">
+              {/* 7-Zone Parametric Surface Selector */}
+              <div className="grid grid-cols-4 gap-1">
                 {(
                   [
                     { id: 'green', label: 'GREEN' },
-                    { id: 'tee_inner', label: 'INNER TEE' },
-                    { id: 'tee_outer', label: 'OUTER TEE' },
+                    { id: 'tee_inner', label: 'IN TEE' },
+                    { id: 'tee_outer', label: 'OUT TEE' },
+                    { id: 'fringe', label: 'FRINGE' },
+                    { id: 'rough', label: 'ROUGH' },
+                    { id: 'bank', label: 'BANK' },
+                    { id: 'bunker', label: 'BUNKER' },
                   ] as const
                 ).map((z) => (
                   <button
                     key={z.id}
                     onClick={() => setTurfZone(z.id)}
-                    className={`py-1.5 rounded-xl text-[10px] font-black cursor-pointer transition ${
+                    className={`py-1.5 rounded-xl text-[9.5px] font-black cursor-pointer transition ${
                       turfZone === z.id
                         ? 'bg-lime-400 text-slate-950 shadow'
                         : 'bg-slate-800/85 text-slate-200 hover:bg-slate-700'
@@ -824,316 +983,1174 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 ))}
               </div>
 
-              {/* Parametric Mown Turf Presets */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[10px] font-black tracking-widest text-lime-300 uppercase">
-                    PARAMETRIC MOWN · {activeZoneLabel}
-                  </span>
-                  <button
-                    onClick={() => updateActiveMown({ ...activeMownDefault })}
-                    className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
-                  >
-                    RESET
-                  </button>
+              {(turfZone === 'green' || turfZone === 'tee_inner' || turfZone === 'tee_outer') && (
+                <>
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] font-black tracking-widest text-lime-300 uppercase">
+                        PARAMETRIC MOWN · {activeZoneLabel}
+                      </span>
+                      <button
+                        onClick={() => updateActiveMown({ ...activeMownDefault })}
+                        className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                      >
+                        RESET
+                      </button>
+                    </div>
+                    {turfZone === 'green' && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {GREEN_TURF_PRESETS.map((p) => (
+                          <button
+                            key={p.id}
+                            onClick={() => onUpdateGreenTurf({ ...p.settings })}
+                            className="arcade-pill px-2.5 py-1.5 rounded-xl text-[10.5px] font-black text-lime-100 hover:brightness-115 cursor-pointer text-left arcade-text-shadow"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950/45 rounded-2xl p-3 border border-lime-300/30 space-y-2.5">
+                    <div className="grid grid-cols-4 gap-1">
+                      {MOW_PATTERNS.map((pat) => (
+                        <button
+                          key={pat.id}
+                          onClick={() => updateActiveMown({ pattern: pat.id })}
+                          className={`py-1 rounded-lg text-[10px] font-black cursor-pointer transition ${
+                            activeMown.pattern === pat.id
+                              ? 'bg-lime-500 text-slate-950'
+                              : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+                          }`}
+                        >
+                          {pat.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Stripe Width</span>
+                        <span>{activeMown.stripeWidthM.toFixed(2)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.6}
+                        max={4.0}
+                        step={0.05}
+                        value={activeMown.stripeWidthM}
+                        onChange={(e) => updateActiveMown({ stripeWidthM: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Mow Angle</span>
+                        <span>{Math.round(activeMown.mowAngleDeg)}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={180}
+                        step={1}
+                        value={activeMown.mowAngleDeg}
+                        onChange={(e) => updateActiveMown({ mowAngleDeg: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Stripe Contrast</span>
+                        <span>{Math.round(activeMown.stripeContrast * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={activeMown.stripeContrast}
+                        onChange={(e) => updateActiveMown({ stripeContrast: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Cross-Cut Blend</span>
+                        <span>{Math.round(activeMown.crossCutBlend * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={activeMown.crossCutBlend}
+                        onChange={(e) => updateActiveMown({ crossCutBlend: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Edge Feather Softness</span>
+                        <span>{activeMown.edgeSoftness.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.02}
+                        max={0.28}
+                        step={0.01}
+                        value={activeMown.edgeSoftness}
+                        onChange={(e) => updateActiveMown({ edgeSoftness: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Fine Blade Micro-Grain</span>
+                        <span>{Math.round(activeMown.bladeGrain * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={activeMown.bladeGrain}
+                        onChange={(e) => updateActiveMown({ bladeGrain: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Mower-Lay Sheen (Normal)</span>
+                        <span>{Math.round(activeMown.sheenNormalStrength * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={activeMown.sheenNormalStrength}
+                        onChange={(e) => updateActiveMown({ sheenNormalStrength: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Surface Roughness (Matte)</span>
+                        <span>{activeMown.roughness.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.75}
+                        max={1.0}
+                        step={0.01}
+                        value={activeMown.roughness}
+                        onChange={(e) => updateActiveMown({ roughness: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <label
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer flex-1 justify-between"
+                      >
+                        <span className="text-[10px] font-black">Light</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[9px] font-mono uppercase text-lime-200">{activeMown.lightHex}</span>
+                          <input
+                            type="color"
+                            value={activeMown.lightHex}
+                            onInput={(e) => updateActiveMown({ lightHex: (e.target as HTMLInputElement).value })}
+                            onChange={(e) => updateActiveMown({ lightHex: e.target.value })}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </div>
+                      </label>
+                      <label
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer flex-1 justify-between"
+                      >
+                        <span className="text-[10px] font-black">Dark</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[9px] font-mono uppercase text-emerald-200">{activeMown.darkHex}</span>
+                          <input
+                            type="color"
+                            value={activeMown.darkHex}
+                            onInput={(e) => updateActiveMown({ darkHex: (e.target as HTMLInputElement).value })}
+                            onChange={(e) => updateActiveMown({ darkHex: e.target.value })}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {turfZone === 'fringe' && (
+                <div className="bg-slate-950/45 rounded-2xl p-3 border border-emerald-300/35 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black tracking-widest text-emerald-300 uppercase">
+                      FRINGE SHORT GRASS PBR (1K)
+                    </span>
+                    <button
+                      onClick={() => onUpdateFringeTurf({ ...DEFAULT_FRINGE_TURF })}
+                      className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                    >
+                      RESET
+                    </button>
+                  </div>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Grass Blade Scale</span>
+                      <span>{fringeTurf.tileMeters.toFixed(2)} m</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={3.5}
+                      step={0.05}
+                      value={fringeTurf.tileMeters}
+                      onChange={(e) => onUpdateFringeTurf({ tileMeters: Number(e.target.value) })}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Normal Depth</span>
+                      <span>{fringeTurf.normalStrength.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.0}
+                      step={0.05}
+                      value={fringeTurf.normalStrength}
+                      onChange={(e) => onUpdateFringeTurf({ normalStrength: Number(e.target.value) })}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Fringe Roughness (Matte)</span>
+                      <span>{fringeTurf.roughness.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.75}
+                      max={1.0}
+                      step={0.01}
+                      value={fringeTurf.roughness}
+                      onChange={(e) => onUpdateFringeTurf({ roughness: Number(e.target.value) })}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Blade Crevice AO</span>
+                      <span>{Math.round(fringeTurf.aoStrength * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.02}
+                      value={fringeTurf.aoStrength}
+                      onChange={(e) => onUpdateFringeTurf({ aoStrength: Number(e.target.value) })}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between pt-0.5">
+                    <span className="text-[10px] font-black">Collar Tint</span>
+                    <label
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer"
+                    >
+                      <span className="text-[9px] font-mono uppercase text-emerald-200">{fringeTurf.tintHex}</span>
+                      <input
+                        type="color"
+                        value={fringeTurf.tintHex}
+                        onInput={(e) => onUpdateFringeTurf({ tintHex: (e.target as HTMLInputElement).value })}
+                        onChange={(e) => onUpdateFringeTurf({ tintHex: e.target.value })}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </label>
+                  </div>
                 </div>
-                {turfZone === 'green' && (
+              )}
+
+              {/* STYLIZED THICK ROUGH GRASS PBR + PRESETS */}
+              {turfZone === 'rough' && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black tracking-widest text-lime-300 uppercase">
+                      STYLIZED THICK ROUGH GRASS PRESETS
+                    </span>
+                    <button
+                      onClick={() => onUpdateRoughGrass({ ...DEFAULT_ROUGH_GRASS })}
+                      className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                    >
+                      RESET
+                    </button>
+                  </div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {GREEN_TURF_PRESETS.map((p) => (
+                    {ROUGH_GRASS_PRESETS.map((p) => (
                       <button
                         key={p.id}
-                        onClick={() => onUpdateGreenTurf({ ...p.settings })}
-                        className="arcade-pill px-2.5 py-1.5 rounded-xl text-[10.5px] font-black text-lime-100 hover:brightness-115 cursor-pointer text-left arcade-text-shadow"
+                        onClick={() => onUpdateRoughGrass({ ...p.settings })}
+                        className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black cursor-pointer text-left arcade-text-shadow ${
+                          roughGrass.style === p.id ? 'arcade-btn-green text-white' : 'arcade-pill text-lime-100'
+                        }`}
                       >
                         {p.label}
                       </button>
                     ))}
                   </div>
-                )}
+
+                  <div className="bg-slate-950/45 rounded-2xl p-3 border border-lime-300/35 space-y-2.5">
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Grass Tuft Scale</span>
+                        <span>{roughGrass.tuftScaleM.toFixed(2)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={2.2}
+                        step={0.05}
+                        value={roughGrass.tuftScaleM}
+                        onChange={(e) => onUpdateRoughGrass({ tuftScaleM: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Blade Density</span>
+                        <span>{Math.round(roughGrass.bladeDensity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={roughGrass.bladeDensity}
+                        onChange={(e) => onUpdateRoughGrass({ bladeDensity: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Thickness / Grass Depth</span>
+                        <span>{Math.round(roughGrass.thicknessDepth * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={roughGrass.thicknessDepth}
+                        onChange={(e) => onUpdateRoughGrass({ thicknessDepth: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Wind Breeze Wave</span>
+                        <span>{Math.round(roughGrass.windSwayStrength * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={roughGrass.windSwayStrength}
+                        onChange={(e) => onUpdateRoughGrass({ windSwayStrength: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Meadow Patch Variation</span>
+                        <span>{Math.round(roughGrass.patchVariation * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={roughGrass.patchVariation}
+                        onChange={(e) => onUpdateRoughGrass({ patchVariation: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Roughness (Matte)</span>
+                        <span>{roughGrass.roughness.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.8}
+                        max={1.0}
+                        step={0.01}
+                        value={roughGrass.roughness}
+                        onChange={(e) => onUpdateRoughGrass({ roughness: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      {(
+                        [
+                          { key: 'tipHex', label: 'Tips' },
+                          { key: 'baseHex', label: 'Base' },
+                          { key: 'accentHex', label: 'Wild' },
+                        ] as const
+                      ).map((c) => (
+                        <label
+                          key={c.key}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex flex-col items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                        >
+                          <span className="text-[9.5px] font-black">{c.label}</span>
+                          <input
+                            type="color"
+                            value={roughGrass[c.key]}
+                            onInput={(e) => onUpdateRoughGrass({ [c.key]: (e.target as HTMLInputElement).value })}
+                            onChange={(e) => onUpdateRoughGrass({ [c.key]: e.target.value })}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className="w-full h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* PARAMETRIC STYLIZED CREEK BANK PBR + PRESETS */}
+              {turfZone === 'bank' && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black tracking-widest text-amber-300 uppercase">
+                      PARAMETRIC CREEK BANK PBR PRESETS
+                    </span>
+                    <button
+                      onClick={() => onUpdateBankMaterial({ ...DEFAULT_BANK_MATERIAL })}
+                      className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                    >
+                      RESET
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {BANK_MATERIAL_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        onClick={() => onUpdateBankMaterial({ ...p.settings })}
+                        className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black cursor-pointer text-left arcade-text-shadow ${
+                          bankMaterial.style === p.id ? 'arcade-btn-gold text-white' : 'arcade-pill text-amber-100'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="bg-slate-950/45 rounded-2xl p-3 border border-amber-300/35 space-y-2.5">
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Strata / Pebble Scale</span>
+                        <span>{bankMaterial.strataScale.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={4.0}
+                        step={0.05}
+                        value={bankMaterial.strataScale}
+                        onChange={(e) => onUpdateBankMaterial({ strataScale: Number(e.target.value) })}
+                        className="w-full accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Soil & Pebble Grain</span>
+                        <span>{Math.round(bankMaterial.grainDetail * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={bankMaterial.grainDetail}
+                        onChange={(e) => onUpdateBankMaterial({ grainDetail: Number(e.target.value) })}
+                        className="w-full accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Wet Shoreline Height</span>
+                        <span>{bankMaterial.wetlineHeightM.toFixed(2)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={1.8}
+                        step={0.05}
+                        value={bankMaterial.wetlineHeightM}
+                        onChange={(e) => onUpdateBankMaterial({ wetlineHeightM: Number(e.target.value) })}
+                        className="w-full accent-cyan-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Wet Waterline Darken</span>
+                        <span>{Math.round(bankMaterial.wetnessDarken * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={bankMaterial.wetnessDarken}
+                        onChange={(e) => onUpdateBankMaterial({ wetnessDarken: Number(e.target.value) })}
+                        className="w-full accent-cyan-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Top Moss / Grass Lip</span>
+                        <span>{Math.round(bankMaterial.mossBlend * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={bankMaterial.mossBlend}
+                        onChange={(e) => onUpdateBankMaterial({ mossBlend: Number(e.target.value) })}
+                        className="w-full accent-lime-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Earth Roughness</span>
+                        <span>{bankMaterial.roughness.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.7}
+                        max={1.0}
+                        step={0.01}
+                        value={bankMaterial.roughness}
+                        onChange={(e) => onUpdateBankMaterial({ roughness: Number(e.target.value) })}
+                        className="w-full accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      {(
+                        [
+                          { key: 'topHex', label: 'Upper Clay' },
+                          { key: 'deepHex', label: 'Deep Soil' },
+                          { key: 'mossHex', label: 'Moss Lip' },
+                        ] as const
+                      ).map((c) => (
+                        <label
+                          key={c.key}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex flex-col items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                        >
+                          <span className="text-[9.5px] font-black">{c.label}</span>
+                          <input
+                            type="color"
+                            value={bankMaterial[c.key]}
+                            onInput={(e) => onUpdateBankMaterial({ [c.key]: (e.target as HTMLInputElement).value })}
+                            onChange={(e) => onUpdateBankMaterial({ [c.key]: e.target.value })}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className="w-full h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* PARAMETRIC STYLIZED BUNKER SAND PBR + PRESETS */}
+              {turfZone === 'bunker' && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black tracking-widest text-yellow-200 uppercase">
+                      STYLIZED BUNKER SAND PBR PRESETS
+                    </span>
+                    <button
+                      onClick={() => onUpdateBunkerSand({ ...DEFAULT_BUNKER_SAND })}
+                      className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                    >
+                      RESET
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {BUNKER_SAND_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        onClick={() => onUpdateBunkerSand({ ...p.settings })}
+                        className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black cursor-pointer text-left arcade-text-shadow ${
+                          bunkerSand.style === p.id ? 'arcade-btn-gold text-white' : 'arcade-pill text-yellow-100'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="bg-slate-950/45 rounded-2xl p-3 border border-yellow-200/35 space-y-2.5">
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Rake Line Width</span>
+                        <span>{bunkerSand.rakeWidthM.toFixed(2)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.18}
+                        max={1.6}
+                        step={0.02}
+                        value={bunkerSand.rakeWidthM}
+                        onChange={(e) => onUpdateBunkerSand({ rakeWidthM: Number(e.target.value) })}
+                        className="w-full accent-yellow-300 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Rake Direction Angle</span>
+                        <span>{Math.round(bunkerSand.rakeAngleDeg)}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={180}
+                        step={1}
+                        value={bunkerSand.rakeAngleDeg}
+                        onChange={(e) => onUpdateBunkerSand({ rakeAngleDeg: Number(e.target.value) })}
+                        className="w-full accent-yellow-300 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Rake Groove Depth</span>
+                        <span>{Math.round(bunkerSand.rakeDepth * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={bunkerSand.rakeDepth}
+                        onChange={(e) => onUpdateBunkerSand({ rakeDepth: Number(e.target.value) })}
+                        className="w-full accent-yellow-300 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Sand Grain & Sparkle</span>
+                        <span>{Math.round(bunkerSand.sandGrain * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={bunkerSand.sandGrain}
+                        onChange={(e) => onUpdateBunkerSand({ sandGrain: Number(e.target.value) })}
+                        className="w-full accent-yellow-300 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Sculpted Dune Ripples</span>
+                        <span>{Math.round(bunkerSand.duneWaves * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={bunkerSand.duneWaves}
+                        onChange={(e) => onUpdateBunkerSand({ duneWaves: Number(e.target.value) })}
+                        className="w-full accent-yellow-300 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Sand Roughness (Matte)</span>
+                        <span>{bunkerSand.roughness.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.78}
+                        max={1.0}
+                        step={0.01}
+                        value={bunkerSand.roughness}
+                        onChange={(e) => onUpdateBunkerSand({ roughness: Number(e.target.value) })}
+                        className="w-full accent-yellow-300 cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      {(
+                        [
+                          { key: 'lightHex', label: 'Sun Sand' },
+                          { key: 'shadowHex', label: 'Groove' },
+                          { key: 'accentHex', label: 'Dune' },
+                        ] as const
+                      ).map((c) => (
+                        <label
+                          key={c.key}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex flex-col items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                        >
+                          <span className="text-[9.5px] font-black">{c.label}</span>
+                          <input
+                            type="color"
+                            value={bunkerSand[c.key]}
+                            onInput={(e) => onUpdateBunkerSand({ [c.key]: (e.target as HTMLInputElement).value })}
+                            onChange={(e) => onUpdateBunkerSand({ [c.key]: e.target.value })}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className="w-full h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* ==================== 3D OBJECTS & TREES MATERIAL INSPECTOR TAB (DEV MODE ONLY!) ==================== */}
+          {tab === 'obj' && (
+            <div className="space-y-2.5 text-[11px] font-bold">
+              <button
+                onClick={() => onSetObjectPickMode(!objectPickMode)}
+                className={`w-full py-2 px-3 rounded-xl text-[11px] font-black flex items-center justify-center gap-2 cursor-pointer transition ${
+                  objectPickMode
+                    ? 'bg-amber-400 text-slate-950 ring-2 ring-white shadow-lg'
+                    : 'arcade-pill text-white hover:brightness-110'
+                }`}
+              >
+                <Crosshair className="w-4 h-4" />
+                {objectPickMode ? '3D CLICK PICKER: ON (CLICK ANY TREE/OBJECT)' : 'ENABLE 3D CLICK-TO-SELECT'}
+              </button>
+
+              {/* Category Filter Pills */}
+              <div className="flex flex-wrap gap-1">
+                {OBJ_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    onClick={() => setObjCat(cat)}
+                    className={`px-2 py-1 rounded-lg text-[9.5px] font-black cursor-pointer ${
+                      objCat === cat ? 'bg-yellow-400 text-slate-950' : 'bg-slate-800/85 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
               </div>
 
-              {/* Pattern Selector & Sliders */}
-              <div className="bg-slate-950/45 rounded-2xl p-3 border border-lime-300/30 space-y-2.5">
-                <div className="grid grid-cols-4 gap-1">
-                  {MOW_PATTERNS.map((pat) => (
+              {/* Scrollable Object/Material Catalog */}
+              <div className="max-h-36 overflow-y-auto bg-slate-950/55 rounded-2xl p-1.5 border border-sky-300/25 space-y-1">
+                {filteredMaterials.map((item) => {
+                  const isSel = selectedMat?.id === item.id;
+                  return (
                     <button
-                      key={pat.id}
-                      onClick={() => updateActiveMown({ pattern: pat.id })}
-                      className={`py-1 rounded-lg text-[10px] font-black cursor-pointer transition ${
-                        activeMown.pattern === pat.id
-                          ? 'bg-lime-500 text-slate-950'
-                          : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+                      key={item.id}
+                      onClick={() => onSelectSceneMaterial(item.id)}
+                      className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between text-left cursor-pointer transition ${
+                        isSel
+                          ? 'bg-sky-500/45 border border-sky-300 text-white'
+                          : 'hover:bg-white/10 text-sky-100'
                       }`}
                     >
-                      {pat.label}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-white/60 shrink-0"
+                          style={{ backgroundColor: item.params.albedoHex }}
+                        />
+                        <span className="truncate font-black text-[10.5px]">{item.label}</span>
+                      </div>
+                      <span className="text-[9px] font-bold text-sky-200/80 shrink-0 ml-1">
+                        {item.modified ? '● ' : ''}
+                        {item.meshCount}x
+                      </span>
                     </button>
-                  ))}
-                </div>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Stripe Width</span>
-                    <span>{activeMown.stripeWidthM.toFixed(2)} m</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.8}
-                    max={4.0}
-                    step={0.05}
-                    value={activeMown.stripeWidthM}
-                    onChange={(e) => updateActiveMown({ stripeWidthM: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Mow Angle</span>
-                    <span>{Math.round(activeMown.mowAngleDeg)}°</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={180}
-                    step={1}
-                    value={activeMown.mowAngleDeg}
-                    onChange={(e) => updateActiveMown({ mowAngleDeg: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Stripe Contrast</span>
-                    <span>{Math.round(activeMown.stripeContrast * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={activeMown.stripeContrast}
-                    onChange={(e) => updateActiveMown({ stripeContrast: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Cross-Cut Blend</span>
-                    <span>{Math.round(activeMown.crossCutBlend * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={activeMown.crossCutBlend}
-                    onChange={(e) => updateActiveMown({ crossCutBlend: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Edge Feather Softness</span>
-                    <span>{activeMown.edgeSoftness.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.02}
-                    max={0.28}
-                    step={0.01}
-                    value={activeMown.edgeSoftness}
-                    onChange={(e) => updateActiveMown({ edgeSoftness: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Fine Blade Micro-Grain</span>
-                    <span>{Math.round(activeMown.bladeGrain * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={activeMown.bladeGrain}
-                    onChange={(e) => updateActiveMown({ bladeGrain: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Mower-Lay Sheen (Normal)</span>
-                    <span>{Math.round(activeMown.sheenNormalStrength * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={activeMown.sheenNormalStrength}
-                    onChange={(e) => updateActiveMown({ sheenNormalStrength: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Surface Roughness (Matte)</span>
-                    <span>{activeMown.roughness.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.75}
-                    max={1.0}
-                    step={0.01}
-                    value={activeMown.roughness}
-                    onChange={(e) => updateActiveMown({ roughness: Number(e.target.value) })}
-                    className="w-full accent-lime-400 cursor-pointer"
-                  />
-                </label>
-
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <label
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer flex-1 justify-between"
-                  >
-                    <span className="text-[10px] font-black">Light</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[9px] font-mono uppercase text-lime-200">{activeMown.lightHex}</span>
-                      <input
-                        type="color"
-                        value={activeMown.lightHex}
-                        onInput={(e) => updateActiveMown({ lightHex: (e.target as HTMLInputElement).value })}
-                        onChange={(e) => updateActiveMown({ lightHex: e.target.value })}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
-                      />
-                    </div>
-                  </label>
-                  <label
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer flex-1 justify-between"
-                  >
-                    <span className="text-[10px] font-black">Dark</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[9px] font-mono uppercase text-emerald-200">{activeMown.darkHex}</span>
-                      <input
-                        type="color"
-                        value={activeMown.darkHex}
-                        onInput={(e) => updateActiveMown({ darkHex: (e.target as HTMLInputElement).value })}
-                        onChange={(e) => updateActiveMown({ darkHex: e.target.value })}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
-                      />
-                    </div>
-                  </label>
-                </div>
+                  );
+                })}
               </div>
 
-              {/* Realistic Fine/Short Grass Fringe PBR Textures */}
-              <div className="bg-slate-950/45 rounded-2xl p-3 border border-emerald-300/35 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-black tracking-widest text-emerald-300 uppercase">
-                    FRINGE SHORT GRASS PBR (1K)
-                  </span>
-                  <button
-                    onClick={() => onUpdateFringeTurf({ ...DEFAULT_FRINGE_TURF })}
-                    className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
-                  >
-                    RESET
-                  </button>
+              {/* Live PBR Editor for Selected Object Material */}
+              {selectedMat && (
+                <div className="bg-slate-950/45 rounded-2xl p-3 border border-yellow-300/35 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-black text-yellow-300 truncate">
+                      {selectedMat.label}
+                    </span>
+                    <button
+                      onClick={() => onResetSceneMaterial(selectedMat.id)}
+                      className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer shrink-0"
+                    >
+                      RESET
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                    >
+                      <span className="text-[10px] font-black">Color</span>
+                      <div className="flex items-center gap-1">
+                        <span className="text-[9px] font-mono uppercase">{selectedMat.params.albedoHex}</span>
+                        <input
+                          type="color"
+                          value={selectedMat.params.albedoHex}
+                          onInput={(e) =>
+                            onUpdateSceneMaterial(selectedMat.id, { albedoHex: (e.target as HTMLInputElement).value })
+                          }
+                          onChange={(e) =>
+                            onUpdateSceneMaterial(selectedMat.id, { albedoHex: e.target.value })
+                          }
+                          onPointerDown={(e) => e.stopPropagation()}
+                          className="w-6 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                        />
+                      </div>
+                    </label>
+
+                    <label
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                    >
+                      <span className="text-[10px] font-black">Emissive</span>
+                      <div className="flex items-center gap-1">
+                        <span className="text-[9px] font-mono uppercase">{selectedMat.params.emissiveHex}</span>
+                        <input
+                          type="color"
+                          value={selectedMat.params.emissiveHex}
+                          onInput={(e) =>
+                            onUpdateSceneMaterial(selectedMat.id, { emissiveHex: (e.target as HTMLInputElement).value })
+                          }
+                          onChange={(e) =>
+                            onUpdateSceneMaterial(selectedMat.id, { emissiveHex: e.target.value })
+                          }
+                          onPointerDown={(e) => e.stopPropagation()}
+                          className="w-6 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                        />
+                      </div>
+                    </label>
+                  </div>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Roughness</span>
+                      <span>{selectedMat.params.roughness.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.02}
+                      max={1.0}
+                      step={0.02}
+                      value={selectedMat.params.roughness}
+                      onChange={(e) =>
+                        onUpdateSceneMaterial(selectedMat.id, { roughness: Number(e.target.value) })
+                      }
+                      className="w-full accent-yellow-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Metallic</span>
+                      <span>{selectedMat.params.metallic.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.02}
+                      value={selectedMat.params.metallic}
+                      onChange={(e) =>
+                        onUpdateSceneMaterial(selectedMat.id, { metallic: Number(e.target.value) })
+                      }
+                      className="w-full accent-yellow-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Specular Intensity</span>
+                      <span>{selectedMat.params.specularIntensity.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={selectedMat.params.specularIntensity}
+                      onChange={(e) =>
+                        onUpdateSceneMaterial(selectedMat.id, { specularIntensity: Number(e.target.value) })
+                      }
+                      className="w-full accent-yellow-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>HDRI Reflection Intensity</span>
+                      <span>{selectedMat.params.environmentIntensity.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.2}
+                      step={0.05}
+                      value={selectedMat.params.environmentIntensity}
+                      onChange={(e) =>
+                        onUpdateSceneMaterial(selectedMat.id, { environmentIntensity: Number(e.target.value) })
+                      }
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Clearcoat Gloss</span>
+                      <span>{selectedMat.params.clearCoatIntensity.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      value={selectedMat.params.clearCoatIntensity}
+                      onChange={(e) =>
+                        onUpdateSceneMaterial(selectedMat.id, { clearCoatIntensity: Number(e.target.value) })
+                      }
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>Emissive Strength</span>
+                      <span>{selectedMat.params.emissiveIntensity.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.5}
+                      step={0.05}
+                      value={selectedMat.params.emissiveIntensity}
+                      onChange={(e) =>
+                        onUpdateSceneMaterial(selectedMat.id, { emissiveIntensity: Number(e.target.value) })
+                      }
+                      className="w-full accent-amber-400 cursor-pointer"
+                    />
+                  </label>
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== SHOT & PUTTING CAMERA SETTINGS TAB ==================== */}
+          {tab === 'cam' && (
+            <div className="space-y-3 text-[11px] font-bold">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black tracking-widest text-cyan-300 uppercase">
+                  SHOT & PUTTING CAMERAS
+                </span>
+                <button
+                  onClick={() => onUpdateCameraSettings({ ...DEFAULT_CAMERA_SETTINGS })}
+                  className="px-2.5 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                >
+                  RESET DEFAULT
+                </button>
+              </div>
+
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-cyan-300/35 space-y-2.5">
+                <div className="text-[10px] font-black text-yellow-300 uppercase">
+                  TEE / FAIRWAY / APPROACH SHOT CAM
+                </div>
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Distance Behind Ball</span>
+                    <span>{cameraSettings.shotBackDist.toFixed(1)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5.0}
+                    max={16.0}
+                    step={0.2}
+                    value={cameraSettings.shotBackDist}
+                    onChange={(e) => onUpdateCameraSettings({ shotBackDist: Number(e.target.value) })}
+                    className="w-full accent-cyan-400 cursor-pointer"
+                  />
+                </label>
 
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
-                    <span>Grass Blade Scale</span>
-                    <span>{fringeTurf.tileMeters.toFixed(2)} m</span>
+                    <span>Camera Height</span>
+                    <span>{cameraSettings.shotHeightM.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.2}
+                    max={7.0}
+                    step={0.1}
+                    value={cameraSettings.shotHeightM}
+                    onChange={(e) => onUpdateCameraSettings({ shotHeightM: Number(e.target.value) })}
+                    className="w-full accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Side Offset</span>
+                    <span>{cameraSettings.shotSideOffsetM.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-3.0}
+                    max={3.0}
+                    step={0.05}
+                    value={cameraSettings.shotSideOffsetM}
+                    onChange={(e) => onUpdateCameraSettings({ shotSideOffsetM: Number(e.target.value) })}
+                    className="w-full accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Look Pitch (Lower = Player Higher)</span>
+                    <span>{cameraSettings.shotTargetY.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-6.0}
+                    max={4.0}
+                    step={0.1}
+                    value={cameraSettings.shotTargetY}
+                    onChange={(e) => onUpdateCameraSettings({ shotTargetY: Number(e.target.value) })}
+                    className="w-full accent-yellow-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Field of View (FOV)</span>
+                    <span>{Math.round(cameraSettings.fovDeg)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={34}
+                    max={68}
+                    step={1}
+                    value={cameraSettings.fovDeg}
+                    onChange={(e) => onUpdateCameraSettings({ fovDeg: Number(e.target.value) })}
+                    className="w-full accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-lime-300/35 space-y-2.5">
+                <div className="text-[10px] font-black text-lime-300 uppercase">
+                  GREEN PUTTING CAMERA
+                </div>
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Putt Distance Behind</span>
+                    <span>{cameraSettings.puttBackDist.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.5}
+                    max={8.0}
+                    step={0.1}
+                    value={cameraSettings.puttBackDist}
+                    onChange={(e) => onUpdateCameraSettings({ puttBackDist: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Putt Camera Height</span>
+                    <span>{cameraSettings.puttHeightM.toFixed(2)} m</span>
                   </div>
                   <input
                     type="range"
                     min={0.6}
-                    max={3.5}
+                    max={4.0}
                     step={0.05}
-                    value={fringeTurf.tileMeters}
-                    onChange={(e) => onUpdateFringeTurf({ tileMeters: Number(e.target.value) })}
-                    className="w-full accent-emerald-400 cursor-pointer"
+                    value={cameraSettings.puttHeightM}
+                    onChange={(e) => onUpdateCameraSettings({ puttHeightM: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
 
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
-                    <span>Normal Depth</span>
-                    <span>{fringeTurf.normalStrength.toFixed(2)}</span>
+                    <span>Putt Look Pitch</span>
+                    <span>{cameraSettings.puttTargetY.toFixed(2)} m</span>
                   </div>
                   <input
                     type="range"
-                    min={0}
+                    min={-3.0}
                     max={2.0}
                     step={0.05}
-                    value={fringeTurf.normalStrength}
-                    onChange={(e) => onUpdateFringeTurf({ normalStrength: Number(e.target.value) })}
-                    className="w-full accent-emerald-400 cursor-pointer"
+                    value={cameraSettings.puttTargetY}
+                    onChange={(e) => onUpdateCameraSettings({ puttTargetY: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Fringe Roughness (Matte)</span>
-                    <span>{fringeTurf.roughness.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.75}
-                    max={1.0}
-                    step={0.01}
-                    value={fringeTurf.roughness}
-                    onChange={(e) => onUpdateFringeTurf({ roughness: Number(e.target.value) })}
-                    className="w-full accent-emerald-400 cursor-pointer"
-                  />
-                </label>
-
-                <label className="block">
-                  <div className="flex justify-between mb-0.5">
-                    <span>Blade Crevice AO</span>
-                    <span>{Math.round(fringeTurf.aoStrength * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1.0}
-                    step={0.02}
-                    value={fringeTurf.aoStrength}
-                    onChange={(e) => onUpdateFringeTurf({ aoStrength: Number(e.target.value) })}
-                    className="w-full accent-emerald-400 cursor-pointer"
-                  />
-                </label>
-
-                <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-[10px] font-black">Collar Tint</span>
-                  <label
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer"
-                  >
-                    <span className="text-[9px] font-mono uppercase text-emerald-200">{fringeTurf.tintHex}</span>
-                    <input
-                      type="color"
-                      value={fringeTurf.tintHex}
-                      onInput={(e) => onUpdateFringeTurf({ tintHex: (e.target as HTMLInputElement).value })}
-                      onChange={(e) => onUpdateFringeTurf({ tintHex: e.target.value })}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
-                    />
-                  </label>
-                </div>
               </div>
             </div>
           )}

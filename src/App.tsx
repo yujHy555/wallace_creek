@@ -3,18 +3,27 @@ import { GameHud } from './components/GameHud';
 import { PGA_TOUR_CLUBS } from './golf/clubs';
 import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
 import { GamepadPollController, type GamepadStatusInfo } from './golf/gamepadController';
+import type { EditableMaterialParams } from './golf/sceneMaterialInspector';
 import {
+  DEFAULT_BANK_MATERIAL,
+  DEFAULT_BUNKER_SAND,
   DEFAULT_FRINGE_TURF,
   DEFAULT_GREEN_TURF,
+  DEFAULT_ROUGH_GRASS,
   DEFAULT_TEE_INNER_TURF,
   DEFAULT_TEE_OUTER_TURF,
+  type BankMaterialSettings,
+  type BunkerSandSettings,
   type FringeTurfSettings,
   type GreenTurfSettings,
+  type RoughGrassSettings,
 } from './golf/turfMaterials';
 import {
+  DEFAULT_CAMERA_SETTINGS,
   DEFAULT_POST_PROCESS,
   TIME_OF_DAY_PRESETS,
   WallaceCreekEngine,
+  type CameraSettings,
   type GameHudSnapshot,
   type HdriPresetId,
   type LightingSettings,
@@ -38,6 +47,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   club: PGA_TOUR_CLUBS[10],
   shotShape: 'standard',
   launchHeightDeltaDeg: 0,
+  actualLaunchDeg: PGA_TOUR_CLUBS[10].launchDeg,
   userBackspin01: 0,
   backspinEligible: true,
   backspinWindowActive: false,
@@ -58,11 +68,18 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   ballGridVisible: false,
   muted: false,
   lighting: { ...TIME_OF_DAY_PRESETS[1].settings },
+  cameraSettings: { ...DEFAULT_CAMERA_SETTINGS },
   postProcess: { ...DEFAULT_POST_PROCESS },
   greenTurf: { ...DEFAULT_GREEN_TURF },
   teeInnerTurf: { ...DEFAULT_TEE_INNER_TURF },
   teeOuterTurf: { ...DEFAULT_TEE_OUTER_TURF },
   fringeTurf: { ...DEFAULT_FRINGE_TURF },
+  roughGrass: { ...DEFAULT_ROUGH_GRASS },
+  bankMaterial: { ...DEFAULT_BANK_MATERIAL },
+  bunkerSand: { ...DEFAULT_BUNKER_SAND },
+  sceneMaterials: [],
+  selectedMaterialId: null,
+  objectPickMode: false,
   minimap: null,
   ballXZ: { x: 0, z: 0 },
   aimDirXZ: { x: 0, z: -1 },
@@ -108,6 +125,13 @@ export function App() {
       } else {
         if (el.requestFullscreen) await el.requestFullscreen();
         else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+        // Auto-lock landscape orientation on mobile phones when entering fullscreen!
+        try {
+          const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+          if (orient?.lock) await orient.lock('landscape');
+        } catch {
+          // Browsers without orientation lock support gracefully rely on the Rotate Phone prompt
+        }
       }
     } catch {
       // Gracefully ignore if browser restricts fullscreen
@@ -156,16 +180,16 @@ export function App() {
         gamepadCtrl.poll(eng, phaseRef.current);
         const fine = heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight') ? 0.35 : 1.0;
         if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
-          eng.adjustAimDeg(-0.45 * fine, true);
+          eng.adjustAimDeg(-0.2 * fine, true);
         }
         if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) {
-          eng.adjustAimDeg(0.45 * fine, true);
+          eng.adjustAimDeg(0.2 * fine, true);
         }
         if (heldKeys.has('ArrowUp') || heldKeys.has('KeyW')) {
-          eng.adjustLaunchHeightDeg(0.22 * fine, true);
+          eng.adjustLaunchHeightDeg(0.09 * fine, true);
         }
         if (heldKeys.has('ArrowDown') || heldKeys.has('KeyS')) {
-          eng.adjustLaunchHeightDeg(-0.22 * fine, true);
+          eng.adjustLaunchHeightDeg(-0.09 * fine, true);
         }
       }
       aimRaf = window.requestAnimationFrame(tickAimKeys);
@@ -193,9 +217,9 @@ export function App() {
       } else if (e.code === 'KeyE' && !e.repeat) {
         eng.cycleClub(1);
       } else if ((e.code === 'KeyW' || e.code === 'ArrowUp') && !e.repeat) {
-        eng.adjustLaunchHeightDeg(1.8, false);
+        eng.adjustLaunchHeightDeg(0.5, false);
       } else if ((e.code === 'KeyS' || e.code === 'ArrowDown') && !e.repeat) {
-        eng.adjustLaunchHeightDeg(-1.8, false);
+        eng.adjustLaunchHeightDeg(-0.5, false);
       } else if ((e.code === 'KeyC' || e.code === 'Tab') && !e.repeat) {
         e.preventDefault();
         eng.toggleCameraScout();
@@ -277,11 +301,22 @@ export function App() {
         onToggleMute={() => engineRef.current?.toggleMute()}
         onApplyPreset={(id: HdriPresetId) => void engineRef.current?.applyTimeOfDayPreset(id)}
         onUpdateLighting={(p: Partial<LightingSettings>) => engineRef.current?.updateLighting(p)}
+        onUpdateCameraSettings={(p: Partial<CameraSettings>) => engineRef.current?.updateCameraSettings(p)}
         onUpdatePostProcess={(p: Partial<PostProcessSettings>) => engineRef.current?.updatePostProcess(p)}
         onUpdateGreenTurf={(p: Partial<GreenTurfSettings>) => engineRef.current?.updateGreenTurf(p)}
         onUpdateTeeInnerTurf={(p: Partial<GreenTurfSettings>) => engineRef.current?.updateTeeInnerTurf(p)}
         onUpdateTeeOuterTurf={(p: Partial<GreenTurfSettings>) => engineRef.current?.updateTeeOuterTurf(p)}
         onUpdateFringeTurf={(p: Partial<FringeTurfSettings>) => engineRef.current?.updateFringeTurf(p)}
+        onUpdateRoughGrass={(p: Partial<RoughGrassSettings>) => engineRef.current?.updateRoughGrass(p)}
+        onUpdateBankMaterial={(p: Partial<BankMaterialSettings>) => engineRef.current?.updateBankMaterial(p)}
+        onUpdateBunkerSand={(p: Partial<BunkerSandSettings>) => engineRef.current?.updateBunkerSand(p)}
+        onSetObjectPickMode={(en: boolean) => engineRef.current?.setObjectPickMode(en)}
+        onSelectSceneMaterial={(id: string | null) => engineRef.current?.selectSceneMaterial(id)}
+        onUpdateSceneMaterial={(id: string, p: Partial<EditableMaterialParams>) =>
+          engineRef.current?.updateSceneMaterial(id, p)
+        }
+        onResetSceneMaterial={(id: string) => engineRef.current?.resetSceneMaterial(id)}
+        onExportDevJson={() => engineRef.current?.exportDevSettingsJson() ?? '{}'}
         onToggleGreenInspect={() => engineRef.current?.toggleGreenInspect()}
         onUpdateWind={(spd, dir) => engineRef.current?.setWind(spd, dir)}
         onRandomizeWind={() => engineRef.current?.randomizeWind(true)}

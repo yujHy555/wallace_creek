@@ -61,14 +61,11 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
       ? (club.totalM * Math.pow(Math.max(0.05, activePower), 1.38)).toFixed(1)
       : Math.round(club.carryM * Math.pow(Math.max(0.05, activePower), 0.92));
 
-  let ctaLabel = 'TAP TO SWING!';
-  if (phase === 'setup_club') ctaLabel = `STEP 1: CHOOSE CLUB (${club.label} · ${club.category === 'putter' ? 'PUTT' : `${club.carryM} M`})`;
-  else if (phase === 'setup_direction') ctaLabel = 'STEP 2: SET DIRECTION ARROW (DRAG / ◀ ▶)';
-  else if (phase === 'setup_height') {
-    const hVal = snap.launchHeightDeltaDeg;
-    const hLabel = hVal >= 2 ? 'HIGH LOFT' : hVal <= -2 ? 'LOW PUNCH' : 'STANDARD';
-    ctaLabel = `STEP 3: SET HEIGHT ARROW (${hLabel} ${hVal >= 0 ? `+${hVal.toFixed(1)}` : hVal.toFixed(1)}°)`;
-  } else if (phase === 'backswing') ctaLabel = `LOCK POWER! (${Math.round(activePower * 100)}% · ${estDistM} M)`;
+  let ctaLabel =
+    club.category === 'putter'
+      ? 'TAP OR SPACE TO PUTT!'
+      : `TAP OR SPACE TO SWING! · LOFT ${snap.actualLaunchDeg}°`;
+  if (phase === 'backswing') ctaLabel = `LOCK POWER! (${Math.round(activePower * 100)}% · ${estDistM} M)`;
   else if (phase === 'accuracy') ctaLabel = 'HIT GREEN SWEET SPOT!';
   else if (phase === 'flight' || phase === 'downswing') {
     ctaLabel =
@@ -79,13 +76,11 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
     ctaLabel = 'TAP OR SPACE TO PLAY!';
   }
 
-  const isSetupLocked = phase === 'setup_club' || phase === 'setup_direction' || phase === 'setup_height';
-
   return (
     <div className="flex flex-col items-center select-none pointer-events-auto w-full">
       {lastShotQuality && (phase === 'downswing' || phase === 'flight' || phase === 'settling') && (
         <div
-          className="mb-0.5 px-3.5 py-0.5 rounded-full text-xs sm:text-sm font-black tracking-wider uppercase arcade-text-shadow animate-bounce"
+          className="mb-1 px-4 py-1 rounded-full text-sm sm:text-base font-black tracking-wider uppercase arcade-text-shadow animate-bounce"
           style={{
             background: 'linear-gradient(180deg, rgba(20,42,96,0.92), rgba(10,22,52,0.92))',
             border: '2px solid #5eead4',
@@ -100,17 +95,15 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
         </div>
       )}
 
-      {/* Smiling Glowing Arcade 3-Click Swing Arc */}
+      {/* Large Prominent Smiling Glowing Arcade 3-Click Swing Arc */}
       <div
         onClick={onSwingClick}
-        className={`relative cursor-pointer w-full transition-opacity duration-200 ${
-          isSetupLocked ? 'opacity-70' : 'opacity-100'
-        }`}
+        className="relative cursor-pointer w-full opacity-100"
         style={{
-          maxWidth: compact ? 310 : 410,
-          aspectRatio: '420 / 118',
+          maxWidth: compact ? 420 : 580,
+          aspectRatio: '420 / 122',
         }}
-        title={isSetupLocked ? 'Complete Club -> Direction -> Height setup, then 3-Click Swing!' : 'Tap or press Space for 3-Click Swing'}
+        title="Tap or press Space for 3-Click Swing"
       >
         <svg viewBox="0 0 420 124" className="w-full h-full overflow-visible">
           <defs>

@@ -17,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Smartphone,
   Sun,
   Volume2,
   VolumeX,
@@ -25,9 +26,17 @@ import {
 } from 'lucide-react';
 import { SURFACE_PHYSICS, WALLACE_CREEK_COURSE } from '../golf/courseManifest';
 import type { GamepadStatusInfo } from '../golf/gamepadController';
-import type { FringeTurfSettings, GreenTurfSettings } from '../golf/turfMaterials';
+import type { EditableMaterialParams } from '../golf/sceneMaterialInspector';
+import type {
+  BankMaterialSettings,
+  BunkerSandSettings,
+  FringeTurfSettings,
+  GreenTurfSettings,
+  RoughGrassSettings,
+} from '../golf/turfMaterials';
 import {
   TIME_OF_DAY_PRESETS,
+  type CameraSettings,
   type GameHudSnapshot,
   type HdriPresetId,
   type LightingSettings,
@@ -66,11 +75,20 @@ interface GameHudProps {
   onToggleMute: () => void;
   onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
+  onUpdateCameraSettings: (partial: Partial<CameraSettings>) => void;
   onUpdatePostProcess: (partial: Partial<PostProcessSettings>) => void;
   onUpdateGreenTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateTeeInnerTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateTeeOuterTurf: (partial: Partial<GreenTurfSettings>) => void;
   onUpdateFringeTurf: (partial: Partial<FringeTurfSettings>) => void;
+  onUpdateRoughGrass: (partial: Partial<RoughGrassSettings>) => void;
+  onUpdateBankMaterial: (partial: Partial<BankMaterialSettings>) => void;
+  onUpdateBunkerSand: (partial: Partial<BunkerSandSettings>) => void;
+  onSetObjectPickMode: (enabled: boolean) => void;
+  onSelectSceneMaterial: (id: string | null) => void;
+  onUpdateSceneMaterial: (id: string, partial: Partial<EditableMaterialParams>) => void;
+  onResetSceneMaterial: (id: string) => void;
+  onExportDevJson: () => string;
   onToggleGreenInspect: () => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
   onRandomizeWind: () => void;
@@ -139,11 +157,20 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onApplyPreset,
   onUpdateLighting,
+  onUpdateCameraSettings,
   onUpdatePostProcess,
   onUpdateGreenTurf,
   onUpdateTeeInnerTurf,
   onUpdateTeeOuterTurf,
   onUpdateFringeTurf,
+  onUpdateRoughGrass,
+  onUpdateBankMaterial,
+  onUpdateBunkerSand,
+  onSetObjectPickMode,
+  onSelectSceneMaterial,
+  onUpdateSceneMaterial,
+  onResetSceneMaterial,
+  onExportDevJson,
   onToggleGreenInspect,
   onUpdateWind,
   onRandomizeWind,
@@ -167,7 +194,6 @@ export const GameHud: React.FC<GameHudProps> = ({
     lieLabel,
     club,
     shotShape,
-    launchHeightDeltaDeg,
     userBackspin01,
     backspinEligible,
     backspinWindowActive,
@@ -176,112 +202,111 @@ export const GameHud: React.FC<GameHudProps> = ({
     ballGridVisible,
     muted,
     lighting,
+    cameraSettings,
     postProcess,
     greenTurf,
     teeInnerTurf,
     teeOuterTurf,
     fringeTurf,
+    roughGrass,
+    bankMaterial,
+    bunkerSand,
+    sceneMaterials,
+    selectedMaterialId,
+    objectPickMode,
     windSpeedMs,
     windDirDeg,
     banner,
     scoreLabel,
     fps,
   } = snap;
+  void onSetSetupStep;
 
   const lieColor = SURFACE_PHYSICS[lie]?.colorHex ?? '#6bd12e';
   const swingBtnLabel =
-    phase === 'setup_club'
-      ? 'SET CLUB'
-      : phase === 'setup_direction'
-        ? 'SET AIM'
-        : phase === 'setup_height'
-          ? 'SET HEIGHT'
-          : phase === 'backswing'
-            ? 'POWER!'
-            : phase === 'accuracy'
-              ? 'IMPACT!'
-              : phase === 'flyover'
-                ? 'PLAY!'
-                : 'SWING!';
+    phase === 'backswing'
+      ? 'POWER!'
+      : phase === 'accuracy'
+        ? 'IMPACT!'
+        : phase === 'flyover'
+          ? 'PLAY!'
+          : club.category === 'putter'
+            ? 'PUTT!'
+            : 'SWING!';
 
-  const handleHighClick = () => onAdjustLaunchHeightDeg(2.2);
-  const handleLowClick = () => onAdjustLaunchHeightDeg(-2.2);
+  const handleHighClick = () => onAdjustLaunchHeightDeg(0.5);
+  const handleLowClick = () => onAdjustLaunchHeightDeg(-0.5);
   const handleCycleShotShape = () => {
-    if (phase === 'setup_height') {
-      onAdjustLaunchHeightDeg(launchHeightDeltaDeg >= 4.5 ? -9.5 : 2.0);
-      return;
-    }
     const next = shotShape === 'standard' ? 'high' : shotShape === 'high' ? 'low' : 'standard';
     onSetShotShape(next);
   };
 
-  const isSetupBarVisible =
-    phase === 'setup_club' || phase === 'setup_direction' || phase === 'setup_height' || phase === 'aiming';
-  const isPutter = club.category === 'putter';
-
-  const renderSetupStepper = (compactMode: boolean) => {
-    if (!isSetupBarVisible) return null;
-    const steps: Array<{ id: 'setup_club' | 'setup_direction' | 'setup_height' | 'aiming'; num: string; label: string }> = isPutter
-      ? [
-          { id: 'setup_club', num: '1', label: 'CLUB' },
-          { id: 'setup_direction', num: '2', label: 'AIM' },
-          { id: 'aiming', num: '3', label: 'PUTT' },
-        ]
-      : [
-          { id: 'setup_club', num: '1', label: 'CLUB' },
-          { id: 'setup_direction', num: '2', label: 'AIM' },
-          { id: 'setup_height', num: '3', label: 'HEIGHT' },
-          { id: 'aiming', num: '4', label: 'SWING' },
-        ];
-    const activeIdx = steps.findIndex((s) => s.id === phase);
-    return (
-      <div className={`flex items-center justify-center gap-1.5 pointer-events-auto ${compactMode ? 'mb-0.5' : 'mb-1'}`}>
-        {steps.map((st, idx) => {
-          const isActive = st.id === phase;
-          const isDone = idx < activeIdx;
-          return (
-            <button
-              key={st.id}
-              onClick={() => onSetSetupStep(st.id)}
-              className={`${
-                compactMode ? 'px-2.5 py-1 text-[11px]' : 'px-4 py-1.5 text-sm'
-              } rounded-xl font-black tracking-wide transition cursor-pointer text-white arcade-text-shadow ${
-                isActive
-                  ? 'arcade-btn-gold scale-105'
-                  : isDone
-                    ? 'arcade-btn-green opacity-95'
-                    : 'arcade-pill opacity-85 hover:opacity-100'
-              }`}
-            >
-              {st.num}. {st.label}
-            </button>
-          );
-        })}
-      </div>
-    );
-  };
-
   return (
     <>
+      {/* === MANDATORY MOBILE LANDSCAPE ORIENTATION GATE === */}
+      {vp.isMobilePortrait && phase !== 'loading' && (
+        <div className="fixed inset-0 z-[75] pointer-events-auto flex flex-col items-center justify-center bg-gradient-to-b from-sky-950 via-blue-950 to-slate-950 text-white p-6 text-center">
+          <img
+            src="/assets/ui/wallace-logo.png"
+            alt="Wallace Creek Golf"
+            className="w-[min(68vw,280px)] mb-6 drop-shadow-[0_10px_22px_rgba(0,0,0,0.65)]"
+          />
+          <div className="w-20 h-20 rounded-3xl arcade-pill flex items-center justify-center mb-5 shadow-2xl">
+            <Smartphone className="w-11 h-11 text-yellow-300 animate-pulse -rotate-90 transition-transform" />
+          </div>
+          <h2 className="text-2xl font-black tracking-wide text-yellow-300 arcade-text-shadow mb-2">
+            ROTATE TO LANDSCAPE
+          </h2>
+          <p className="text-sm font-bold text-sky-100 max-w-xs mb-6 leading-relaxed">
+            Turn your phone sideways to play Wallace Creek Golf in crisp widescreen landscape mode.
+          </p>
+          {fullscreenSupported && (
+            <button
+              onClick={onToggleFullscreen}
+              className="arcade-btn-green px-6 py-3 rounded-2xl text-base font-black text-white arcade-text-shadow flex items-center gap-2 cursor-pointer"
+            >
+              <Maximize2 className="w-5 h-5" />
+              FULLSCREEN LANDSCAPE
+            </button>
+          )}
+        </div>
+      )}
+
       {/* === ALWAYS-ON FPS + COLLAPSIBLE LIVE DEV ZONE PANEL === */}
       <DevZonePanel
         lighting={lighting}
+        cameraSettings={cameraSettings}
         postProcess={postProcess}
         greenTurf={greenTurf}
         teeInnerTurf={teeInnerTurf}
         teeOuterTurf={teeOuterTurf}
         fringeTurf={fringeTurf}
+        roughGrass={roughGrass}
+        bankMaterial={bankMaterial}
+        bunkerSand={bunkerSand}
+        sceneMaterials={sceneMaterials}
+        selectedMaterialId={selectedMaterialId}
+        objectPickMode={objectPickMode}
         cameraMode={cameraMode}
         windSpeedMs={windSpeedMs}
         windDirDeg={windDirDeg}
         fps={fps}
         onApplyPreset={onApplyPreset}
         onUpdateLighting={onUpdateLighting}
+        onUpdateCameraSettings={onUpdateCameraSettings}
         onUpdatePostProcess={onUpdatePostProcess}
         onUpdateGreenTurf={onUpdateGreenTurf}
         onUpdateTeeInnerTurf={onUpdateTeeInnerTurf}
         onUpdateTeeOuterTurf={onUpdateTeeOuterTurf}
         onUpdateFringeTurf={onUpdateFringeTurf}
+        onUpdateRoughGrass={onUpdateRoughGrass}
+        onUpdateBankMaterial={onUpdateBankMaterial}
+        onUpdateBunkerSand={onUpdateBunkerSand}
+        onSetObjectPickMode={onSetObjectPickMode}
+        onSelectSceneMaterial={onSelectSceneMaterial}
+        onUpdateSceneMaterial={onUpdateSceneMaterial}
+        onResetSceneMaterial={onResetSceneMaterial}
+        onExportDevJson={onExportDevJson}
         onToggleGreenInspect={onToggleGreenInspect}
         onUpdateWind={onUpdateWind}
       />
@@ -433,52 +458,47 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </div>
 
                   {!vp.isMobilePortrait && (
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex items-center gap-1.5">
                       <button
                         onClick={onToggleFlyover}
-                        className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition text-white arcade-text-shadow ${
+                        className={`p-2 rounded-xl cursor-pointer transition text-white ${
                           phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
                         }`}
-                        title={phase === 'flyover' ? 'Cancel Flythrough & Return to Shot (V)' : 'Watch Hole Flythrough (V)'}
+                        title={phase === 'flyover' ? 'Cancel Flythrough (V)' : 'Hole Flythrough (V)'}
                       >
                         <Plane className="w-4 h-4" />
-                        {!vp.isShortLandscape && (phase === 'flyover' ? 'STOP FLY' : 'FLYTHROUGH')}
                       </button>
                       <button
                         onClick={onToggleGreenGrid}
-                        className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition text-white arcade-text-shadow ${
+                        className={`p-2 rounded-xl cursor-pointer transition text-white ${
                           greenGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
                         }`}
-                        title="Show / Hide 3D Green Grid Lines (G)"
+                        title="Toggle 3D Green Grid (G)"
                       >
                         <Grid3X3 className="w-4 h-4" />
-                        {!vp.isShortLandscape && 'GRID'}
                       </button>
                       <button
                         onClick={onToggleBallGrid}
-                        className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition text-white arcade-text-shadow ${
+                        className={`p-2 rounded-xl cursor-pointer transition text-white ${
                           ballGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
                         }`}
-                        title="Show / Hide Green Break Balls & Ball Ring (B)"
+                        title="Toggle Ball Grid / Break Beads (B)"
                       >
                         <CircleDot className="w-4 h-4" />
-                        {!vp.isShortLandscape && 'BALL GRID'}
                       </button>
                       <button
                         onClick={onMulligan}
-                        className="arcade-pill px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer text-white arcade-text-shadow hover:brightness-110"
-                        title="Mulligan / Re-hit from previous lie (R)"
+                        className="arcade-pill p-2 rounded-xl cursor-pointer text-white hover:brightness-110"
+                        title="Mulligan / Re-hit (R)"
                       >
                         <RotateCcw className="w-4 h-4" />
-                        {!vp.isShortLandscape && 'MULLIGAN'}
                       </button>
                       <button
                         onClick={onResetHole}
-                        className="arcade-pill px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer text-white arcade-text-shadow hover:brightness-110"
-                        title="Restart Hole 1 from Tee with fresh wind"
+                        className="arcade-pill p-2 rounded-xl cursor-pointer text-white hover:brightness-110"
+                        title="Restart Hole 1"
                       >
                         <RefreshCw className="w-4 h-4 text-yellow-300" />
-                        {!vp.isShortLandscape && 'RESTART'}
                       </button>
                       <button
                         onClick={onToggleFullscreen}
@@ -640,263 +660,197 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* ==================== BOTTOM HUD: ADAPTIVE BY DEVICE ==================== */}
-          {vp.isMobilePortrait ? (
-            /* ---------- MOBILE PORTRAIT ERGONOMIC THUMB DOCK ---------- */
-            <div className="flex flex-col items-center gap-1.5 w-full pointer-events-auto">
-              {renderSetupStepper(true)}
-              <SwingMeter snap={snap} compact onSwingClick={onSwingClick} />
-
-              {/* Fine Aim Nudgers + Shot/Lie Pill + Shot Loft */}
-              <div className="flex items-center justify-between w-full max-w-[400px] gap-1.5">
-                <button
-                  onClick={() => onAdjustAimDeg(-1.5)}
-                  className="arcade-pill px-3 py-1.5 rounded-xl text-white text-xs font-black flex items-center gap-0.5 cursor-pointer active:scale-95"
-                  title="Aim Left"
-                >
-                  <ChevronLeft className="w-4 h-4 stroke-[3]" />
-                  AIM
-                </button>
-
-                <div className="arcade-pill px-2.5 py-1 rounded-xl flex items-center gap-1.5 text-white text-[11px] font-black">
-                  <span className="text-yellow-300">SHOT {strokeNumber}</span>
-                  <span
-                    className="px-1.5 py-0.5 rounded-full text-[9px] font-black text-slate-950 uppercase"
-                    style={{ backgroundColor: lieColor }}
-                  >
-                    {lieLabel}
-                  </span>
-                </div>
-
-                <button
-                  onClick={handleCycleShotShape}
-                  className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black text-white cursor-pointer border-2 ${
-                    shotShape === 'high'
-                      ? 'arcade-btn-red border-yellow-300'
-                      : shotShape === 'low'
-                        ? 'arcade-btn-blue border-cyan-200'
-                        : 'arcade-pill'
-                  }`}
-                >
-                  {shotShape === 'high' ? '▲ HIGH' : shotShape === 'low' ? '▼ LOW' : '● STD'}
-                </button>
-
-                <button
-                  onClick={() => onAdjustAimDeg(1.5)}
-                  className="arcade-pill px-3 py-1.5 rounded-xl text-white text-xs font-black flex items-center gap-0.5 cursor-pointer active:scale-95"
-                  title="Aim Right"
-                >
-                  AIM
-                  <ChevronRight className="w-4 h-4 stroke-[3]" />
-                </button>
-              </div>
-
-              {/* Primary Thumb Row: Larger Club Switcher + Giant SWING! + Settings Gear */}
-              <div className="flex items-center justify-between w-full max-w-[420px] gap-2">
-                <div className="arcade-pill rounded-2xl px-1.5 py-1.5 flex items-center gap-0.5 text-white flex-1 justify-between min-h-[62px]">
-                  <button onClick={() => onCycleClub(-1)} className="p-2 rounded-xl active:bg-white/20 cursor-pointer">
-                    <ChevronLeft className="w-6 h-6 stroke-[3.2]" />
-                  </button>
-                  <div className="text-center leading-tight px-0.5">
-                    <div className="text-sm font-black arcade-text-shadow">{club.label}</div>
-                    <div className="text-xs font-black text-yellow-300 arcade-text-shadow">
-                      {club.category === 'putter' ? `PUTT · ${club.totalM} M` : `${club.carryM} M CARRY`}
-                    </div>
-                  </div>
-                  <button onClick={() => onCycleClub(1)} className="p-2 rounded-xl active:bg-white/20 cursor-pointer">
-                    <ChevronRight className="w-6 h-6 stroke-[3.2]" />
-                  </button>
-                </div>
-
-                <button
-                  onClick={onSwingClick}
-                  className="arcade-btn-green px-5 h-[62px] rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer min-w-[144px] shrink-0"
-                >
-                  <span className="text-2xl font-black tracking-wider arcade-text-shadow leading-none whitespace-nowrap">
-                    {swingBtnLabel}
-                  </span>
-                </button>
-
-                <button
-                  onClick={() => setSettingsOpen(true)}
-                  className="arcade-pill w-13 h-[62px] rounded-2xl flex items-center justify-center text-white cursor-pointer shadow-lg shrink-0"
-                  title="Settings"
-                >
-                  <Settings className="w-6 h-6" />
-                </button>
-              </div>
-            </div>
-          ) : vp.isShortLandscape ? (
-            /* ---------- MOBILE LANDSCAPE ULTRA-SLEEK BAR ---------- */
+          {/* ==================== BOTTOM HUD: CLEAN DIRECT SWING MODE (ADAPTIVE LANDSCAPE & DESKTOP) ==================== */}
+          {vp.isShortLandscape ? (
+            /* ---------- MOBILE LANDSCAPE CLEAN UNCLUTTERED BAR (BIGGER SWING MECHANIC!) ---------- */
             <div className="flex items-end justify-between gap-2 w-full">
-              <div className="flex flex-col gap-1 pointer-events-auto">
-                <div className="arcade-pill px-2.5 py-1 rounded-xl flex items-center gap-2 text-white text-[11px] font-black">
-                  <span>P1 · S{strokeNumber}</span>
+              <div className="flex flex-col gap-1 pointer-events-auto shrink-0">
+                <div className="arcade-pill px-2.5 py-1 rounded-xl flex items-center gap-1.5 text-white text-[11px] font-black">
+                  <span>S{strokeNumber}</span>
                   <span className="px-1.5 py-0.5 rounded-full text-[9px] text-slate-950" style={{ backgroundColor: lieColor }}>
                     {lieLabel}
                   </span>
                 </div>
-                <div className="arcade-pill rounded-xl px-1.5 py-0.5 flex items-center gap-1 text-white">
+                <div className="arcade-pill rounded-xl px-1.5 py-1 flex items-center gap-1 text-white">
                   <button onClick={() => onCycleClub(-1)} className="p-1 cursor-pointer">
-                    <ChevronLeft className="w-4 h-4 stroke-[3]" />
+                    <ChevronLeft className="w-5 h-5 stroke-[3.2]" />
                   </button>
-                  <div className="text-center leading-tight min-w-[82px]">
-                    <div className="text-[11px] font-black">{club.label}</div>
-                    <div className="text-[9px] text-yellow-300 font-bold">
+                  <div className="text-center leading-tight min-w-[78px]">
+                    <div className="text-xs font-black">{club.label}</div>
+                    <div className="text-[10px] text-yellow-300 font-black">
                       {club.category === 'putter' ? 'PUTT' : `${club.carryM} M`}
                     </div>
                   </div>
                   <button onClick={() => onCycleClub(1)} className="p-1 cursor-pointer">
-                    <ChevronRight className="w-4 h-4 stroke-[3]" />
+                    <ChevronRight className="w-5 h-5 stroke-[3.2]" />
                   </button>
                 </div>
               </div>
 
-              <div className="max-w-[290px] flex-1 flex flex-col items-center">
-                {renderSetupStepper(true)}
-                <SwingMeter snap={snap} compact onSwingClick={onSwingClick} />
+              {/* Larger Prominent Center-Bottom Swing Mechanic + Tactile Aim Nudgers */}
+              <div className="flex-1 flex items-end justify-center gap-1.5 max-w-[460px] pointer-events-auto">
+                <button
+                  onClick={() => onAdjustAimDeg(-0.5)}
+                  className="arcade-pill w-10 h-11 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95 shrink-0"
+                  title="Fine Aim Left (-0.5°)"
+                >
+                  <ChevronLeft className="w-6 h-6 stroke-[3.4]" />
+                </button>
+                <div className="flex-1 max-w-[380px]">
+                  <SwingMeter snap={snap} compact onSwingClick={onSwingClick} />
+                </div>
+                <button
+                  onClick={() => onAdjustAimDeg(0.5)}
+                  className="arcade-pill w-10 h-11 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95 shrink-0"
+                  title="Fine Aim Right (+0.5°)"
+                >
+                  <ChevronRight className="w-6 h-6 stroke-[3.4]" />
+                </button>
               </div>
 
-              <div className="flex items-center gap-1.5 pointer-events-auto">
+              <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
                 <button
                   onClick={handleCycleShotShape}
-                  className={`w-10 h-12 rounded-xl text-[10px] font-black text-white cursor-pointer flex flex-col items-center justify-center ${
+                  className={`w-11 h-14 rounded-xl text-[10px] font-black text-white cursor-pointer flex flex-col items-center justify-center ${
                     shotShape === 'high' ? 'arcade-btn-red' : shotShape === 'low' ? 'arcade-btn-blue' : 'arcade-pill'
                   }`}
+                  title="Cycle Shot Loft"
                 >
                   {shotShape === 'high' ? '▲' : shotShape === 'low' ? '▼' : '●'}
-                  <span>{shotShape === 'high' ? 'HI' : shotShape === 'low' ? 'LO' : 'STD'}</span>
+                  <span>{snap.actualLaunchDeg}°</span>
                 </button>
                 <button
                   onClick={onSwingClick}
-                  className="arcade-btn-green px-5 h-12 rounded-2xl text-xl font-black text-white arcade-text-shadow cursor-pointer min-w-[112px]"
+                  className="arcade-btn-green px-5 h-14 rounded-2xl text-2xl font-black text-white arcade-text-shadow cursor-pointer min-w-[126px]"
                 >
                   {swingBtnLabel}
                 </button>
                 <button
                   onClick={() => setSettingsOpen(true)}
-                  className="arcade-pill w-11 h-12 rounded-2xl flex items-center justify-center text-white cursor-pointer"
+                  className="arcade-pill w-11 h-14 rounded-2xl flex items-center justify-center text-white cursor-pointer"
+                  title="Settings"
                 >
                   <Settings className="w-5 h-5" />
                 </button>
               </div>
             </div>
           ) : (
-            /* ---------- DESKTOP / TABLET CLEAN REFERENCE HUD ---------- */
+            /* ---------- DESKTOP / TABLET CLEAN DIRECT-SWING HUD (LARGE CENTER SWING MECHANIC!) ---------- */
             <div className="flex items-end justify-between gap-2 w-full">
-              {/* BOTTOM-LEFT: Large Bold P1: WALLACE Card with inset Club Pill */}
-              <div className="arcade-card rounded-2xl p-3 flex items-center gap-3.5 pointer-events-auto min-w-[274px] lg:min-w-[304px]">
-                <div className="flex flex-col items-center gap-1 shrink-0">
-                  <div
-                    className="w-16 h-16 lg:w-20 lg:h-20 rounded-xl overflow-hidden bg-gradient-to-b from-sky-200 to-sky-400"
-                    style={{ border: '3px solid #142754' }}
-                  >
-                    <img
-                      src="/assets/ui/player-avatar.png"
-                      alt="Player 1 Wallace"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
+              {/* BOTTOM-LEFT: Clean P1: WALLACE Card */}
+              <div className="arcade-card rounded-2xl p-2.5 flex items-center gap-3 pointer-events-auto min-w-[238px] lg:min-w-[266px] shrink-0">
+                <div
+                  className="w-14 h-14 lg:w-16 lg:h-16 rounded-xl overflow-hidden bg-gradient-to-b from-sky-200 to-sky-400 shrink-0"
+                  style={{ border: '3px solid #142754' }}
+                >
+                  <img
+                    src="/assets/ui/player-avatar.png"
+                    alt="Player 1 Wallace"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
 
                 <div className="flex flex-col flex-1 leading-tight text-white">
-                  <div className="text-lg lg:text-xl font-black tracking-wide arcade-text-shadow">
+                  <div className="text-base lg:text-lg font-black tracking-wide arcade-text-shadow">
                     P1: WALLACE
                   </div>
-                  <div className="flex items-center gap-2 mt-1">
-                    <span className="text-sm lg:text-base font-black text-yellow-300 arcade-text-shadow">
+                  <div className="flex items-center gap-1.5 mt-1">
+                    <span className="text-xs lg:text-sm font-black text-yellow-300 arcade-text-shadow">
                       SHOT {strokeNumber}
                     </span>
                     <span
-                      className="px-2.5 py-0.5 rounded-full text-xs font-black text-slate-950 uppercase tracking-wider"
+                      className="px-2 py-0.5 rounded-full text-[11px] font-black text-slate-950 uppercase tracking-wider"
                       style={{ backgroundColor: lieColor }}
                     >
                       {lieLabel}
                     </span>
                   </div>
-                  {/* Dark-blue inset club pill inside player card matching reference */}
-                  <div className="mt-2 px-3 py-1.5 rounded-xl bg-[#1d3670]/90 border border-[#0f204a] text-center shadow-inner">
-                    <div className="text-sm font-black tracking-wide text-white arcade-text-shadow">
+                  <div className="mt-1.5 px-2.5 py-1 rounded-xl bg-[#1d3670]/90 border border-[#0f204a] text-center shadow-inner">
+                    <div className="text-xs lg:text-sm font-black tracking-wide text-white arcade-text-shadow">
                       {club.label} · {club.category === 'putter' ? 'PUTT' : `${club.carryM} M`}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* BOTTOM-CENTER: Larger Guided 4-Step Setup Pills + Clean Smiling Curved 3-Click Swing Meter */}
-              <div className="flex-1 flex flex-col items-center max-w-[490px]">
-                {renderSetupStepper(false)}
-                <SwingMeter snap={snap} onSwingClick={onSwingClick} />
+              {/* BOTTOM-CENTER: MUCH BIGGER 3-Click Swing Arc + Bold Flanking Aim Nudgers (NO 1-4 Stepper Clutter!) */}
+              <div className="flex-1 flex items-end justify-center gap-2.5 max-w-[660px] pointer-events-auto">
+                <button
+                  onClick={() => onAdjustAimDeg(-0.5)}
+                  className="arcade-pill w-13 h-13 mb-6 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
+                  title="Fine Aim Left -0.5° (A / ◀)"
+                >
+                  <ChevronLeft className="w-8 h-8 stroke-[3.6]" />
+                </button>
+                <div className="flex-1 max-w-[560px]">
+                  <SwingMeter snap={snap} onSwingClick={onSwingClick} />
+                </div>
+                <button
+                  onClick={() => onAdjustAimDeg(0.5)}
+                  className="arcade-pill w-13 h-13 mb-6 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
+                  title="Fine Aim Right +0.5° (D / ▶)"
+                >
+                  <ChevronRight className="w-8 h-8 stroke-[3.6]" />
+                </button>
               </div>
 
-              {/* BOTTOM-RIGHT: Large, Bold Reference Action Cluster (Crystal-Clear Club Distance!) */}
-              <div className="flex flex-col items-end gap-2.5 pointer-events-auto">
-                {/* Glossy Blue Square Settings Gear neatly aligned above SWING! */}
+              {/* BOTTOM-RIGHT: Large Direct SWING! + Club Picker + Red/Blue Loft Arrows */}
+              <div className="flex flex-col items-end gap-2 pointer-events-auto shrink-0">
                 <button
                   onClick={() => setSettingsOpen(true)}
-                  className="arcade-pill w-14 h-14 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 transition"
-                  title="HDRI Lighting, Wind & Course Settings"
+                  className="arcade-pill w-13 h-13 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 transition"
+                  title="Controls, Lighting & Course Settings"
                 >
-                  <Settings className="w-7 h-7" />
+                  <Settings className="w-6 h-6" />
                 </button>
 
-                <div className="flex items-stretch gap-3">
-                  {/* Large Stacked Red Up / Blue Down Shot Height Buttons */}
-                  <div className="flex flex-col justify-between gap-2.5">
+                <div className="flex items-stretch gap-2.5">
+                  <div className="flex flex-col justify-between gap-2">
                     <button
                       onClick={handleHighClick}
-                      className={`arcade-btn-red w-18 h-[74px] rounded-2xl flex items-center justify-center text-white cursor-pointer transition ${
+                      className={`arcade-btn-red w-16 h-[68px] rounded-2xl flex items-center justify-center text-white cursor-pointer transition ${
                         shotShape === 'high' ? 'ring-3 ring-yellow-300 scale-105' : 'opacity-95 hover:brightness-110'
                       }`}
                       title="Raise Launch Height / High Loft (W / Up)"
                     >
-                      <ChevronUp className="w-11 h-11 stroke-[3.8]" />
+                      <ChevronUp className="w-10 h-10 stroke-[3.8]" />
                     </button>
                     <button
                       onClick={handleLowClick}
-                      className={`arcade-btn-blue w-18 h-[74px] rounded-2xl flex items-center justify-center text-white cursor-pointer transition ${
+                      className={`arcade-btn-blue w-16 h-[68px] rounded-2xl flex items-center justify-center text-white cursor-pointer transition ${
                         shotShape === 'low' ? 'ring-3 ring-cyan-200 scale-105' : 'opacity-95 hover:brightness-110'
                       }`}
                       title="Lower Launch Height / Low Punch (S / Down)"
                     >
-                      <ChevronDown className="w-11 h-11 stroke-[3.8]" />
+                      <ChevronDown className="w-10 h-10 stroke-[3.8]" />
                     </button>
                   </div>
 
-                  {/* Right Column: Giant Green Action Button + Large High-Visibility < CLUB & DISTANCE > Bar */}
-                  <div className="flex flex-col justify-between gap-2.5">
-                    <div className="arcade-pill p-2 rounded-2xl">
+                  <div className="flex flex-col justify-between gap-2">
+                    <div className="arcade-pill p-1.5 rounded-2xl">
                       <button
                         onClick={onSwingClick}
-                        className={`arcade-btn-green px-10 lg:px-12 h-[80px] rounded-xl flex flex-col items-center justify-center text-white cursor-pointer select-none min-w-[266px] lg:min-w-[300px] ${
-                          phase === 'setup_club' || phase === 'setup_direction' || phase === 'setup_height'
-                            ? 'ring-2 ring-yellow-300'
-                            : ''
-                        }`}
+                        className="arcade-btn-green px-8 lg:px-10 h-[74px] rounded-xl flex flex-col items-center justify-center text-white cursor-pointer select-none min-w-[238px] lg:min-w-[272px]"
                       >
-                        <span className="text-4xl lg:text-[42px] font-black tracking-wider arcade-text-shadow leading-none whitespace-nowrap">
+                        <span className="text-4xl font-black tracking-wider arcade-text-shadow leading-none whitespace-nowrap">
                           {swingBtnLabel}
                         </span>
                       </button>
                     </div>
 
-                    <div
-                      className={`arcade-pill rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2 text-white min-w-[266px] lg:min-w-[300px] ${
-                        phase === 'setup_club' ? 'ring-3 ring-yellow-300' : ''
-                      }`}
-                    >
+                    <div className="arcade-pill rounded-2xl px-2.5 py-2 flex items-center justify-between gap-1.5 text-white min-w-[238px] lg:min-w-[272px]">
                       <button
                         onClick={() => onCycleClub(-1)}
-                        className="p-2 rounded-xl hover:bg-white/15 active:scale-95 cursor-pointer"
+                        className="p-1.5 rounded-xl hover:bg-white/15 active:scale-95 cursor-pointer"
                         title="Longer Club (Q)"
                       >
-                        <ChevronLeft className="w-8 h-8 stroke-[3.6]" />
+                        <ChevronLeft className="w-7 h-7 stroke-[3.6]" />
                       </button>
                       <div className="text-center leading-tight px-1">
-                        <div className="text-xl lg:text-2xl font-black tracking-wide arcade-text-shadow">
+                        <div className="text-lg lg:text-xl font-black tracking-wide arcade-text-shadow">
                           {club.label}
                         </div>
-                        <div className="text-base lg:text-lg font-black text-yellow-300 arcade-text-shadow">
+                        <div className="text-sm lg:text-base font-black text-yellow-300 arcade-text-shadow">
                           {club.category === 'putter'
                             ? `MAX PUTT ${club.totalM} M`
                             : `${club.carryM} M CARRY · ${club.totalM} M`}
@@ -904,10 +858,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </div>
                       <button
                         onClick={() => onCycleClub(1)}
-                        className="p-2 rounded-xl hover:bg-white/15 active:scale-95 cursor-pointer"
+                        className="p-1.5 rounded-xl hover:bg-white/15 active:scale-95 cursor-pointer"
                         title="Shorter Club (E)"
                       >
-                        <ChevronRight className="w-8 h-8 stroke-[3.6]" />
+                        <ChevronRight className="w-7 h-7 stroke-[3.6]" />
                       </button>
                     </div>
                   </div>

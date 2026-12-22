@@ -80,10 +80,10 @@ export class GamepadPollController {
 
     if (phase !== 'flight') {
       if (Math.abs(aimInput) > 0.01) {
-        engine.adjustAimDeg(aimInput * 0.85 * fineMult, true);
+        engine.adjustAimDeg(aimInput * 0.36 * fineMult, true);
       }
       if (Math.abs(heightInput) > 0.01) {
-        engine.adjustLaunchHeightDeg(heightInput * 0.36 * fineMult, true);
+        engine.adjustLaunchHeightDeg(heightInput * 0.15 * fineMult, true);
       }
     }
 
@@ -112,16 +112,10 @@ export class GamepadPollController {
       }
     }
 
-    // B / Circle (Button 1): Step back in shot setup or cancel flyover
+    // B / Circle (Button 1): Cancel flyover
     if (this.justPressed(gp, 1)) {
       if (phase === 'flyover') {
         engine.toggleFlyover();
-      } else if (phase === 'aiming') {
-        engine.setSetupStep('setup_height');
-      } else if (phase === 'setup_height') {
-        engine.setSetupStep('setup_direction');
-      } else if (phase === 'setup_direction') {
-        engine.setSetupStep('setup_club');
       }
     }
 

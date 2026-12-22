@@ -89,6 +89,28 @@ export function createIdleBallState(pos: Vector3, surface: SurfaceType): BallSim
 }
 
 /**
+ * Computes the EXACT real-world initial launch elevation angle (degrees) used 1:1 by BOTH
+ * the aerodynamic ball launch physics AND the straight 3D Height Arrow indicator!
+ */
+export function computeActualLaunchDeg(
+  club: GolfClub,
+  launchHeightDeltaDeg?: number,
+  shotShape: ShotShapeMode = 'standard',
+): number {
+  if (club.category === 'putter') return 0;
+  const rawDelta =
+    launchHeightDeltaDeg !== undefined
+      ? launchHeightDeltaDeg
+      : shotShape === 'high'
+        ? 4.2
+        : shotShape === 'low'
+          ? -3.8
+          : 0;
+  // Authentic PGA tour trajectory window: Lob Wedge (36°) reaches a towering ~51° flop shot at +6 loft!
+  return Math.max(5.0, Math.min(58.0, club.launchDeg + rawDelta * 2.5));
+}
+
+/**
  * Computes physically calibrated launch velocity & 3D spin vector matching PGA Tour TrackMan carry distances in metres.
  */
 export function launchGolfBall(input: ShotLaunchInput): BallSimState {
@@ -141,7 +163,7 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
     };
   }
 
-  // Full / Partial Swing Launch Calibration (supports exact continuous Height Arrow adjustment!)
+  // Full / Partial Swing Launch Calibration (exact 1:1 match with the straight 3D Height Arrow!)
   const shapeLaunchDelta =
     input.launchHeightDeltaDeg !== undefined
       ? input.launchHeightDeltaDeg
@@ -151,16 +173,16 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
           ? -3.8
           : 0;
   const heightNorm = shapeLaunchDelta / 6.0; // -0.83 .. +1.0
-  const shapeSpinMult = 1.0 + heightNorm * 0.24;
-  const shapeSpeedMult = 1.0 - Math.max(0, heightNorm) * 0.045 + Math.max(0, -heightNorm) * 0.025;
+  const shapeSpinMult = 1.0 + heightNorm * 0.28;
+  const shapeSpeedMult = 1.0 - Math.max(0, heightNorm) * 0.055 + Math.max(0, -heightNorm) * 0.03;
 
   // Accuracy mishit loses slight speed & adds realistic face-path push/pull + sidespin curve
   const mishitPenalty = 1.0 - Math.abs(acc) * 0.08;
   const speedScale = Math.pow(power, 0.86) * Math.min(1.0, lieProfile.liePowerMult * bunkerClubBonus) * shapeSpeedMult * mishitPenalty;
   const ballSpeed = input.club.ballSpeedMs * speedScale;
 
-  // Partial shots launch slightly higher on wedges, slightly lower on woods
-  const launchDeg = Math.max(4.5, Math.min(48, input.club.launchDeg + shapeLaunchDelta));
+  // Exact shared launch angle (1:1 identical to Height Arrow visual pitch!)
+  const launchDeg = computeActualLaunchDeg(input.club, input.launchHeightDeltaDeg, input.shotShape);
   const launchRad = (launchDeg * Math.PI) / 180;
 
   // Slight initial push/pull angle from accuracy miss (±5.5° max)
