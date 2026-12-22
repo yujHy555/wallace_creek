@@ -17,6 +17,8 @@ class GolfAudioManager {
   private ambientCleanupNodes: AudioNode[] = [];
   private lastCamZoomMs = 0;
   private _muted = false;
+  private deviceListenerBound = false;
+  private rebindTimer: number | null = null;
 
   public get muted(): boolean {
     return this._muted;
@@ -29,13 +31,63 @@ class GolfAudioManager {
     }
   }
 
+  private bindDeviceChangeRecovery(): void {
+    if (this.deviceListenerBound || typeof navigator === 'undefined') return;
+    const md = navigator.mediaDevices;
+    if (!md || typeof md.addEventListener !== 'function') return;
+    this.deviceListenerBound = true;
+    md.addEventListener('devicechange', () => {
+      if (this.rebindTimer !== null) window.clearTimeout(this.rebindTimer);
+      this.rebindTimer = window.setTimeout(() => {
+        this.rebindTimer = null;
+        this.recoverOutputDevice();
+      }, 250);
+    });
+  }
+
+  /** Rebinds Web Audio to the current OS default output device after Windows/Realtek/HDMI switches. */
+  public recoverOutputDevice(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (ctx.state === 'closed') {
+      this.resetContextForRebuild();
+      return;
+    }
+    const sinkCtx = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof sinkCtx.setSinkId === 'function') {
+      void sinkCtx.setSinkId('').catch(() => {});
+    }
+    if (!this._muted && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  }
+
+  private resetContextForRebuild(): void {
+    this.dispose();
+    this.ctx = null;
+    this.buffers.clear();
+    this.loadingPromise = null;
+    this.ambientNoiseBuf = null;
+  }
+
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
+    if (this.ctx && this.ctx.state === 'closed') {
+      this.resetContextForRebuild();
+    }
     if (!this.ctx) {
       const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (Ctor) this.ctx = new Ctor();
+      if (Ctor) {
+        this.ctx = new Ctor();
+        this.ctx.onstatechange = () => {
+          if (this.ctx && this.ctx.state === 'closed') {
+            this.resetContextForRebuild();
+          }
+        };
+        this.bindDeviceChangeRecovery();
+      }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state === 'suspended' && !this._muted) {
       void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
@@ -154,6 +206,14 @@ class GolfAudioManager {
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.085);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
     osc.start();
     osc.stop(ctx.currentTime + 0.1);
   }
@@ -295,6 +355,14 @@ class GolfAudioManager {
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
     osc.start();
     osc.stop(ctx.currentTime + 0.075);
   }
