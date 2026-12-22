@@ -146,8 +146,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* 4. QUIT GAME (Glossy Vibrant Red Button) */}
           <button
+            type="button"
             onClick={() => {
-              playMenuSfx(430);
               onQuitGame();
             }}
             className="arcade-btn-red w-full rounded-2xl px-3 sm:px-4 py-2 sm:py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"

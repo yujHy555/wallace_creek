@@ -3,6 +3,7 @@ import { GameHud } from './components/GameHud';
 import { PGA_TOUR_CLUBS } from './golf/clubs';
 import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
 import { GamepadPollController, type GamepadStatusInfo } from './golf/gamepadController';
+import { golfAudio } from './golf/golfAudio';
 import { DEFAULT_PLAYER_APPEARANCE, type PlayerAppearanceSettings } from './golf/playerCustomizer';
 import type { EditableMaterialParams } from './golf/sceneMaterialInspector';
 import {
@@ -126,6 +127,48 @@ export function App() {
           .webkitRequestFullscreen,
     );
 
+  const releaseFullscreenAndOrientation = useCallback(() => {
+    const unlockOrient = () => {
+      try {
+        const orient = screen.orientation as ScreenOrientation & { unlock?: () => void };
+        if (orient?.unlock) orient.unlock();
+      } catch {
+        // ignore on browsers without orientation lock API
+      }
+    };
+    try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element;
+        webkitIsFullScreen?: boolean;
+        webkitExitFullscreen?: () => Promise<void>;
+        mozFullScreenElement?: Element;
+        mozCancelFullScreen?: () => Promise<void>;
+      };
+      const isFs = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || doc.webkitIsFullScreen,
+      );
+      if (isFs) {
+        if (doc.exitFullscreen) {
+          void Promise.resolve(doc.exitFullscreen())
+            .catch(() => {})
+            .finally(unlockOrient);
+        } else if (doc.webkitExitFullscreen) {
+          void Promise.resolve(doc.webkitExitFullscreen())
+            .catch(() => {})
+            .finally(unlockOrient);
+        } else if (doc.mozCancelFullScreen) {
+          void Promise.resolve(doc.mozCancelFullScreen())
+            .catch(() => {})
+            .finally(unlockOrient);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    unlockOrient();
+    setIsFullscreen(false);
+  }, []);
+
   const handleToggleFullscreen = useCallback(async () => {
     try {
       const doc = document as Document & {
@@ -136,8 +179,7 @@ export function App() {
         webkitRequestFullscreen?: () => Promise<void>;
       };
       if (doc.fullscreenElement || doc.webkitFullscreenElement) {
-        if (doc.exitFullscreen) await doc.exitFullscreen();
-        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+        releaseFullscreenAndOrientation();
       } else {
         if (el.requestFullscreen) await el.requestFullscreen();
         else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
@@ -152,34 +194,44 @@ export function App() {
     } catch {
       // Gracefully ignore if browser restricts fullscreen
     }
-  }, []);
+  }, [releaseFullscreenAndOrientation]);
 
   const handleQuitGame = useCallback(() => {
-    setQuitScreenOpen(true);
-    try {
-      const doc = document as Document & {
-        webkitFullscreenElement?: Element;
-        webkitExitFullscreen?: () => Promise<void>;
-      };
-      if (doc.fullscreenElement && doc.exitFullscreen) {
-        void doc.exitFullscreen().catch(() => {});
-      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
-        void doc.webkitExitFullscreen().catch(() => {});
+    // 1. Immediately unlock orientation & exit fullscreen inside user gesture so Chrome address bar/tabs return!
+    releaseFullscreenAndOrientation();
+    // 2. Immediately silence audio and dispose 3D WebGL engine so Chrome mobile has 0% GPU/CPU lockup!
+    golfAudio.suspend();
+    if (engineRef.current) {
+      try {
+        engineRef.current.dispose();
+      } catch {
+        // ignore dispose errors
       }
-    } catch {
-      // ignore
+      engineRef.current = null;
     }
+    setQuitScreenOpen(true);
+    // 3. Try native close (works in standalone PWA / popup tabs)
     try {
       window.close();
     } catch {
-      // Expected in normal tabs; quit overlay remains visible cleanly
+      // Expected in normal Chrome tabs; clean Quit Screen lets user leave/close tab effortlessly
     }
-  }, []);
+  }, [releaseFullscreenAndOrientation]);
 
   useEffect(() => {
     const syncFs = () => {
       const doc = document as Document & { webkitFullscreenElement?: Element };
-      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+      const fs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+      setIsFullscreen(fs);
+      // Always unlock landscape orientation whenever user exits fullscreen (including Android back/swipe!)
+      if (!fs) {
+        try {
+          const orient = screen.orientation as ScreenOrientation & { unlock?: () => void };
+          if (orient?.unlock) orient.unlock();
+        } catch {
+          // ignore
+        }
+      }
     };
     document.addEventListener('fullscreenchange', syncFs);
     document.addEventListener('webkitfullscreenchange', syncFs);
@@ -190,6 +242,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    // When Quit Screen is active, keep 3D engine completely shut down & free WebGL/GPU memory for Chrome!
+    if (quitScreenOpen) {
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -292,7 +348,7 @@ export function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [handleToggleFullscreen, engineSessionKey]);
+  }, [handleToggleFullscreen, engineSessionKey, quitScreenOpen]);
 
   return (
     <div
@@ -300,13 +356,15 @@ export function App() {
         snap.postProcess.pixelArtEnabled ? 'pixel-art-ui' : ''
       }`}
     >
-      <canvas
-        key={engineSessionKey}
-        ref={canvasRef}
-        className={`w-full h-full block outline-none touch-none ${
-          snap.objectPickMode ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
-        }`}
-      />
+      {!quitScreenOpen && (
+        <canvas
+          key={engineSessionKey}
+          ref={canvasRef}
+          className={`w-full h-full block outline-none touch-none ${
+            snap.objectPickMode ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+          }`}
+        />
+      )}
       {graphicsAlert && (
         <div className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-6 pointer-events-auto">
           <div className="max-w-md w-full rounded-2xl border border-amber-400/40 bg-slate-900/95 text-white p-6 shadow-2xl text-center space-y-4">
@@ -353,8 +411,10 @@ export function App() {
         }}
         onQuitGame={handleQuitGame}
         onReturnFromQuit={() => {
+          setSnap(INITIAL_SNAPSHOT);
           setQuitScreenOpen(false);
-          engineRef.current?.enterMenu();
+          setEngineSessionKey((k) => k + 1);
+          golfAudio.resume();
         }}
         onToggleFullscreen={() => void handleToggleFullscreen()}
         onSwingClick={() => engineRef.current?.triggerSwingClick()}

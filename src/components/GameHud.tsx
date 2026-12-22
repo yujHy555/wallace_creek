@@ -558,8 +558,8 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <>
-      {/* === MANDATORY MOBILE LANDSCAPE ORIENTATION GATE === */}
-      {vp.isMobilePortrait && phase !== 'loading' && (
+      {/* === MANDATORY MOBILE LANDSCAPE ORIENTATION GATE (NEVER blocks Quit Screen!) === */}
+      {vp.isMobilePortrait && phase !== 'loading' && !quitScreenOpen && (
         <div className="fixed inset-0 z-[75] pointer-events-auto flex flex-col items-center justify-center bg-gradient-to-b from-sky-950 via-blue-950 to-slate-950 text-white p-6 text-center">
           <img
             src="/assets/ui/wallace-logo.png"
@@ -575,15 +575,26 @@ export const GameHud: React.FC<GameHudProps> = ({
           <p className="text-sm font-bold text-sky-100 max-w-xs mb-6 leading-relaxed">
             Turn your phone sideways to play Wallace Creek Golf in crisp widescreen landscape mode.
           </p>
-          {fullscreenSupported && (
+          <div className="flex flex-col items-center gap-3 w-full max-w-[260px]">
+            {fullscreenSupported && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                className="arcade-btn-green w-full px-6 py-3 rounded-2xl text-base font-black text-white arcade-text-shadow flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Maximize2 className="w-5 h-5" />
+                FULLSCREEN LANDSCAPE
+              </button>
+            )}
             <button
-              onClick={onToggleFullscreen}
-              className="arcade-btn-green px-6 py-3 rounded-2xl text-base font-black text-white arcade-text-shadow flex items-center gap-2 cursor-pointer"
+              type="button"
+              onClick={onQuitGame}
+              className="arcade-btn-red w-full px-6 py-2.5 rounded-2xl text-sm font-black text-white arcade-text-shadow flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Maximize2 className="w-5 h-5" />
-              FULLSCREEN LANDSCAPE
+              <Power className="w-4 h-4" strokeWidth={2.7} />
+              QUIT GAME
             </button>
-          )}
+          </div>
         </div>
       )}
 
@@ -671,26 +682,48 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* === QUIT SCREEN OVERLAY === */}
+      {/* === QUIT SCREEN OVERLAY (z-[95] ABOVE ALL OVERLAYS — 3D Engine & Audio Completely Shut Down!) === */}
       {quitScreenOpen && (
-        <div className="fixed inset-0 z-50 pointer-events-auto flex flex-col items-center justify-center bg-slate-950/90 backdrop-blur-md text-white p-6 text-center">
+        <div className="fixed inset-0 z-[95] pointer-events-auto flex flex-col items-center justify-center bg-slate-950 text-white p-5 text-center overflow-y-auto">
           <img
             src="/assets/ui/wallace-logo.png"
             alt="Wallace Creek Golf"
-            className="w-[min(72vw,320px)] mb-5 drop-shadow-[0_10px_20px_rgba(0,0,0,0.6)]"
+            className="w-[min(56vw,260px)] mb-4 drop-shadow-[0_10px_20px_rgba(0,0,0,0.6)]"
           />
           <h2 className="text-2xl sm:text-3xl font-black text-yellow-300 arcade-text-shadow mb-2">
-            THANKS FOR PLAYING!
+            GAME CLOSED
           </h2>
-          <p className="text-sm text-sky-100 max-w-sm mb-6">
-            You can safely close this browser tab, or jump right back onto the first tee at Wallace Creek.
+          <p className="text-xs sm:text-sm text-sky-100 max-w-sm mb-5 leading-relaxed">
+            The 3D engine, fullscreen mode, and audio have been completely stopped. You can close this browser tab now, go back, or jump right back in.
           </p>
-          <button
-            onClick={onReturnFromQuit}
-            className="arcade-btn-green px-8 py-3.5 rounded-2xl text-xl font-black text-white arcade-text-shadow cursor-pointer"
-          >
-            RETURN TO MENU
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  window.close();
+                } catch {
+                  // ignore
+                }
+                if (window.history.length > 1) {
+                  window.history.back();
+                } else {
+                  window.location.replace('about:blank');
+                }
+              }}
+              className="arcade-btn-red px-6 py-3 rounded-2xl text-base sm:text-lg font-black text-white arcade-text-shadow cursor-pointer flex items-center gap-2"
+            >
+              <Power className="w-5 h-5" strokeWidth={2.7} />
+              LEAVE / CLOSE PAGE
+            </button>
+            <button
+              type="button"
+              onClick={onReturnFromQuit}
+              className="arcade-btn-green px-6 py-3 rounded-2xl text-base sm:text-lg font-black text-white arcade-text-shadow cursor-pointer"
+            >
+              RETURN TO GAME
+            </button>
+          </div>
         </div>
       )}
 
@@ -747,11 +780,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </button>
                 <button
                   type="button"
-                  onPointerDown={onFastTap(() => {
-                    clickSfx(420);
+                  onClick={() => {
                     onQuitGame();
-                  })}
-                  className={`arcade-btn-red rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
+                  }}
+                  className={`arcade-btn-red rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
                     vp.isMobilePortrait
                       ? 'w-11 h-11 rounded-xl gap-0.5'
                       : vp.isShortLandscape
@@ -827,10 +859,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                           <button
                             key={item.id}
                             type="button"
-                            onPointerDown={onFastTap(item.onPress)}
-                            className={`w-[58px] min-[740px]:w-[64px] h-[58px] min-[740px]:h-[62px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white touch-none ${
-                              item.activeClass ?? 'arcade-pill'
-                            }`}
+                            onClick={item.id === 'fullscreen' ? item.onPress : undefined}
+                            onPointerDown={item.id === 'fullscreen' ? undefined : onFastTap(item.onPress)}
+                            className={`w-[58px] min-[740px]:w-[64px] h-[58px] min-[740px]:h-[62px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white ${
+                              item.id === 'fullscreen' ? '' : 'touch-none'
+                            } ${item.activeClass ?? 'arcade-pill'}`}
                             title={item.title}
                           >
                             {item.icon}
@@ -1104,10 +1137,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <button
                       key={item.id}
                       type="button"
-                      onPointerDown={onFastTap(item.onPress)}
-                      className={`w-[56px] h-[58px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white touch-none ${
-                        item.activeClass ?? 'arcade-pill'
-                      }`}
+                      onClick={item.id === 'fullscreen' ? item.onPress : undefined}
+                      onPointerDown={item.id === 'fullscreen' ? undefined : onFastTap(item.onPress)}
+                      className={`w-[56px] h-[58px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white ${
+                        item.id === 'fullscreen' ? '' : 'touch-none'
+                      } ${item.activeClass ?? 'arcade-pill'}`}
                       title={item.title}
                     >
                       {item.icon}
