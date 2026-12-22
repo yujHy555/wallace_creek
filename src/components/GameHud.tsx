@@ -7,6 +7,7 @@ import {
   ChevronUp,
   CircleDot,
   Flag,
+  Gamepad2,
   Grid3X3,
   Home,
   Maximize2,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { SURFACE_PHYSICS, WALLACE_CREEK_COURSE } from '../golf/courseManifest';
+import type { GamepadStatusInfo } from '../golf/gamepadController';
 import type { FringeTurfSettings, GreenTurfSettings } from '../golf/turfMaterials';
 import {
   TIME_OF_DAY_PRESETS,
@@ -31,6 +33,7 @@ import {
   type LightingSettings,
   type PostProcessSettings,
 } from '../golf/WallaceCreekEngine';
+import { ControlsDiagram } from './ControlsDiagram';
 import { DevZonePanel } from './DevZonePanel';
 import { HoleMinimap } from './HoleMinimap';
 import { MainMenu } from './MainMenu';
@@ -38,6 +41,7 @@ import { SwingMeter } from './SwingMeter';
 
 interface GameHudProps {
   snap: GameHudSnapshot;
+  gamepadStatus: GamepadStatusInfo;
   isFullscreen: boolean;
   fullscreenSupported: boolean;
   quitScreenOpen: boolean;
@@ -110,6 +114,7 @@ function useViewportProfile(): ViewportProfile {
 
 export const GameHud: React.FC<GameHudProps> = ({
   snap,
+  gamepadStatus,
   isFullscreen,
   fullscreenSupported,
   quitScreenOpen,
@@ -144,6 +149,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onRandomizeWind,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'controls' | 'course'>('controls');
   const vp = useViewportProfile();
 
   const {
@@ -974,9 +980,9 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* ==================== SHARED SETTINGS MODAL (MENU + IN-GAME) ==================== */}
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 pointer-events-auto flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-4">
-          <div className="arcade-card rounded-3xl p-4 sm:p-6 max-w-2xl w-full max-h-[88dvh] overflow-y-auto text-white">
-            <div className="flex items-center justify-between mb-4">
+        <div className="fixed inset-0 z-50 pointer-events-auto flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-4">
+          <div className="arcade-card rounded-3xl p-4 sm:p-6 max-w-3xl w-full max-h-[90dvh] overflow-y-auto text-white">
+            <div className="flex items-center justify-between mb-3">
               <h3 className="text-xl sm:text-2xl font-black tracking-wide arcade-text-shadow">
                 WALLACE CREEK SETTINGS
               </h3>
@@ -988,248 +994,267 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2 mb-4">
+            {/* Settings Section Tabs: Controls & Diagrams | Course & Lighting */}
+            <div className="grid grid-cols-2 gap-2 mb-4">
               <button
-                onClick={onToggleFullscreen}
-                className="arcade-btn-blue px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer"
-              >
-                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN MODE'}
-              </button>
-              <button
-                onClick={onToggleGreenGrid}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
-                  greenGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                onClick={() => setSettingsTab('controls')}
+                className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer transition text-white arcade-text-shadow ${
+                  settingsTab === 'controls' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
                 }`}
               >
-                <Grid3X3 className="w-4 h-4" />
-                {greenGridVisible ? 'GREEN GRID: ON' : 'GREEN GRID: OFF'}
+                <Gamepad2 className="w-4 h-4" />
+                CONTROLS & DIAGRAMS
               </button>
               <button
-                onClick={onToggleBallGrid}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
-                  ballGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                onClick={() => setSettingsTab('course')}
+                className={`py-2 px-4 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer transition text-white arcade-text-shadow ${
+                  settingsTab === 'course' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
                 }`}
               >
-                <CircleDot className="w-4 h-4" />
-                {ballGridVisible ? 'BALL GRID: ON' : 'BALL GRID: OFF'}
+                <Settings className="w-4 h-4" />
+                COURSE, AUDIO & LIGHTING
               </button>
-              <button
-                onClick={onToggleMute}
-                className="arcade-pill px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer"
-              >
-                {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-300" />}
-                {muted ? 'AUDIO MUTED' : 'AUDIO ON'}
-              </button>
-              {phase !== 'menu' && (
-                <button
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    onReturnToMenu();
-                  }}
-                  className="arcade-btn-red px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ml-auto"
-                >
-                  <Home className="w-4 h-4" />
-                  MAIN MENU
-                </button>
-              )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35">
-                <div className="flex items-center gap-2 font-black text-yellow-300 mb-3 text-sm">
-                  <Sun className="w-4 h-4" />
-                  2K HDRI DOME + SUN-LINKED LIGHTING
-                </div>
-                <div className="flex flex-wrap gap-1.5 mb-3">
-                  {TIME_OF_DAY_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => onApplyPreset(p.id)}
-                      className={`py-1.5 px-2.5 rounded-xl text-[10px] font-black cursor-pointer transition ${
-                        lighting.hdriPreset === p.id
-                          ? 'arcade-btn-gold text-white arcade-text-shadow'
-                          : 'arcade-pill text-sky-100 opacity-85 hover:opacity-100'
-                      }`}
-                    >
-                      {p.label.replace(' (2K)', '').replace(' (4K)', '')}
-                    </button>
-                  ))}
-                </div>
-                <div className="space-y-3 text-xs font-bold">
-                  <label className="block">
-                    <div className="flex justify-between mb-1">
-                      <span>Sun & Sky Rotation (Azimuth)</span>
-                      <span>{Math.round(lighting.sunAzimuthDeg)}°</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={359}
-                      value={lighting.sunAzimuthDeg}
-                      onChange={(e) => onUpdateLighting({ sunAzimuthDeg: Number(e.target.value) })}
-                      className="w-full accent-yellow-400"
-                    />
-                  </label>
-                  <label className="block">
-                    <div className="flex justify-between mb-1">
-                      <span>Sun Elevation (Time of Day)</span>
-                      <span>{Math.round(lighting.sunElevationDeg)}°</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={10}
-                      max={75}
-                      value={lighting.sunElevationDeg}
-                      onChange={(e) => onUpdateLighting({ sunElevationDeg: Number(e.target.value) })}
-                      className="w-full accent-yellow-400"
-                    />
-                  </label>
-                  <label className="block">
-                    <div className="flex justify-between mb-1">
-                      <span>Sun Key Intensity</span>
-                      <span>{lighting.sunIntensity.toFixed(1)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.8}
-                      max={5.5}
-                      step={0.1}
-                      value={lighting.sunIntensity}
-                      onChange={(e) => onUpdateLighting({ sunIntensity: Number(e.target.value) })}
-                      className="w-full accent-yellow-400"
-                    />
-                  </label>
-                  <label className="block">
-                    <div className="flex justify-between mb-1">
-                      <span>HDRI Environment Fill</span>
-                      <span>{lighting.hdriIntensity.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={1.8}
-                      step={0.05}
-                      value={lighting.hdriIntensity}
-                      onChange={(e) => onUpdateLighting({ hdriIntensity: Number(e.target.value) })}
-                      className="w-full accent-yellow-400"
-                    />
-                  </label>
-                  <label className="block">
-                    <div className="flex justify-between mb-1">
-                      <span>ACES Exposure</span>
-                      <span>{lighting.exposure.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.65}
-                      max={1.55}
-                      step={0.02}
-                      value={lighting.exposure}
-                      onChange={(e) => onUpdateLighting({ exposure: Number(e.target.value) })}
-                      className="w-full accent-yellow-400"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <div className="bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35">
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="flex items-center gap-2 font-black text-cyan-300 text-sm">
-                      <Wind className="w-4 h-4" />
-                      METRIC WIND PHYSICS
-                    </div>
-                    <button
-                      onClick={() => onUpdateWind(0, windDirDeg)}
-                      className="px-2.5 py-0.5 rounded-full bg-sky-700/80 hover:bg-sky-600 text-[11px] font-bold cursor-pointer"
-                    >
-                      CALM
-                    </button>
-                  </div>
-                  <div className="space-y-3 text-xs font-bold">
-                    <label className="block">
-                      <div className="flex justify-between mb-1">
-                        <span>Wind Speed</span>
-                        <span>{windSpeedMs.toFixed(1)} m/s</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={12}
-                        step={0.2}
-                        value={windSpeedMs}
-                        onChange={(e) => onUpdateWind(Number(e.target.value), windDirDeg)}
-                        className="w-full accent-cyan-400"
-                      />
-                    </label>
-                    <label className="block">
-                      <div className="flex justify-between mb-1">
-                        <span>Wind Direction</span>
-                        <span>{Math.round(windDirDeg)}°</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={359}
-                        value={windDirDeg}
-                        onChange={(e) => onUpdateWind(windSpeedMs, Number(e.target.value))}
-                        className="w-full accent-cyan-400"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35 text-xs space-y-1.5">
-                  <div className="font-black text-emerald-300 mb-1">CONTROLS (DESKTOP & MOBILE)</div>
-                  <div><strong className="text-yellow-300">SPACE / SWING!:</strong> 3-Click (Backswing → Power → Impact)</div>
-                  <div><strong className="text-yellow-300">DRAG / A-D / AIM ◀▶:</strong> Aim Left / Right</div>
-                  <div><strong className="text-yellow-300">Q / E or &lt; CLUB &gt;:</strong> Switch PGA Tour Club</div>
-                  <div><strong className="text-yellow-300">W / S or ▲▼:</strong> High Loft / Low Punch Shot</div>
-                  <div><strong className="text-yellow-300">C:</strong> Scout · <strong className="text-yellow-300">G:</strong> Green Grid · <strong className="text-yellow-300">R:</strong> Mulligan · <strong className="text-yellow-300">F:</strong> Fullscreen</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35">
-              <div className="flex items-center justify-between mb-3 gap-2">
-                <div className="font-black text-yellow-300 text-xs sm:text-sm">WALLACE CREEK — 18-HOLE COURSE</div>
-                <button
-                  onClick={() => {
-                    onResetHole();
-                    setSettingsOpen(false);
-                  }}
-                  className="px-3 py-1 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer shrink-0"
-                >
-                  RESTART HOLE 1
-                </button>
-              </div>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                {WALLACE_CREEK_COURSE.map((h) => (
+            {settingsTab === 'controls' ? (
+              <ControlsDiagram gamepadStatus={gamepadStatus} />
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2 mb-4">
                   <button
-                    key={h.number}
-                    disabled={!h.ready}
-                    onClick={() => {
-                      if (h.ready) {
-                        onResetHole();
-                        setSettingsOpen(false);
-                      }
-                    }}
-                    className={`rounded-xl p-2 text-left border text-[11px] transition ${
-                      h.ready
-                        ? 'bg-emerald-500/25 border-emerald-300 text-white cursor-pointer hover:bg-emerald-500/40'
-                        : 'bg-slate-900/50 border-slate-700/60 text-slate-400 cursor-not-allowed'
+                    onClick={onToggleFullscreen}
+                    className="arcade-btn-blue px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer"
+                  >
+                    {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                    {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN MODE'}
+                  </button>
+                  <button
+                    onClick={onToggleGreenGrid}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
+                      greenGridVisible ? 'arcade-btn-green' : 'arcade-pill'
                     }`}
                   >
-                    <div className="font-black flex items-center justify-between">
-                      <span>H{h.number}</span>
-                      <span className="text-[10px]">P{h.par}</span>
-                    </div>
-                    <div className="truncate font-bold opacity-90">{h.ready ? `${holeDistanceM} m` : `${h.distanceM} m`}</div>
+                    <Grid3X3 className="w-4 h-4" />
+                    {greenGridVisible ? 'GREEN GRID: ON' : 'GREEN GRID: OFF'}
                   </button>
-                ))}
-              </div>
-            </div>
+                  <button
+                    onClick={onToggleBallGrid}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
+                      ballGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                    }`}
+                  >
+                    <CircleDot className="w-4 h-4" />
+                    {ballGridVisible ? 'BALL GRID: ON' : 'BALL GRID: OFF'}
+                  </button>
+                  <button
+                    onClick={onToggleMute}
+                    className="arcade-pill px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer"
+                  >
+                    {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-300" />}
+                    {muted ? 'AUDIO MUTED' : 'AUDIO ON'}
+                  </button>
+                  {phase !== 'menu' && (
+                    <button
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        onReturnToMenu();
+                      }}
+                      className="arcade-btn-red px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ml-auto"
+                    >
+                      <Home className="w-4 h-4" />
+                      MAIN MENU
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35">
+                    <div className="flex items-center gap-2 font-black text-yellow-300 mb-3 text-sm">
+                      <Sun className="w-4 h-4" />
+                      2K HDRI DOME + SUN-LINKED LIGHTING
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mb-3">
+                      {TIME_OF_DAY_PRESETS.map((p) => (
+                        <button
+                          key={p.id}
+                          onClick={() => onApplyPreset(p.id)}
+                          className={`py-1.5 px-2.5 rounded-xl text-[10px] font-black cursor-pointer transition ${
+                            lighting.hdriPreset === p.id
+                              ? 'arcade-btn-gold text-white arcade-text-shadow'
+                              : 'arcade-pill text-sky-100 opacity-85 hover:opacity-100'
+                          }`}
+                        >
+                          {p.label.replace(' (2K)', '').replace(' (4K)', '')}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="space-y-3 text-xs font-bold">
+                      <label className="block">
+                        <div className="flex justify-between mb-1">
+                          <span>Sun & Sky Rotation (Azimuth)</span>
+                          <span>{Math.round(lighting.sunAzimuthDeg)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={359}
+                          value={lighting.sunAzimuthDeg}
+                          onChange={(e) => onUpdateLighting({ sunAzimuthDeg: Number(e.target.value) })}
+                          className="w-full accent-yellow-400"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between mb-1">
+                          <span>Sun Elevation (Time of Day)</span>
+                          <span>{Math.round(lighting.sunElevationDeg)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={10}
+                          max={75}
+                          value={lighting.sunElevationDeg}
+                          onChange={(e) => onUpdateLighting({ sunElevationDeg: Number(e.target.value) })}
+                          className="w-full accent-yellow-400"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between mb-1">
+                          <span>Sun Key Intensity</span>
+                          <span>{lighting.sunIntensity.toFixed(1)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.8}
+                          max={5.5}
+                          step={0.1}
+                          value={lighting.sunIntensity}
+                          onChange={(e) => onUpdateLighting({ sunIntensity: Number(e.target.value) })}
+                          className="w-full accent-yellow-400"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between mb-1">
+                          <span>HDRI Environment Fill</span>
+                          <span>{lighting.hdriIntensity.toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={1.8}
+                          step={0.05}
+                          value={lighting.hdriIntensity}
+                          onChange={(e) => onUpdateLighting({ hdriIntensity: Number(e.target.value) })}
+                          className="w-full accent-yellow-400"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between mb-1">
+                          <span>Exposure</span>
+                          <span>{lighting.exposure.toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.65}
+                          max={1.55}
+                          step={0.02}
+                          value={lighting.exposure}
+                          onChange={(e) => onUpdateLighting({ exposure: Number(e.target.value) })}
+                          className="w-full accent-yellow-400"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div className="bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35">
+                      <div className="flex items-center justify-between mb-3">
+                        <div className="flex items-center gap-2 font-black text-cyan-300 text-sm">
+                          <Wind className="w-4 h-4" />
+                          METRIC WIND PHYSICS
+                        </div>
+                        <button
+                          onClick={() => onUpdateWind(0, windDirDeg)}
+                          className="px-2.5 py-0.5 rounded-full bg-sky-700/80 hover:bg-sky-600 text-[11px] font-bold cursor-pointer"
+                        >
+                          CALM
+                        </button>
+                      </div>
+                      <div className="space-y-3 text-xs font-bold">
+                        <label className="block">
+                          <div className="flex justify-between mb-1">
+                            <span>Wind Speed</span>
+                            <span>{windSpeedMs.toFixed(1)} m/s</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={12}
+                            step={0.2}
+                            value={windSpeedMs}
+                            onChange={(e) => onUpdateWind(Number(e.target.value), windDirDeg)}
+                            className="w-full accent-cyan-400"
+                          />
+                        </label>
+                        <label className="block">
+                          <div className="flex justify-between mb-1">
+                            <span>Wind Direction</span>
+                            <span>{Math.round(windDirDeg)}°</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={359}
+                            value={windDirDeg}
+                            onChange={(e) => onUpdateWind(windSpeedMs, Number(e.target.value))}
+                            className="w-full accent-cyan-400"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/45 rounded-2xl p-4 border border-sky-300/35">
+                      <div className="flex items-center justify-between mb-3 gap-2">
+                        <div className="font-black text-yellow-300 text-xs sm:text-sm">WALLACE CREEK — 18-HOLE COURSE</div>
+                        <button
+                          onClick={() => {
+                            onResetHole();
+                            setSettingsOpen(false);
+                          }}
+                          className="px-3 py-1 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer shrink-0"
+                        >
+                          RESTART HOLE 1
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                        {WALLACE_CREEK_COURSE.map((h) => (
+                          <button
+                            key={h.number}
+                            disabled={!h.ready}
+                            onClick={() => {
+                              if (h.ready) {
+                                onResetHole();
+                                setSettingsOpen(false);
+                              }
+                            }}
+                            className={`rounded-xl p-1.5 text-left border text-[10px] transition ${
+                              h.ready
+                                ? 'bg-emerald-500/25 border-emerald-300 text-white cursor-pointer hover:bg-emerald-500/40'
+                                : 'bg-slate-900/50 border-slate-700/60 text-slate-400 cursor-not-allowed'
+                            }`}
+                          >
+                            <div className="font-black flex items-center justify-between">
+                              <span>H{h.number}</span>
+                              <span className="text-[9px]">P{h.par}</span>
+                            </div>
+                            <div className="truncate font-bold opacity-90">{h.ready ? `${holeDistanceM} m` : `${h.distanceM} m`}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { PGA_TOUR_CLUBS } from './golf/clubs';
 import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
+import { GamepadPollController, type GamepadStatusInfo } from './golf/gamepadController';
 import {
   DEFAULT_FRINGE_TURF,
   DEFAULT_GREEN_TURF,
@@ -79,6 +80,10 @@ export function App() {
   const [snap, setSnap] = useState<GameHudSnapshot>(INITIAL_SNAPSHOT);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [quitScreenOpen, setQuitScreenOpen] = useState(false);
+  const [gamepadStatus, setGamepadStatus] = useState<GamepadStatusInfo>({
+    connected: false,
+    name: 'No controller detected',
+  });
 
   const fullscreenSupported =
     typeof document !== 'undefined' &&
@@ -142,11 +147,13 @@ export function App() {
     engineRef.current = engine;
 
     const heldKeys = new Set<string>();
+    const gamepadCtrl = new GamepadPollController((info) => setGamepadStatus(info));
     let aimRaf = 0;
 
     const tickAimKeys = () => {
       const eng = engineRef.current;
       if (eng) {
+        gamepadCtrl.poll(eng, phaseRef.current);
         const fine = heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight') ? 0.35 : 1.0;
         if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
           eng.adjustAimDeg(-0.45 * fine, true);
@@ -236,6 +243,7 @@ export function App() {
       />
       <GameHud
         snap={snap}
+        gamepadStatus={gamepadStatus}
         isFullscreen={isFullscreen}
         fullscreenSupported={fullscreenSupported}
         quitScreenOpen={quitScreenOpen}
