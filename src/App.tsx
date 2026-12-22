@@ -157,6 +157,19 @@ export function App() {
   const handleQuitGame = useCallback(() => {
     setQuitScreenOpen(true);
     try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element;
+        webkitExitFullscreen?: () => Promise<void>;
+      };
+      if (doc.fullscreenElement && doc.exitFullscreen) {
+        void doc.exitFullscreen().catch(() => {});
+      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+        void doc.webkitExitFullscreen().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+    try {
       window.close();
     } catch {
       // Expected in normal tabs; quit overlay remains visible cleanly

@@ -16,6 +16,7 @@ import {
   Orbit,
   Pause,
   Plane,
+  Power,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -595,31 +596,66 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="flex items-start justify-between w-full gap-1.5 sm:gap-2">
             {/* TOP-LEFT: Glossy Pause Button + Clean Hole Pill + Essential Utility Icons */}
             <div className="flex items-start gap-1.5 sm:gap-3 pointer-events-auto min-w-0">
-              {/* Square Glossy Pause / Menu Button matching clean UI reference */}
-              <button
-                onClick={() => {
-                  clickSfx(500);
-                  onReturnToMenu();
-                }}
-                className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
-                  vp.isMobilePortrait
-                    ? 'w-10 h-10 rounded-xl'
-                    : vp.isShortLandscape
-                      ? 'w-9 h-9 rounded-xl'
-                      : 'w-14 h-14 sm:w-15 sm:h-15 lg:w-16 lg:h-16'
-                }`}
-                title="Pause / Main Menu"
-              >
-                <Pause
-                  className={`${
+              {/* Top-Left Always-On-Screen Stack: Pause/Menu + Glossy Red Quit Game Button (ALL versions!) */}
+              <div className="flex flex-col items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => {
+                    clickSfx(500);
+                    onReturnToMenu();
+                  }}
+                  className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
                     vp.isMobilePortrait
-                      ? 'w-5 h-5'
+                      ? 'w-10 h-10 rounded-xl'
                       : vp.isShortLandscape
-                        ? 'w-4.5 h-4.5'
-                        : 'w-7 h-7 lg:w-8 lg:h-8'
-                  } fill-white stroke-white`}
-                />
-              </button>
+                        ? 'w-9 h-9 rounded-xl'
+                        : 'w-14 h-14 sm:w-15 sm:h-15 lg:w-16 lg:h-16'
+                  }`}
+                  title="Pause / Main Menu"
+                >
+                  <Pause
+                    className={`${
+                      vp.isMobilePortrait
+                        ? 'w-5 h-5'
+                        : vp.isShortLandscape
+                          ? 'w-4.5 h-4.5'
+                          : 'w-7 h-7 lg:w-8 lg:h-8'
+                    } fill-white stroke-white`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clickSfx(420);
+                    onQuitGame();
+                  }}
+                  className={`arcade-btn-red rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
+                    vp.isMobilePortrait
+                      ? 'w-10 h-10 rounded-xl gap-0.5'
+                      : vp.isShortLandscape
+                        ? 'w-9 h-9 rounded-xl gap-0.5'
+                        : 'w-14 h-12 sm:w-15 sm:h-13 lg:w-16 lg:h-14 gap-0.5'
+                  }`}
+                  title="Quit Game"
+                >
+                  <Power
+                    className={
+                      vp.isMobilePortrait
+                        ? 'w-4 h-4'
+                        : vp.isShortLandscape
+                          ? 'w-3.5 h-3.5'
+                          : 'w-5 h-5 lg:w-6 lg:h-6'
+                    }
+                    strokeWidth={2.7}
+                  />
+                  <span
+                    className={`font-black tracking-wider uppercase leading-none arcade-text-shadow ${
+                      vp.isCompact ? 'text-[7.5px]' : 'text-[9px] lg:text-[10px]'
+                    }`}
+                  >
+                    QUIT
+                  </span>
+                </button>
+              </div>
 
               {vp.isShortLandscape ? (
                 /* ---------- ULTRA-CLEAN FOLDABLE COMPRESSED MOBILE LANDSCAPE TOP-LEFT BAR ---------- */
