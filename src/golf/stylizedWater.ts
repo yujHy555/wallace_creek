@@ -27,27 +27,12 @@ varying vec3 vWorldPos;
 varying vec2 vUv;
 
 void main() {
+  // Keep the giant 2400m water mesh strictly locked at exact waterLevelY (zero 54m triangle vertical wobble
+  // poking into sloping banks/hills! All ripples, swells, shore waves & splash rings animate cleanly in fragment shader!)
   vec4 wp = world * vec4(position, 1.0);
-  // Attenuate vertical vertex displacement smoothly in the far ocean so the infinite horizon stays razor-clean!
-  float distCam = length(uCameraPos.xz - wp.xz);
-  float nearWaveMask = 1.0 - smoothstep(90.0, 260.0, distCam);
-
-  float wave = (
-    sin(wp.x * 0.85 + uTime * 1.65) * 0.016 +
-    cos(wp.z * 0.78 - uTime * 1.35) * 0.016 +
-    sin((wp.x + wp.z) * 1.4 + uTime * 2.1) * 0.008
-  ) * nearWaveMask;
-
-  if (uRippleAge >= 0.0 && uRippleAge < 3.6) {
-    float distR = length(wp.xz - uRippleOrigin.xz);
-    float front = uRippleAge * 2.8;
-    float env = exp(-abs(distR - front) * 0.9) * exp(-uRippleAge * 0.85);
-    wave += sin((distR - front) * 6.5) * 0.12 * env;
-  }
-  wp.y += wave;
   vWorldPos = wp.xyz;
   vUv = uv;
-  gl_Position = worldViewProjection * vec4(position.x, position.y + wave, position.z, 1.0);
+  gl_Position = worldViewProjection * vec4(position, 1.0);
 }
 `;
 
@@ -442,6 +427,7 @@ export function createStylizedWater(
   mesh.position.copyFrom(center);
   mesh.isPickable = false;
   mesh.receiveShadows = false;
+  mesh.alwaysSelectAsActiveMesh = true;
 
   const fallbackTex = RawTexture.CreateRGBATexture(
     new Uint8Array([220, 255, 0, 255]),
@@ -481,7 +467,10 @@ export function createStylizedWater(
       samplers: ['uShoreTex'],
     },
   );
-  mat.backFaceCulling = false;
+  // Strictly back-face culled + positive depth bias so water NEVER flashes or Z-fights in front of sloping hills/banks!
+  mat.backFaceCulling = true;
+  mat.zOffset = 1.5;
+  mat.zOffsetUnits = 2.0;
   mat.setColor3('uShallowColor', Color3.FromHexString('#26b4e8'));
   mat.setColor3('uDeepColor', Color3.FromHexString('#0b62b0'));
   mat.setColor3('uFoamColor', Color3.FromHexString('#e8fcff'));

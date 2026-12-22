@@ -721,8 +721,9 @@ export class WallaceCreekEngine {
     this.scene.fogDensity = this.postProcess.fogDensity;
 
     this.camera = new FreeCamera('mainCam', new Vector3(0, 5, 10), this.scene);
-    this.camera.minZ = 0.12;
-    this.camera.maxZ = 2200;
+    // Optimal 24-bit depth buffer range (minZ = 0.5 gives >4x depth precision at the green hill & banks -> zero water Z-flashing!)
+    this.camera.minZ = 0.5;
+    this.camera.maxZ = 1900;
     this.camera.fov = 0.78;
     this.scene.activeCamera = this.camera;
     this.updateAdaptiveCameraFov();
@@ -2450,6 +2451,7 @@ export class WallaceCreekEngine {
             }
             const surface = classifyMaterialToSurface(matName, mesh.name);
             mesh.isPickable = true;
+            mesh.alwaysSelectAsActiveMesh = true;
             mesh.freezeWorldMatrix();
             const bb = mesh.getBoundingInfo().boundingBox;
 
