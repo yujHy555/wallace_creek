@@ -42,8 +42,10 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   loadProgress: 5,
   loadMessage: 'Booting Wallace Creek 3D Engine...',
   presetLoadingLabel: null,
+  holeLoading: null,
   hole: WALLACE_CREEK_COURSE[0],
   holeDistanceM: 128,
+  holeDistancesByNumber: { 1: 128, 2: 312 },
   strokeNumber: 1,
   distanceToPinM: 128,
   elevationDeltaM: -11.4,
@@ -420,28 +422,47 @@ export function App() {
         <div className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-6 pointer-events-auto">
           <div className="max-w-md w-full rounded-2xl border border-amber-400/40 bg-slate-900/95 text-white p-6 shadow-2xl text-center space-y-4">
             <h2 className="text-lg font-black tracking-wide text-amber-300">
-              {graphicsAlert.type === 'context_lost' ? 'WebGL Graphics Context Paused' : '3D Engine Safety Pause'}
+              {graphicsAlert.type === 'tab_paused'
+                ? 'GPU Paused (Active in Another Tab)'
+                : graphicsAlert.type === 'context_lost'
+                  ? 'WebGL Graphics Context Paused'
+                  : '3D Engine Safety Pause'}
             </h2>
             <p className="text-sm text-sky-100/85 leading-relaxed">{graphicsAlert.message}</p>
             <div className="flex items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setGraphicsAlert(null);
-                  setSnap(INITIAL_SNAPSHOT);
-                  setEngineSessionKey((k) => k + 1);
-                }}
-                className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition"
-              >
-                Restore 3D Engine
-              </button>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-sm cursor-pointer transition"
-              >
-                Full Reload
-              </button>
+              {graphicsAlert.type === 'tab_paused' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGraphicsAlert(null);
+                    engineRef.current?.resumeInThisTab();
+                  }}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition"
+                >
+                  Resume in This Tab
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGraphicsAlert(null);
+                      setSnap(INITIAL_SNAPSHOT);
+                      setEngineSessionKey((k) => k + 1);
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition"
+                  >
+                    Restore 3D Engine
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-sm cursor-pointer transition"
+                  >
+                    Full Reload
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -452,9 +473,13 @@ export function App() {
         isFullscreen={isFullscreen}
         fullscreenSupported={fullscreenSupported}
         quitScreenOpen={quitScreenOpen}
-        onPlayHole1={() => {
+        onSelectHole={(holeNumber: number, startPlaying?: boolean) => {
           setQuitScreenOpen(false);
-          engineRef.current?.startPlayHole1();
+          engineRef.current?.selectHole(holeNumber, startPlaying ?? true);
+        }}
+        onPlayNextHole={() => {
+          setQuitScreenOpen(false);
+          engineRef.current?.playNextHole();
         }}
         onReturnToMenu={() => {
           setQuitScreenOpen(false);

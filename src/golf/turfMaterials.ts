@@ -935,12 +935,10 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             vec3 wp3 = vPositionW;
             vec2 wp = wp3.xz;
 
-            // Branchless 2-plane (top + dominant slope axis) UV prevents slope stretching
-            // while cutting GPU texture fetches from 18 down to 6 (zero divergent derivative stalls & zero TDR!)
+            // Smooth 3-axis Triplanar blending eliminates ALL texture stretching & seam snaps on steep island cliffs and slopes!
             vec3 absN = abs(normalW);
-            float topWeight = clamp(smoothstep(0.32, 0.78, absN.y), 0.0, 1.0);
-            float sideWeight = 1.0 - topWeight;
-            float useXSide = step(absN.z, absN.x);
+            vec3 triW = pow(max(absN, vec3(0.0001)), vec3(4.0));
+            triW /= max(0.0001, triW.x + triW.y + triW.z);
             vec3 nSign = sign(normalW + vec3(1e-5));
 
             float camDist = length(wp3 - vEyePosition.xyz);
@@ -948,24 +946,27 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float ultraClose = 1.0 - smoothstep(2.5, 16.0, camDist);
 
             // Strictly static world-space coordinates (ZERO UV swimming/ripple animation!)
-            // Rotated secondary world coordinate (~37 deg + offset) to eliminate ALL repeating tile seams!
-            vec2 wpRotXZ = vec2(
-              wp3.x * 0.7986 - wp3.z * 0.6018 + 7.31,
-              wp3.x * 0.6018 + wp3.z * 0.7986 - 5.49
-            );
-
+            // Rotated secondary world coordinates (~37 deg + offset) on all 3 planes eliminate repeating tile seams on tops AND cliffs!
             float freqNear = clamp(0.76 * invS, 0.34, 1.35);
             float freqFar = freqNear * 0.41;
 
-            vec2 uvTopNear = wp3.xz * freqNear;
-            vec2 uvTopFar = wpRotXZ * freqFar;
-            vec2 uvSideNear = mix(wp3.xy, wp3.zy, useXSide) * freqNear;
+            vec2 uvYNear = wp3.xz * freqNear;
+            vec2 uvXNear = wp3.zy * freqNear;
+            vec2 uvZNear = wp3.xy * freqNear;
 
-            // 3 Albedo fetches (near top + far rotated anti-tile + dominant slope side)
-            vec3 albTopNear = texture2D(uRoughAlbedoTex, uvTopNear).rgb;
-            vec3 albSideNear = texture2D(uRoughAlbedoTex, uvSideNear).rgb;
-            vec3 rawAlbNear = mix(albSideNear, albTopNear, topWeight);
-            vec3 rawAlbFar = texture2D(uRoughAlbedoTex, uvTopFar).rgb;
+            vec2 uvYFar = vec2(wp3.x * 0.7986 - wp3.z * 0.6018 + 7.31, wp3.x * 0.6018 + wp3.z * 0.7986 - 5.49) * freqFar;
+            vec2 uvXFar = vec2(wp3.z * 0.7986 - wp3.y * 0.6018 + 3.17, wp3.z * 0.6018 + wp3.y * 0.7986 - 2.83) * freqFar;
+            vec2 uvZFar = vec2(wp3.x * 0.7986 - wp3.y * 0.6018 - 4.19, wp3.x * 0.6018 + wp3.y * 0.7986 + 6.11) * freqFar;
+
+            // True 3-axis Triplanar Albedo (near + far anti-tile -> ZERO vertical stretching on island sides at any distance!)
+            vec3 rawAlbNear =
+              texture2D(uRoughAlbedoTex, uvYNear).rgb * triW.y +
+              texture2D(uRoughAlbedoTex, uvXNear).rgb * triW.x +
+              texture2D(uRoughAlbedoTex, uvZNear).rgb * triW.z;
+            vec3 rawAlbFar =
+              texture2D(uRoughAlbedoTex, uvYFar).rgb * triW.y +
+              texture2D(uRoughAlbedoTex, uvXFar).rgb * triW.x +
+              texture2D(uRoughAlbedoTex, uvZFar).rgb * triW.z;
 
             vec3 linAlbNear = pow(max(rawAlbNear, vec3(0.001)), vec3(2.2));
             vec3 linAlbFar = pow(max(rawAlbFar, vec3(0.001)), vec3(2.2));
@@ -980,14 +981,21 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float crispDelta = clamp((bladeNearH - bladeFarH) * (0.42 * nearFade + 0.32 * ultraClose) * (0.45 + 0.55 * bDens), -0.26, 0.28);
             float heightFactor = clamp(bladeH + crispDelta, 0.0, 1.0);
 
-            // 1 AO fetch blended smoothly with macro anti-tile blade factor
-            float aoNear = texture2D(uRoughAoTex, mix(uvSideNear, uvTopNear, topWeight)).r;
-            float aoTexVal = mix(0.65 + bladeFarH * 0.35, aoNear, nearWeight);
+            // True 3-axis Triplanar AO (only fetch close-range AO within 44m — skips 3 GPU fetches/px on distant terrain for mobile & 100+ FPS!)
+            float aoNear = 0.78;
+            if (nearFade > 0.02) {
+              aoNear =
+                texture2D(uRoughAoTex, uvYNear).r * triW.y +
+                texture2D(uRoughAoTex, uvXNear).r * triW.x +
+                texture2D(uRoughAoTex, uvZNear).r * triW.z;
+            }
+            float aoTexVal = mix(0.65 + bladeFarH * 0.35, aoNear, nearFade > 0.02 ? nearWeight : 0.0);
             float aoMod = mix(1.0, clamp(aoTexVal * 1.12, 0.22, 1.0), 0.36 + tDepth * 0.46 + ultraClose * 0.12);
 
-            // Organic rolling meadow patchiness & warm wild grass highlights
-            float macroPatch = rGrassNoise(wp * 0.075);
-            float medPatch = rGrassNoise(wp * 0.23 + vec2(11.7, 3.3));
+            // Triplanar-projected organic meadow patchiness (ZERO vertical noise streaking on island cliffs!)
+            vec2 triPatchCoord = wp3.xz * triW.y + wp3.zy * triW.x + wp3.xy * triW.z;
+            float macroPatch = rGrassNoise(triPatchCoord * 0.075);
+            float medPatch = rGrassNoise(triPatchCoord * 0.23 + vec2(11.7, 3.3));
             float accentPatch = smoothstep(0.44, 0.84, medPatch * 0.62 + bladeH * 0.38);
 
             vec3 photoHueVar = clamp(linAlbNear / max(0.04, lumNear), vec3(0.76), vec3(1.26));
@@ -999,52 +1007,54 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
 
             float patchMod = (1.0 + (macroPatch - 0.5) * 0.22 * pVar) * aoMod;
 
-            // Optional Manicured Mown Rough Pattern — organically feathered by real grass blades
+            // Optional Manicured Mown Rough Pattern — fades cleanly to 0% on steep island cliffs so stripes NEVER stretch vertically!
             float mowOn = uRoughParamsB.w;
             vec3 mowTiltN = vec3(0.0);
             if (mowOn > 0.5) {
-              float mInvT = uRoughMowA.x;
-              float mCos = uRoughMowA.y;
-              float mSin = uRoughMowA.z;
-              float mCon = uRoughMowA.w;
-              float mPat = uRoughMowB;
-              vec2 mRot = vec2(wp.x * mCos - wp.y * mSin, wp.x * mSin + wp.y * mCos);
-              float bladeEdge = (bladeH - 0.5) * (0.045 + 0.035 * nearFade);
-              float mu = mRot.x * mInvT + bladeEdge;
-              float mv = mRot.y * mInvT - bladeEdge;
-              float wU = rMowWave(mu);
-              float wV = rMowWave(mv);
-              float mowVal = wU;
-              if (mPat > 2.5) {
-                mowVal = rMowWave(mu + sin(mv * 6.2831853) * 0.16);
-              } else if (mPat > 1.5) {
-                float d1 = rMowWave(mu + mv);
-                float d2 = rMowWave(mu - mv);
-                mowVal = d1 * (1.0 - d2) + (1.0 - d1) * d2;
-              } else if (mPat > 0.5) {
-                mowVal = wU * (1.0 - wV) + (1.0 - wU) * wV;
+              float slopeSoft = smoothstep(0.58, 0.88, normalW.y);
+              float effCon = uRoughMowA.w * slopeSoft;
+              if (effCon > 0.005) {
+                float mInvT = uRoughMowA.x;
+                float mCos = uRoughMowA.y;
+                float mSin = uRoughMowA.z;
+                float mPat = uRoughMowB;
+                vec2 mRot = vec2(wp.x * mCos - wp.y * mSin, wp.x * mSin + wp.y * mCos);
+                float bladeEdge = (bladeH - 0.5) * (0.045 + 0.035 * nearFade);
+                float mu = mRot.x * mInvT + bladeEdge;
+                float mv = mRot.y * mInvT - bladeEdge;
+                float wU = rMowWave(mu);
+                float wV = rMowWave(mv);
+                float mowVal = wU;
+                if (mPat > 2.5) {
+                  mowVal = rMowWave(mu + sin(mv * 6.2831853) * 0.16);
+                } else if (mPat > 1.5) {
+                  float d1 = rMowWave(mu + mv);
+                  float d2 = rMowWave(mu - mv);
+                  mowVal = d1 * (1.0 - d2) + (1.0 - d1) * d2;
+                } else if (mPat > 0.5) {
+                  mowVal = wU * (1.0 - wV) + (1.0 - wU) * wV;
+                }
+                float mowFactor = mix(1.0 - effCon * 0.24, 1.0 + effCon * 0.22, mowVal);
+                patchMod *= mowFactor;
+                vec3 mowDirW = vec3(mCos, 0.0, -mSin);
+                mowTiltN = mowDirW * ((mowVal - 0.5) * 0.14 * effCon);
               }
-              float slopeSoft = smoothstep(0.42, 0.85, normalW.y);
-              float effCon = mCon * (0.35 + 0.65 * slopeSoft);
-              float mowFactor = mix(1.0 - effCon * 0.24, 1.0 + effCon * 0.22, mowVal);
-              patchMod *= mowFactor;
-              vec3 mowDirW = vec3(mCos, 0.0, -mSin);
-              mowTiltN = mowDirW * ((mowVal - 0.5) * 0.14 * effCon);
             }
 
             surfaceAlbedo = clamp(grassCol * patchMod, vec3(0.01), vec3(1.0));
 
-            // 2 Normal map fetches (top + dominant slope axis) — safe normalize guard prevents NaN!
-            vec3 nTop = texture2D(uRoughNormalTex, uvTopNear).rgb * 2.0 - 1.0;
-            vec3 nSide = texture2D(uRoughNormalTex, uvSideNear).rgb * 2.0 - 1.0;
-            vec3 worldNTop = vec3(nTop.x, 0.0, nTop.y * nSign.y);
-            vec3 worldNSide = mix(
-              vec3(nSide.x * nSign.z, nSide.y, 0.0),
-              vec3(0.0, nSide.y, nSide.x * nSign.x),
-              useXSide
-            );
-            float nStr = (0.38 + bDens * 0.34 + tDepth * 0.26 + ultraClose * 0.18) * (0.55 + 0.45 * nearFade);
-            vec3 triNorm = (worldNTop * topWeight + worldNSide * sideWeight) * nStr;
+            // Smooth 3-axis Triplanar Normal map (skip distant >44m micro-normal fetches to keep mobile GPU silky smooth!)
+            vec3 triNorm = vec3(0.0);
+            if (nearFade > 0.02) {
+              vec3 nY = texture2D(uRoughNormalTex, uvYNear).rgb * 2.0 - 1.0;
+              vec3 nX = texture2D(uRoughNormalTex, uvXNear).rgb * 2.0 - 1.0;
+              vec3 nZ = texture2D(uRoughNormalTex, uvZNear).rgb * 2.0 - 1.0;
+              vec3 worldNY = vec3(nY.x, 0.0, nY.y * nSign.y);
+              vec3 worldNX = vec3(0.0, nX.y, nX.x * nSign.x);
+              vec3 worldNZ = vec3(nZ.x * nSign.z, nZ.y, 0.0);
+              float nStr = (0.38 + bDens * 0.34 + tDepth * 0.26 + ultraClose * 0.18) * (0.55 + 0.45 * nearFade);
+              triNorm = (worldNY * triW.y + worldNX * triW.x + worldNZ * triW.z) * nStr;
+            }
             vec3 nCand = normalW + triNorm + mowTiltN;
             normalW = length(nCand) > 1e-4 ? normalize(nCand) : normalW;
           }

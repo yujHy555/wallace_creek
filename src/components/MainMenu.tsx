@@ -1,12 +1,14 @@
 import React from 'react';
 import { LogOut, Maximize2, Minimize2, Settings } from 'lucide-react';
+import { WALLACE_CREEK_COURSE } from '../golf/courseManifest';
 import { golfAudio } from '../golf/golfAudio';
 
 interface MainMenuProps {
   holeDistanceM: number;
+  holeDistancesByNumber: Record<number, number>;
   isFullscreen: boolean;
   fullscreenSupported: boolean;
-  onPlayHole1: () => void;
+  onSelectHole: (holeNumber: number, startPlaying?: boolean) => void;
   onToggleFullscreen: () => void;
   onOpenSettings: () => void;
   onQuitGame: () => void;
@@ -14,13 +16,19 @@ interface MainMenuProps {
 
 export const MainMenu: React.FC<MainMenuProps> = ({
   holeDistanceM,
+  holeDistancesByNumber,
   isFullscreen,
   fullscreenSupported,
-  onPlayHole1,
+  onSelectHole,
   onToggleFullscreen,
   onOpenSettings,
   onQuitGame,
 }) => {
+  const readyHoles = WALLACE_CREEK_COURSE.filter((h) => h.ready);
+  const hole1 = WALLACE_CREEK_COURSE[0];
+  const hole2 = WALLACE_CREEK_COURSE[1];
+  const hole1Dist = holeDistancesByNumber[1] ?? holeDistanceM ?? hole1.distanceM;
+  const hole2Dist = holeDistancesByNumber[2] ?? hole2.distanceM;
   const playMenuSfx = (freq: number) => {
     golfAudio.unlockAndPreload();
     golfAudio.playUiClick(freq);
@@ -45,7 +53,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               P1: WALLACE
             </div>
             <div className="text-[9px] sm:text-[10px] font-extrabold text-yellow-300 tracking-wider">
-              HOLE 1 READY
+              {readyHoles.length > 1 ? `HOLES 1–${readyHoles.length} READY` : 'HOLE 1 READY'}
             </div>
           </div>
           <div
@@ -72,38 +80,72 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           />
         </div>
 
-        {/* Glossy Blue Vertical Arcade Menu Panel matching reference image */}
-        <div className="arcade-menu-panel pointer-events-auto rounded-3xl p-2.5 sm:p-4 [@media(max-height:500px)]:p-2 w-full max-w-[260px] sm:max-w-[300px] md:max-w-[330px] [@media(max-height:500px)]:max-w-[235px] sm:ml-2 md:ml-4 sm:mb-2 md:mb-4 flex flex-col gap-2 sm:gap-3 [@media(max-height:500px)]:gap-1.5">
-          {/* 1. PLAY HOLE 1 (Giant Green Glossy Button with Golf Ball Icon) */}
-          <button
-            onClick={() => {
-              playMenuSfx(720);
-              onPlayHole1();
-            }}
-            className="arcade-btn-green w-full rounded-2xl px-3 sm:px-4 py-2.5 sm:py-4 [@media(max-height:500px)]:py-2 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
-          >
-            {/* Crisp Cartoon Dimpled Golf Ball Icon */}
-            <div className="w-9 h-9 sm:w-12 sm:h-12 [@media(max-height:500px)]:w-8 [@media(max-height:500px)]:h-8 rounded-full bg-gradient-to-br from-white via-slate-100 to-slate-300 border-[3px] border-[#15360b] shadow-inner flex items-center justify-center shrink-0">
-              <svg viewBox="0 0 36 36" className="w-6 h-6 sm:w-8 sm:h-8">
-                <circle cx="13" cy="12" r="2" fill="#cbd5e1" />
-                <circle cx="20" cy="11" r="2" fill="#cbd5e1" />
-                <circle cx="25" cy="16" r="2" fill="#cbd5e1" />
-                <circle cx="16" cy="18" r="2.1" fill="#cbd5e1" />
-                <circle cx="22" cy="23" r="2" fill="#cbd5e1" />
-                <circle cx="12" cy="23" r="1.9" fill="#cbd5e1" />
-              </svg>
-            </div>
-            <div className="flex flex-col items-start text-left leading-tight">
-              <span className="text-xl sm:text-3xl [@media(max-height:500px)]:text-lg font-black tracking-wide arcade-text-shadow">
-                PLAY HOLE 1
-              </span>
-              <span className="text-[10px] sm:text-[11px] font-black tracking-wider text-lime-100 uppercase">
-                ALPINE DROP · PAR 3 · {holeDistanceM} M
-              </span>
-            </div>
-          </button>
+        {/* Glossy Blue Vertical Arcade Menu Panel (auto-adapts cleanly on desktop AND short mobile landscape!) */}
+        <div className="arcade-menu-panel pointer-events-auto rounded-3xl p-2.5 sm:p-4 [@media(max-height:500px)]:p-2 w-full max-w-[260px] sm:max-w-[300px] md:max-w-[330px] [@media(max-height:500px)]:max-w-[290px] sm:ml-2 md:ml-4 sm:mb-2 md:mb-4 flex flex-col gap-2 sm:gap-2.5 [@media(max-height:500px)]:gap-1.5">
+          {/* Play Hole 1 & Play Hole 2 (stacked on desktop/tablet, side-by-side compact on short mobile landscape!) */}
+          <div className="flex flex-col gap-2 sm:gap-2.5 [@media(max-height:500px)]:grid [@media(max-height:500px)]:grid-cols-2 [@media(max-height:500px)]:gap-1.5">
+            {/* 1. PLAY HOLE 1 */}
+            <button
+              type="button"
+              onClick={() => {
+                playMenuSfx(720);
+                onSelectHole(1, true);
+              }}
+              className="arcade-btn-green w-full rounded-2xl px-3 sm:px-4 [@media(max-height:500px)]:px-2 py-2.5 sm:py-3.5 [@media(max-height:500px)]:py-2 flex items-center gap-2.5 sm:gap-3.5 [@media(max-height:500px)]:gap-1.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
+            >
+              <div className="w-9 h-9 sm:w-11 sm:h-11 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-full bg-gradient-to-br from-white via-slate-100 to-slate-300 border-[3px] [@media(max-height:500px)]:border-2 border-[#15360b] shadow-inner flex items-center justify-center shrink-0">
+                <svg viewBox="0 0 36 36" className="w-6 h-6 sm:w-7 sm:h-7 [@media(max-height:500px)]:w-4.5 [@media(max-height:500px)]:h-4.5">
+                  <circle cx="13" cy="12" r="2" fill="#cbd5e1" />
+                  <circle cx="20" cy="11" r="2" fill="#cbd5e1" />
+                  <circle cx="25" cy="16" r="2" fill="#cbd5e1" />
+                  <circle cx="16" cy="18" r="2.1" fill="#cbd5e1" />
+                  <circle cx="22" cy="23" r="2" fill="#cbd5e1" />
+                  <circle cx="12" cy="23" r="1.9" fill="#cbd5e1" />
+                </svg>
+              </div>
+              <div className="flex flex-col items-start text-left leading-tight min-w-0">
+                <span className="text-lg sm:text-2xl [@media(max-height:500px)]:text-sm font-black tracking-wide arcade-text-shadow whitespace-nowrap">
+                  PLAY HOLE 1
+                </span>
+                <span className="text-[10px] sm:text-[11px] [@media(max-height:500px)]:text-[8.5px] font-black tracking-wider text-lime-100 uppercase truncate max-w-full">
+                  {hole1.name} · P{hole1.par} · {hole1Dist}M
+                </span>
+              </div>
+            </button>
 
-          {/* 2. FULLSCREEN MODE (Glossy Blue Arcade Button) */}
+            {/* 2. PLAY HOLE 2 */}
+            {hole2?.ready && (
+              <button
+                type="button"
+                onClick={() => {
+                  playMenuSfx(760);
+                  onSelectHole(2, true);
+                }}
+                className="arcade-btn-green w-full rounded-2xl px-3 sm:px-4 [@media(max-height:500px)]:px-2 py-2.5 sm:py-3.5 [@media(max-height:500px)]:py-2 flex items-center gap-2.5 sm:gap-3.5 [@media(max-height:500px)]:gap-1.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
+              >
+                <div className="w-9 h-9 sm:w-11 sm:h-11 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-full bg-gradient-to-br from-white via-slate-100 to-slate-300 border-[3px] [@media(max-height:500px)]:border-2 border-[#15360b] shadow-inner flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 36 36" className="w-6 h-6 sm:w-7 sm:h-7 [@media(max-height:500px)]:w-4.5 [@media(max-height:500px)]:h-4.5">
+                    <circle cx="13" cy="12" r="2" fill="#cbd5e1" />
+                    <circle cx="20" cy="11" r="2" fill="#cbd5e1" />
+                    <circle cx="25" cy="16" r="2" fill="#cbd5e1" />
+                    <circle cx="16" cy="18" r="2.1" fill="#cbd5e1" />
+                    <circle cx="22" cy="23" r="2" fill="#cbd5e1" />
+                    <circle cx="12" cy="23" r="1.9" fill="#cbd5e1" />
+                  </svg>
+                </div>
+                <div className="flex flex-col items-start text-left leading-tight min-w-0">
+                  <span className="text-lg sm:text-2xl [@media(max-height:500px)]:text-sm font-black tracking-wide arcade-text-shadow whitespace-nowrap">
+                    PLAY HOLE 2
+                  </span>
+                  <span className="text-[10px] sm:text-[11px] [@media(max-height:500px)]:text-[8.5px] font-black tracking-wider text-lime-100 uppercase truncate max-w-full">
+                    {hole2.name} · P{hole2.par} · {hole2Dist}M
+                  </span>
+                </div>
+              </button>
+            )}
+          </div>
+
+          {/* 3. FULLSCREEN MODE (Glossy Blue Arcade Button) */}
           <button
             onClick={() => {
               playMenuSfx(640);
@@ -116,7 +158,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 : 'Fullscreen mode (use Add to Home Screen on iOS Safari for full-bleed)'
             }
           >
-            <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-xl bg-sky-950/35 border border-white/35 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-6.5 [@media(max-height:500px)]:h-6.5 rounded-xl bg-sky-950/35 border border-white/35 flex items-center justify-center shrink-0">
               {isFullscreen ? (
                 <Minimize2 className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.8]" />
               ) : (
@@ -128,37 +170,38 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </span>
           </button>
 
-          {/* 3. SETTINGS (Glossy Slate Button — HDRI/Sun Lighting, Wind & Controls) */}
-          <button
-            onClick={() => {
-              playMenuSfx(580);
-              onOpenSettings();
-            }}
-            className="arcade-btn-slate w-full rounded-2xl px-3 sm:px-4 py-2 sm:py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
-          >
-            <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-xl bg-slate-950/30 border border-white/30 flex items-center justify-center shrink-0">
-              <Settings className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.6]" />
-            </div>
-            <span className="text-sm sm:text-lg [@media(max-height:500px)]:text-sm font-black tracking-wide arcade-text-shadow">
-              SETTINGS
-            </span>
-          </button>
+          {/* 4 & 5. SETTINGS & QUIT (stacked on desktop, side-by-side compact on short mobile landscape so ZERO clipping!) */}
+          <div className="flex flex-col gap-2 sm:gap-2.5 [@media(max-height:500px)]:grid [@media(max-height:500px)]:grid-cols-2 [@media(max-height:500px)]:gap-1.5">
+            <button
+              onClick={() => {
+                playMenuSfx(580);
+                onOpenSettings();
+              }}
+              className="arcade-btn-slate w-full rounded-2xl px-3 sm:px-4 [@media(max-height:500px)]:px-2 py-2 sm:py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 [@media(max-height:500px)]:gap-1.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
+            >
+              <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-6.5 [@media(max-height:500px)]:h-6.5 rounded-xl bg-slate-950/30 border border-white/30 flex items-center justify-center shrink-0">
+                <Settings className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.6]" />
+              </div>
+              <span className="text-sm sm:text-lg [@media(max-height:500px)]:text-xs font-black tracking-wide arcade-text-shadow">
+                SETTINGS
+              </span>
+            </button>
 
-          {/* 4. QUIT GAME (Glossy Vibrant Red Button) */}
-          <button
-            type="button"
-            onClick={() => {
-              onQuitGame();
-            }}
-            className="arcade-btn-red w-full rounded-2xl px-3 sm:px-4 py-2 sm:py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
-          >
-            <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-xl bg-rose-950/35 border border-white/30 flex items-center justify-center shrink-0">
-              <LogOut className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.6]" />
-            </div>
-            <span className="text-sm sm:text-lg [@media(max-height:500px)]:text-sm font-black tracking-wide arcade-text-shadow">
-              QUIT GAME
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuitGame();
+              }}
+              className="arcade-btn-red w-full rounded-2xl px-3 sm:px-4 [@media(max-height:500px)]:px-2 py-2 sm:py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 [@media(max-height:500px)]:gap-1.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
+            >
+              <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-6.5 [@media(max-height:500px)]:h-6.5 rounded-xl bg-rose-950/35 border border-white/30 flex items-center justify-center shrink-0">
+                <LogOut className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.6]" />
+              </div>
+              <span className="text-sm sm:text-lg [@media(max-height:500px)]:text-xs font-black tracking-wide arcade-text-shadow">
+                QUIT GAME
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 

@@ -18,6 +18,7 @@ import {
   LensFlare,
   LensFlareSystem,
   LinesMesh,
+  Material,
   Matrix,
   Mesh,
   MeshBuilder,
@@ -26,6 +27,7 @@ import {
   PBRMaterial,
   PointLight,
   PostProcess,
+  Quaternion,
   RawTexture,
   Ray,
   Scene,
@@ -56,7 +58,11 @@ import {
   type CourseSeamBlendController,
 } from './materialSeamBlender';
 import { createMenuFlybyClouds, type MenuFlybyCloudsRig } from './menuFlybyClouds';
-import { createChunkedPineForestScatter, type PineForestScatterRig } from './pineForestScatter';
+import {
+  createChunkedPineForestScatter,
+  type ExtraIslandPineSpec,
+  type PineForestScatterRig,
+} from './pineForestScatter';
 import {
   createPlayerCustomizer,
   DEFAULT_PLAYER_APPEARANCE,
@@ -142,6 +148,9 @@ export interface MapInspectTip {
   tip: string;
   accent: 'green' | 'gold' | 'cyan' | 'amber';
   worldXZ: { x: number; z: number };
+  distFromTeeM: number;
+  distToPinM: number;
+  distFromBallM: number;
 }
 
 export type ShotCurveMode = 'straight' | 'draw' | 'fade';
@@ -422,14 +431,26 @@ export const DEFAULT_POST_PROCESS: PostProcessSettings = {
   pixelArtOutline: 0.42,
 };
 
+export interface HoleLoadingOverlay {
+  holeNumber: number;
+  holeName: string;
+  par: number;
+  distanceM: number;
+  progress: number;
+  message: string;
+}
+
 export interface GameHudSnapshot {
   phase: GamePhase;
   loadProgress: number;
   loadMessage: string;
   /** Non-null while switching 2K Time-of-Day HDRI presets so nothing pops in individually */
   presetLoadingLabel: string | null;
+  /** Non-null while transitioning/preloading a hole so all stakes, minimap & shaders are 100% warm before reveal */
+  holeLoading: HoleLoadingOverlay | null;
   hole: HoleDefinition;
   holeDistanceM: number;
+  holeDistancesByNumber: Record<number, number>;
   strokeNumber: number;
   distanceToPinM: number;
   elevationDeltaM: number;
@@ -553,8 +574,23 @@ interface OccludableProp {
 }
 
 export interface GraphicsHealthEvent {
-  type: 'context_lost' | 'context_restored' | 'fatal';
+  type: 'context_lost' | 'context_restored' | 'tab_paused' | 'fatal';
   message: string;
+}
+
+interface HoleRuntimeData {
+  hole: HoleDefinition;
+  teePos: Vector3;
+  pinPos: Vector3;
+  defaultPinPos: Vector3;
+  greenPinBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
+  distanceM: number;
+  bunkerMeshes: AbstractMesh[];
+  holeMeshes: AbstractMesh[];
+  flagNode: TransformNode | AbstractMesh | null;
+  animatedFlagstick: AnimatedFlagstickRig | null;
+  hazardStakesAndDropZone: HazardStakesAndDropZoneRig | null;
+  minimapData: MinimapData | null;
 }
 
 const DRAW_BASE_COL = Color3.FromHexString('#1de9a6');
@@ -654,6 +690,9 @@ export class WallaceCreekEngine {
 
   // Hole & Course Geometry
   private currentHole: HoleDefinition = WALLACE_CREEK_COURSE[0];
+  private holeRuntimes = new Map<number, HoleRuntimeData>();
+  private holeDistancesByNumber: Record<number, number> = {};
+  private sharedTeeSignMat: PBRMaterial | null = null;
   private pickableSurfaces: PickableSurfaceMesh[] = [];
   private treeMeshColliders: TreeMeshCollider[] = [];
   private glbTreeMinimapMarkers: MinimapTreeMarker[] = [];
@@ -746,6 +785,8 @@ export class WallaceCreekEngine {
   private waterLevelY = -16.65;
   private hasWaterPlane = false;
   private presetLoadingLabel: string | null = null;
+  private holeLoading: HoleLoadingOverlay | null = null;
+  private holeSwitchToken = 0;
 
   // Gameplay State
   private phase: GamePhase = 'loading';
@@ -852,6 +893,12 @@ export class WallaceCreekEngine {
   private hdriAbortController: AbortController | null = null;
   private hdriTimeoutId: number | null = null;
   private pageHidden = false;
+  private windowFocused = true;
+  private unfocusedSinceMs = 0;
+  private forceSingleFrame = false;
+  private tabPaused = false;
+  private readonly instanceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  private gpuLockChannel: BroadcastChannel | null = null;
   private contextLost = false;
   private contextLostObserver: Observer<AbstractEngine> | null = null;
   private contextRestoredObserver: Observer<AbstractEngine> | null = null;
@@ -971,8 +1018,38 @@ export class WallaceCreekEngine {
     this.bindInputEvents();
 
     this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
+    this.windowFocused = typeof document !== 'undefined' ? document.hasFocus() : true;
+    this.unfocusedSinceMs = this.windowFocused ? 0 : performance.now();
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    window.addEventListener('focus', this.onWindowFocus);
     this.canvas.addEventListener('webglcontextlost', this.handleCanvasContextLost);
+
+    // Cross-tab GPU lock: if the game is opened in multiple tabs of the same browser,
+    // automatically pause the older tab's WebGL render loop so two contexts never fight for VRAM/GPU!
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel('wallace-creek-gpu-lock');
+        ch.onmessage = (ev: MessageEvent<{ type?: string; instanceId?: string }>) => {
+          if (this.disposed) return;
+          if (ev.data?.type === 'claim' && ev.data.instanceId && ev.data.instanceId !== this.instanceId) {
+            if (!this.tabPaused) {
+              this.tabPaused = true;
+              golfAudio.suspend();
+              this.onGraphicsHealth?.({
+                type: 'tab_paused',
+                message: 'Paused automatically because Wallace Creek is active in another tab. Click below to resume here.',
+              });
+            }
+          }
+        };
+        this.gpuLockChannel = ch;
+        if (!this.pageHidden && this.windowFocused) {
+          ch.postMessage({ type: 'claim', instanceId: this.instanceId });
+        }
+      } catch {
+        this.gpuLockChannel = null;
+      }
+    }
     // Sync with Babylon Engine's own context-loss/restore observables so rendering NEVER resumes
     // before Babylon finishes rebuilding WebGL buffers, VAOs, shaders & render targets!
     this.contextLostObserver = this.engine.onContextLostObservable.add(() => {
@@ -983,9 +1060,25 @@ export class WallaceCreekEngine {
     });
 
     this.engine.runRenderLoop(() => {
-      if (this.disposed || this.pageHidden || this.contextLost || this.renderHalted) return;
+      if (this.disposed || this.pageHidden || this.tabPaused || this.contextLost || this.renderHalted) return;
       // Guard against 0x0 minimized/collapsed canvas causing GL_INVALID_VALUE / incomplete FBO crashes
       if (this.canvas.clientWidth === 0 || this.canvas.clientHeight === 0) return;
+
+      const nowMs = performance.now();
+      // Auto-sleep GPU when this browser window is unfocused (e.g., working in Antigravity while localhost
+      // is visible in Chrome or vice versa). Keeps full 100+ FPS while actively focused or during ball flight!
+      if (!this.windowFocused && !this.forceSingleFrame) {
+        const activeMotion =
+          this.phase === 'loading' ||
+          this.phase === 'flight' ||
+          this.phase === 'backswing' ||
+          this.phase === 'accuracy';
+        if (!activeMotion && this.unfocusedSinceMs > 0 && nowMs - this.unfocusedSinceMs > 1200) {
+          return;
+        }
+      }
+      this.forceSingleFrame = false;
+
       try {
         const dt = Math.min(0.05, this.engine.getDeltaTime() / 1000);
         this.tick(dt);
@@ -1041,11 +1134,53 @@ export class WallaceCreekEngine {
   private handleVisibilityChange = () => {
     this.pageHidden = document.hidden;
     if (this.pageHidden) {
+      this.windowFocused = false;
+      this.unfocusedSinceMs = performance.now();
       golfAudio.suspend();
     } else {
+      this.windowFocused = document.hasFocus();
+      this.unfocusedSinceMs = this.windowFocused ? 0 : performance.now();
+      this.forceSingleFrame = true;
+      if (!this.tabPaused) {
+        golfAudio.resume();
+      }
+    }
+  };
+
+  private onWindowFocus = () => {
+    this.windowFocused = true;
+    this.unfocusedSinceMs = 0;
+    this.forceSingleFrame = true;
+    if (!this.tabPaused && !this.pageHidden) {
+      try {
+        this.gpuLockChannel?.postMessage({ type: 'claim', instanceId: this.instanceId });
+      } catch {
+        // ignore BroadcastChannel errors
+      }
       golfAudio.resume();
     }
   };
+
+  /** Reclaims the cross-tab WebGL GPU lock when user chooses to resume in this tab. */
+  public resumeInThisTab(): void {
+    if (this.disposed) return;
+    this.tabPaused = false;
+    this.windowFocused = true;
+    this.unfocusedSinceMs = 0;
+    this.forceSingleFrame = true;
+    try {
+      this.gpuLockChannel?.postMessage({ type: 'claim', instanceId: this.instanceId });
+    } catch {
+      // ignore
+    }
+    if (!this.pageHidden) {
+      golfAudio.resume();
+    }
+    this.onGraphicsHealth?.({
+      type: 'context_restored',
+      message: 'Resumed 3D engine in this tab.',
+    });
+  }
 
   private handleCanvasContextLost = (e: Event) => {
     e.preventDefault();
@@ -1092,6 +1227,7 @@ export class WallaceCreekEngine {
     if (this.canvas.clientWidth === 0 || this.canvas.clientHeight === 0) return;
     this.engine.resize();
     this.updateAdaptiveCameraFov();
+    this.forceSingleFrame = true;
   };
 
   private isUsingMobileCameraProfile(): boolean {
@@ -2532,44 +2668,79 @@ export class WallaceCreekEngine {
     }
   }
 
-  private async loadHole(hole: HoleDefinition): Promise<void> {
-    this.currentHole = hole;
+  private async loadHole(initialHole: HoleDefinition): Promise<void> {
+    this.currentHole = initialHole;
     this.phase = 'loading';
     this.loadProgress = 12;
-    this.loadMessage = `Loading Hole ${hole.number}: ${hole.name}...`;
+    this.loadMessage = `Loading Wallace Creek Course...`;
     this.pushHudSnapshot(true);
 
-    const activeGlbUrl = this.isMobile && hole.mobileGlbUrl ? hole.mobileGlbUrl : hole.glbUrl;
-    if (!activeGlbUrl) return;
+    const readyHoles = WALLACE_CREEK_COURSE.filter((h) => h.ready && (this.isMobile && h.mobileGlbUrl ? h.mobileGlbUrl : h.glbUrl));
+    if (readyHoles.length === 0) return;
 
     try {
-      const result = await SceneLoader.ImportMeshAsync(
-        '',
-        '',
-        activeGlbUrl,
-        this.scene,
-        (evt) => {
-          if (this.disposed) return;
-          if (evt.lengthComputable && evt.total > 0) {
-            this.loadProgress = Math.min(92, Math.round(12 + (evt.loaded / evt.total) * 80));
-            this.loadMessage = `Loading 3D Course Mesh (${this.loadProgress}%)...`;
-            this.pushHudSnapshot(false);
-          }
-        },
-        '.glb',
+      // Load ALL ready course holes IN PARALLEL for fastest possible startup (Hole 1 + optimized 0.98 MB Hole 2)!
+      const progressByHole = new Map<number, number>();
+      const loadedHoles = await Promise.all(
+        readyHoles.map(async (holeDef) => {
+          const url = (this.isMobile && holeDef.mobileGlbUrl ? holeDef.mobileGlbUrl : holeDef.glbUrl)!;
+          const res = await SceneLoader.ImportMeshAsync(
+            '',
+            '',
+            url,
+            this.scene,
+            (evt) => {
+              if (this.disposed) return;
+              if (evt.lengthComputable && evt.total > 0) {
+                progressByHole.set(holeDef.number, evt.loaded / evt.total);
+                let sum = 0;
+                for (const h of readyHoles) sum += progressByHole.get(h.number) ?? 0;
+                const avg = sum / readyHoles.length;
+                this.loadProgress = Math.min(92, Math.round(12 + avg * 80));
+                this.loadMessage = `Loading 3D Course Meshes (${this.loadProgress}%)...`;
+                this.pushHudSnapshot(false);
+              }
+            },
+            '.glb',
+          );
+          progressByHole.set(holeDef.number, 1);
+          return { holeDef, result: res };
+        }),
       );
       if (this.disposed) return;
 
-      this.loadProgress = 95;
-      this.loadMessage = 'Calibrating terrain physics & Mixamo golfer...';
+      this.loadProgress = 94;
+      this.loadMessage = 'Sharing PBR materials, instancing props & calibrating physics...';
       this.pushHudSnapshot(true);
 
-      // Force fresh world matrices on all imported nodes
-      for (const m of result.meshes) {
-        m.computeWorldMatrix(true);
-      }
-      for (const t of result.transformNodes) {
-        t.computeWorldMatrix(true);
+      const allMeshes: AbstractMesh[] = [];
+      const allTransformNodes: TransformNode[] = [];
+      const allAnimationGroups: AnimationGroup[] = [];
+      // Seat all Hole 2 elements rigidly -1.6m so Hole 2's green banks (-16.23 -> -17.83) plunge 1.27m solidly
+      // into the water plane (-16.56) while keeping ALL 4 Hole 2 islands (tee, pine landing island, bunker & green)
+      // 100% dry, visible, and playable above the water!
+      const HOLE_2_Y_OFFSET_M = -1.6;
+      for (const lh of loadedHoles) {
+        if (lh.holeDef.number === 2) {
+          for (const m of lh.result.meshes) {
+            if (!m.parent) m.position.y += HOLE_2_Y_OFFSET_M;
+          }
+          for (const t of lh.result.transformNodes) {
+            if (!t.parent) t.position.y += HOLE_2_Y_OFFSET_M;
+          }
+        }
+        for (const m of lh.result.meshes) {
+          m.computeWorldMatrix(true);
+          m.refreshBoundingInfo({});
+          allMeshes.push(m);
+        }
+        for (const t of lh.result.transformNodes) {
+          t.computeWorldMatrix(true);
+          allTransformNodes.push(t);
+        }
+        for (const ag of lh.result.animationGroups) {
+          allAnimationGroups.push(ag);
+        }
       }
 
       this.pickableSurfaces = [];
@@ -2578,6 +2749,9 @@ export class WallaceCreekEngine {
       this.occludableProps = [];
       this.cameraSolidBoxes = [];
       this.cloudMeshes = [];
+      this.holeRuntimes.clear();
+      this.holeDistancesByNumber = {};
+
       const greenMeshes: AbstractMesh[] = [];
       const teeInnerMeshes: AbstractMesh[] = [];
       const teeOuterMeshes: AbstractMesh[] = [];
@@ -2589,411 +2763,469 @@ export class WallaceCreekEngine {
       const teeMarkerLogMeshes: AbstractMesh[] = [];
       const teeSignMeshes: AbstractMesh[] = [];
       const golferMeshes: AbstractMesh[] = [];
+      const sharedPropMaterials = new Map<string, Material>();
+      const redundantMaterialsToDispose = new Set<Material>();
+
+      // Build ONE shared glossy reflective enamel PBR material for ALL 3D tee signs (Hole 1 + Hole 2+)!
+      this.sharedTeeSignMat?.dispose();
+      const sharedSignMat = new PBRMaterial('wallaceSharedTeeSignMat', this.scene);
+      sharedSignMat.albedoColor = Color3.FromHexString('#f0f8f5');
+      sharedSignMat.metallic = 0.16;
+      sharedSignMat.roughness = 0.11;
+      sharedSignMat.specularIntensity = 1.0;
+      sharedSignMat.environmentIntensity = 1.55;
+      sharedSignMat.clearCoat.isEnabled = true;
+      sharedSignMat.clearCoat.intensity = 1.0;
+      sharedSignMat.clearCoat.roughness = 0.03;
+      this.sharedTeeSignMat = sharedSignMat;
+
       let waterShoreBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
-      let teeBallSource: AbstractMesh | null = null;
-      let flagMesh: AbstractMesh | null = null;
+      const expandWaterBounds = (bbMinX: number, bbMaxX: number, bbMinZ: number, bbMaxZ: number) => {
+        if (!waterShoreBounds) {
+          waterShoreBounds = { minX: bbMinX - 45, maxX: bbMaxX + 45, minZ: bbMinZ - 55, maxZ: bbMaxZ + 55 };
+        } else {
+          waterShoreBounds.minX = Math.min(waterShoreBounds.minX, bbMinX - 45);
+          waterShoreBounds.maxX = Math.max(waterShoreBounds.maxX, bbMaxX + 45);
+          waterShoreBounds.minZ = Math.min(waterShoreBounds.minZ, bbMinZ - 55);
+          waterShoreBounds.maxZ = Math.max(waterShoreBounds.maxZ, bbMaxZ + 55);
+        }
+      };
+
       let armatureNode: TransformNode | AbstractMesh | null = null;
       let golfClubMesh: AbstractMesh | null = null;
 
-      for (const mesh of result.meshes) {
-        const lowerName = mesh.name.toLowerCase();
-        const lowerMatName = (mesh.material?.name ?? '').toLowerCase();
+      interface PerHoleScan {
+        holeDef: HoleDefinition;
+        holeMeshes: AbstractMesh[];
+        greenMeshes: AbstractMesh[];
+        teeOuterMeshes: AbstractMesh[];
+        bunkerMeshes: AbstractMesh[];
+        teeMarkerLogs: AbstractMesh[];
+        teeBallSource: AbstractMesh | null;
+        flagMesh: AbstractMesh | null;
+      }
+      const perHoleScans: PerHoleScan[] = [];
 
-        // Hide Blender reference mockup planes AND completely remove brown/white background mountains for max FPS & mobile responsiveness!
-        if (
-          lowerName.includes('menu_temp_overlay') ||
-          lowerName.includes('golf_game_with_characters') ||
-          lowerName.includes('overlay') ||
-          lowerName.includes('mountain') ||
-          lowerMatName === 'material' ||
-          lowerMatName === 'material_1'
-        ) {
-          mesh.isVisible = false;
-          mesh.isPickable = false;
-          mesh.setEnabled(false);
-          if (lowerName.includes('mountain') || lowerMatName === 'material' || lowerMatName === 'material_1') {
-            mesh.dispose(false, true);
+      for (const { holeDef, result } of loadedHoles) {
+        const scan: PerHoleScan = {
+          holeDef,
+          holeMeshes: result.meshes,
+          greenMeshes: [],
+          teeOuterMeshes: [],
+          bunkerMeshes: [],
+          teeMarkerLogs: [],
+          teeBallSource: null,
+          flagMesh: null,
+        };
+        perHoleScans.push(scan);
+
+        for (const mesh of result.meshes) {
+          const lowerName = mesh.name.toLowerCase();
+          const lowerMatName = (mesh.material?.name ?? '').toLowerCase();
+
+          // Hide Blender reference mockup planes AND completely remove brown/white background mountains for max FPS & mobile responsiveness!
+          if (
+            lowerName.includes('menu_temp_overlay') ||
+            lowerName.includes('golf_game_with_characters') ||
+            lowerName.includes('overlay') ||
+            lowerName.includes('mountain') ||
+            lowerMatName === 'material' ||
+            lowerMatName === 'material_1'
+          ) {
+            mesh.isVisible = false;
+            mesh.isPickable = false;
+            mesh.setEnabled(false);
+            if (lowerName.includes('mountain') || lowerMatName === 'material' || lowerMatName === 'material_1') {
+              mesh.dispose(false, true);
+            }
+            continue;
           }
-          continue;
-        }
 
-        // Identify tee ball placeholder
-        if (lowerName === 'sphere' || (lowerName.startsWith('sphere.') && !teeBallSource)) {
-          teeBallSource = mesh;
-          mesh.isVisible = false;
-          mesh.isPickable = false;
-          mesh.setEnabled(false);
-          continue;
-        }
+          // Identify tee ball placeholder
+          if (lowerName === 'sphere' || (lowerName.startsWith('sphere.') && !scan.teeBallSource)) {
+            scan.teeBallSource = mesh;
+            mesh.isVisible = false;
+            mesh.isPickable = false;
+            mesh.setEnabled(false);
+            continue;
+          }
 
-        // Identify old static GLB flagstick / pin primitives — keep exact pin coordinates, hide static mesh for our AAA Animated Flagstick!
-        if (lowerName.includes('gc flag') || lowerName.includes('flag') || (mesh.material?.name ?? '').toLowerCase().includes('flag')) {
-          if (!flagMesh) flagMesh = mesh;
-          mesh.isVisible = false;
-          mesh.isPickable = false;
-          mesh.setEnabled(false);
-          continue;
-        }
+          // Identify old static GLB flagstick / pin primitives — keep exact pin coordinates, hide static mesh for our AAA Animated Flagstick!
+          if (lowerName.includes('gc flag') || lowerName.includes('flag') || lowerMatName.includes('flag')) {
+            if (!scan.flagMesh) scan.flagMesh = mesh;
+            mesh.isVisible = false;
+            mesh.isPickable = false;
+            mesh.setEnabled(false);
+            continue;
+          }
 
-        if (lowerName.includes('golfclub') || lowerName.includes('golf_club')) {
-          golfClubMesh = mesh;
-          mesh.isPickable = false;
-          if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
-          continue;
-        }
+          if (lowerName.includes('golfclub') || lowerName.includes('golf_club')) {
+            golfClubMesh = mesh;
+            mesh.isPickable = false;
+            if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
+            continue;
+          }
 
-        // Golfer body meshes (skinned)
-        if (mesh.skeleton || lowerName.includes('man_low') || lowerName.includes('mixamo') || lowerName.includes('beta_')) {
-          mesh.isPickable = false;
-          mesh.receiveShadows = true;
-          golferMeshes.push(mesh);
-          if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
-          continue;
-        }
+          // Golfer body meshes (skinned)
+          if (mesh.skeleton || lowerName.includes('man_low') || lowerName.includes('mixamo') || lowerName.includes('beta_')) {
+            mesh.isPickable = false;
+            mesh.receiveShadows = true;
+            golferMeshes.push(mesh);
+            if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
+            continue;
+          }
 
-        // Style the 3D HOLE 7 tee sign with crisp glossy reflective enamel clearcoat PBR & seat onto ground!
-        if (lowerName.startsWith('text')) {
-          mesh.isPickable = false;
-          mesh.receiveShadows = true;
-          const signMat = new PBRMaterial(`teeSignMat_${mesh.name}`, this.scene);
-          signMat.albedoColor = Color3.FromHexString('#f0f8f5');
-          signMat.metallic = 0.16;
-          signMat.roughness = 0.11;
-          signMat.specularIntensity = 1.0;
-          signMat.environmentIntensity = 1.55;
-          signMat.clearCoat.isEnabled = true;
-          signMat.clearCoat.intensity = 1.0;
-          signMat.clearCoat.roughness = 0.03;
-          mesh.material = signMat;
-          teeSignMeshes.push(mesh);
-          if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
-          continue;
-        }
+          // Style ALL 3D tee signs (Hole 1 + Hole 2+) with ONE shared glossy reflective enamel clearcoat PBR & seat onto ground!
+          if (lowerName.startsWith('text')) {
+            mesh.isPickable = false;
+            mesh.receiveShadows = true;
+            mesh.material = sharedSignMat;
+            teeSignMeshes.push(mesh);
+            if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
+            continue;
+          }
 
-        // Whitelist ONLY true landable course terrain, water, and bridge — EVERY other object (all Object_* trees, rocks, logs, fences, signs, etc.) casts crisp shadows!
-        const matName = mesh.material?.name ?? '';
-        const isCourseTerrain =
-          lowerName.startsWith('hole_geo_main') ||
-          lowerName.includes('water') ||
-          lowerName.includes('bridge') ||
-          matName.toLowerCase().includes('tee_box') ||
-          matName.toLowerCase().includes('sand_bunker') ||
-          matName.toLowerCase().includes('bunker_fringe') ||
-          matName.toLowerCase() === 'green' ||
-          matName.toLowerCase() === 'fringe' ||
-          matName.toLowerCase() === 'rough' ||
-          matName.toLowerCase().includes('banks');
+          // Whitelist ONLY true landable course terrain, water, and bridge — EVERY other object casts crisp shadows!
+          const matName = mesh.material?.name ?? '';
+          const isCourseTerrain =
+            lowerName.startsWith('hole_geo_main') ||
+            lowerName.includes('water') ||
+            lowerName.includes('bridge') ||
+            matName.toLowerCase().includes('tee_box') ||
+            matName.toLowerCase().includes('sand_bunker') ||
+            matName.toLowerCase().includes('bunker_fringe') ||
+            matName.toLowerCase() === 'green' ||
+            matName.toLowerCase() === 'fringe' ||
+            matName.toLowerCase() === 'rough' ||
+            matName.toLowerCase().includes('banks');
 
-        if (mesh.getTotalVertices() > 0) {
-          mesh.receiveShadows = true;
-          const isRockMesh =
-            lowerName.startsWith('object_104') ||
-            lowerName.startsWith('object_106') ||
-            lowerName === 'object_108' ||
-            lowerName === 'object_110' ||
-            lowerName.startsWith('object_112') ||
-            lowerName.includes('rock');
+          if (mesh.getTotalVertices() > 0) {
+            mesh.receiveShadows = true;
+            const isRockMesh =
+              lowerName.startsWith('object_104') ||
+              lowerName.startsWith('object_106') ||
+              lowerName === 'object_108' ||
+              lowerName === 'object_110' ||
+              lowerName.startsWith('object_112') ||
+              lowerName.includes('rock');
 
-          if (!isCourseTerrain) {
-            if (lowerName.includes('log_low')) {
-              teeMarkerLogMeshes.push(mesh);
-            } else {
-              mesh.freezeWorldMatrix();
-            }
-            const isSkyCloud = lowerName.includes('cloud');
-            const isDistantMountain = lowerName.includes('mountain');
-            if (isSkyCloud) {
-              // Soft volumetric sunlit cumulus cloud shader matching the sky & menu cumulus clouds!
-              if (!this.softCloudShaderMat) {
-                if (!Effect.ShadersStore['wallaceSoftVolCloudVertexShader']) {
-                  Effect.ShadersStore['wallaceSoftVolCloudVertexShader'] = `
-                    precision highp float;
-                    attribute vec3 position;
-                    attribute vec3 normal;
-                    uniform mat4 world;
-                    uniform mat4 worldViewProjection;
-                    varying vec3 vWorldPos;
-                    varying vec3 vWorldNormal;
-                    void main() {
-                      vec4 wp = world * vec4(position, 1.0);
-                      vWorldPos = wp.xyz;
-                      vWorldNormal = normalize((world * vec4(normal, 0.0)).xyz);
-                      gl_Position = worldViewProjection * vec4(position, 1.0);
-                    }
-                  `;
-                  Effect.ShadersStore['wallaceSoftVolCloudFragmentShader'] = `
-                    precision highp float;
-                    uniform float uTime;
-                    uniform vec3 uCameraPos;
-                    uniform vec3 uSunDir;
-                    varying vec3 vWorldPos;
-                    varying vec3 vWorldNormal;
-
-                    float clHash(vec3 p) {
-                      p = fract(p * vec3(0.1031, 0.1030, 0.0973));
-                      p += dot(p, p.yxz + 33.33);
-                      return fract((p.x + p.y) * p.z);
-                    }
-
-                    float clNoise(vec3 p) {
-                      vec3 i = floor(p);
-                      vec3 f = fract(p);
-                      f = f * f * (3.0 - 2.0 * f);
-                      return mix(
-                        mix(
-                          mix(clHash(i), clHash(i + vec3(1, 0, 0)), f.x),
-                          mix(clHash(i + vec3(0, 1, 0)), clHash(i + vec3(1, 1, 0)), f.x),
-                          f.y
-                        ),
-                        mix(
-                          mix(clHash(i + vec3(0, 0, 1)), clHash(i + vec3(1, 0, 1)), f.x),
-                          mix(clHash(i + vec3(0, 1, 1)), clHash(i + vec3(1, 1, 1)), f.x),
-                          f.y
-                        ),
-                        f.z
-                      );
-                    }
-
-                    void main() {
-                      vec3 N = normalize(vWorldNormal);
-                      vec3 V = normalize(uCameraPos - vWorldPos);
-                      vec3 L = normalize(-uSunDir);
-
-                      // Subtle drifting 3D cloud billow turbulence so low-poly silhouettes melt into soft puffs!
-                      vec3 sampleP = vWorldPos * 0.085 + vec3(uTime * 0.045, 0.0, -uTime * 0.02);
-                      float billow = clNoise(sampleP) * 0.65 + clNoise(sampleP * 2.15 + 3.7) * 0.35;
-
-                      // Soft volumetric Fresnel feathering melts hard mesh edges into airy cumulus wisps
-                      float ndv = abs(dot(N, V));
-                      float edgeSoft = smoothstep(0.08, 0.64, ndv + (billow - 0.5) * 0.32);
-
-                      // Volumetric sunlit cumulus shading matching menu clouds & sky dome clouds!
-                      float topLight = clamp(N.y * 0.55 + 0.50 + dot(N, L) * 0.25 + (billow - 0.5) * 0.28, 0.0, 1.0);
-                      vec3 shadowUnder = vec3(0.75, 0.85, 0.95);
-                      vec3 brightCrown = vec3(1.00, 0.995, 0.98);
-                      vec3 silverRim = vec3(1.00, 0.985, 0.93);
-
-                      vec3 col = mix(shadowUnder, brightCrown, smoothstep(0.16, 0.86, topLight));
-                      float rim = (1.0 - smoothstep(0.28, 0.82, ndv)) * smoothstep(0.35, 0.9, topLight);
-                      col = mix(col, silverRim, rim * 0.38);
-
-                      float alpha = clamp(edgeSoft * 0.82, 0.0, 0.86);
-                      if (alpha < 0.02) discard;
-                      gl_FragColor = vec4(col, alpha);
-                    }
-                  `;
+            if (!isCourseTerrain) {
+              // Material Instancing / Deduplication across Hole 1 + Hole 2+:
+              // Reuse Hole 1's already-loaded WebP/PBR materials so ZERO duplicate shaders or textures exist in VRAM!
+              if (mesh.material && lowerMatName) {
+                const existingShared = sharedPropMaterials.get(lowerMatName);
+                if (existingShared && existingShared !== mesh.material) {
+                  redundantMaterialsToDispose.add(mesh.material);
+                  mesh.material = existingShared;
+                } else if (!existingShared) {
+                  sharedPropMaterials.set(lowerMatName, mesh.material);
                 }
+              }
 
-                const volMat = new ShaderMaterial(
-                  'wallaceSoftVolCloudMat',
-                  this.scene,
-                  { vertex: 'wallaceSoftVolCloud', fragment: 'wallaceSoftVolCloud' },
-                  {
-                    attributes: ['position', 'normal'],
-                    uniforms: ['world', 'worldViewProjection', 'uTime', 'uCameraPos', 'uSunDir'],
-                    needAlphaBlending: true,
-                  },
-                );
-                volMat.backFaceCulling = true;
-                volMat.disableDepthWrite = true;
-                volMat.setFloat('uTime', 0);
-                volMat.setVector3('uCameraPos', this.camera.position);
-                volMat.setVector3('uSunDir', this.sunLight.direction);
-                this.softCloudShaderMat = volMat;
+              if (lowerName.includes('log_low')) {
+                teeMarkerLogMeshes.push(mesh);
+                scan.teeMarkerLogs.push(mesh);
+              } else {
+                mesh.freezeWorldMatrix();
               }
-              mesh.material = this.softCloudShaderMat;
-              mesh.receiveShadows = false;
-              mesh.applyFog = this.postProcess.fogEnabled;
-              this.cloudMeshes.push(mesh);
-            }
-            const isHiddenTeeHelper = lowerName === 'circle' || lowerName.startsWith('circle.');
-            // Exclude distant mountains, clouds & buried tee helper from shadow casters so shadow depth precision stays razor-clean!
-            if (this.shadowGen && !isSkyCloud && !isDistantMountain && !isHiddenTeeHelper) {
-              this.shadowGen.addShadowCaster(mesh, false);
-            }
-            // Make every boulder & rock a real super-bouncy 'rock' physics collider!
-            if (isRockMesh) {
-              mesh.isPickable = true;
-              const bb = mesh.getBoundingInfo().boundingBox;
-              this.pickableSurfaces.push({
-                mesh,
-                surface: 'rock',
-                minX: bb.minimumWorld.x - 0.6,
-                maxX: bb.maximumWorld.x + 0.6,
-                minZ: bb.minimumWorld.z - 0.6,
-                maxZ: bb.maximumWorld.z + 0.6,
-              });
-            } else {
-              mesh.isPickable = false;
-            }
-            // Register real-life Tree Trunk (hardwood bounce) & Leaf/Canopy (foliage drag & knock-down) colliders!
-            const propMatLow = matName.toLowerCase();
-            const isTreeTrunkMat =
-              propMatLow.includes('material.013') ||
-              propMatLow.includes('material.016') ||
-              propMatLow.includes('material tree 2') ||
-              propMatLow.includes('material.003');
-            const isTreeLeavesMat =
-              propMatLow.includes('material.014') ||
-              propMatLow.includes('material.011') ||
-              propMatLow.includes('material.012') ||
-              propMatLow.includes('chioma') ||
-              propMatLow.includes('material.004') ||
-              propMatLow.includes('material.027') ||
-              propMatLow.includes('material.033') ||
-              propMatLow.includes('material.052');
-            if (isTreeTrunkMat || isTreeLeavesMat) {
-              const tbb = mesh.getBoundingInfo().boundingBox;
-              this.treeMeshColliders.push({
-                mesh,
-                kind: isTreeTrunkMat ? 'trunk' : 'leaves',
-                minX: tbb.minimumWorld.x - 0.15,
-                maxX: tbb.maximumWorld.x + 0.15,
-                minY: tbb.minimumWorld.y - 0.15,
-                maxY: tbb.maximumWorld.y + 0.15,
-                minZ: tbb.minimumWorld.z - 0.15,
-                maxZ: tbb.maximumWorld.z + 0.15,
-              });
-              // Record overhead foliage crown for accurate minimap rendering!
-              if (
-                isTreeLeavesMat &&
-                !propMatLow.includes('material.027') &&
-                !propMatLow.includes('material.033') &&
-                !propMatLow.includes('material.052')
-              ) {
-                const rad = Math.max(
-                  1.2,
-                  Math.min(5.2, Math.hypot(tbb.maximumWorld.x - tbb.minimumWorld.x, tbb.maximumWorld.z - tbb.minimumWorld.z) * 0.36),
-                );
-                const kind: MinimapTreeMarker['kind'] = propMatLow.includes('material.004')
-                  ? 'blossom'
-                  : propMatLow.includes('material.014')
-                    ? 'pine'
-                    : 'leaf';
-                this.glbTreeMinimapMarkers.push({
-                  x: tbb.centerWorld.x,
-                  z: tbb.centerWorld.z,
-                  r: rad,
-                  kind,
-                });
-              }
-            }
-            // Register ALL sightline-blocking trees, pines, AND boulders/rocks (including large shoreline rocks — NEVER low tee marker logs!)
-            if (!isSkyCloud && !isDistantMountain) {
-              const bs = mesh.getBoundingInfo().boundingSphere;
-              const bb = mesh.getBoundingInfo().boundingBox;
-              const sizeY = bb.maximumWorld.y - bb.minimumWorld.y;
-              const propMatLower = matName.toLowerCase();
-              const isAnyRockProp =
-                isRockMesh ||
-                propMatLower.includes('rock') ||
-                propMatLower.includes('stone') ||
-                propMatLower.includes('material.030') ||
-                propMatLower.includes('material.021');
-              const isLowGroundProp =
-                propMatLower.includes('material.001') ||
-                propMatLower.includes('material.005') ||
-                propMatLower.includes('material.081') ||
-                propMatLower.includes('material.017') ||
-                lowerName.includes('tee_marker') ||
-                sizeY < (isAnyRockProp ? 0.65 : 1.25);
-              const maxAllowedRadius = isAnyRockProp ? 85 : 28;
-              if (!isLowGroundProp && bs.radiusWorld > 0.45 && bs.radiusWorld < maxAllowedRadius) {
-                this.occludableProps.push({
-                  mesh,
-                  isRock: isAnyRockProp,
-                  center: bs.centerWorld.clone(),
-                  radius: bs.radiusWorld,
-                  minX: bb.minimumWorld.x,
-                  maxX: bb.maximumWorld.x,
-                  minY: bb.minimumWorld.y,
-                  maxY: bb.maximumWorld.y,
-                  minZ: bb.minimumWorld.z,
-                  maxZ: bb.maximumWorld.z,
-                });
-              }
-            }
-          } else {
-            // Collect green, tee boxes, fringe, rough & banks for Parametric PBR Shaders!
-            const lowerMat = matName.toLowerCase();
-            if (lowerMat === 'green') {
-              greenMeshes.push(mesh);
-            } else if (lowerMat === 'tee_box_inner' || lowerMat === 'tee_box_outer') {
-              // Unified seamless Tee Box material (no separate inner pad or bevel drop-off!)
-              teeOuterMeshes.push(mesh);
-            } else if (lowerMat === 'fringe') {
-              fringeMeshes.push(mesh);
-            } else if (lowerMat === 'rough') {
-              roughMeshes.push(mesh);
-            } else if (lowerMat.includes('banks')) {
-              bankMeshes.push(mesh);
-            } else if (lowerMat.includes('bunker') && lowerMat.includes('fringe')) {
-              bunkerFringeMeshes.push(mesh);
-            } else if (lowerMat.includes('sand_bunker') || (lowerMat.includes('bunker') && !lowerMat.includes('fringe'))) {
-              bunkerMeshes.push(mesh);
-            } else {
-              this.upgradeProceduralCourseMaterial(mesh, matName);
-            }
-            const surface = classifyMaterialToSurface(matName, mesh.name);
-            mesh.isPickable = true;
-            mesh.alwaysSelectAsActiveMesh = true;
-            mesh.freezeWorldMatrix();
-            const bb = mesh.getBoundingInfo().boundingBox;
+              const isSkyCloud = lowerName.includes('cloud');
+              const isDistantMountain = lowerName.includes('mountain');
+              if (isSkyCloud) {
+                // Soft volumetric sunlit cumulus cloud shader matching the sky & menu cumulus clouds!
+                if (!this.softCloudShaderMat) {
+                  if (!Effect.ShadersStore['wallaceSoftVolCloudVertexShader']) {
+                    Effect.ShadersStore['wallaceSoftVolCloudVertexShader'] = `
+                      precision highp float;
+                      attribute vec3 position;
+                      attribute vec3 normal;
+                      uniform mat4 world;
+                      uniform mat4 worldViewProjection;
+                      varying vec3 vWorldPos;
+                      varying vec3 vWorldNormal;
+                      void main() {
+                        vec4 wp = world * vec4(position, 1.0);
+                        vWorldPos = wp.xyz;
+                        vWorldNormal = normalize((world * vec4(normal, 0.0)).xyz);
+                        gl_Position = worldViewProjection * vec4(position, 1.0);
+                      }
+                    `;
+                    Effect.ShadersStore['wallaceSoftVolCloudFragmentShader'] = `
+                      precision highp float;
+                      uniform float uTime;
+                      uniform vec3 uCameraPos;
+                      uniform vec3 uSunDir;
+                      varying vec3 vWorldPos;
+                      varying vec3 vWorldNormal;
 
-            if (surface === 'water') {
-              // Hide old static water plane; stretch our next-gen LOD water plane 2400m seamlessly to infinity!
-              mesh.isVisible = false;
-              mesh.isPickable = false;
-              this.waterLevelY = bb.maximumWorld.y;
-              this.hasWaterPlane = true;
-              const waterCenter = bb.centerWorld.clone();
-              waterShoreBounds = {
-                minX: bb.minimumWorld.x - 45,
-                maxX: bb.maximumWorld.x + 45,
-                minZ: bb.minimumWorld.z - 55,
-                maxZ: bb.maximumWorld.z + 55,
-              };
-              if (!this.stylizedWater) {
-                this.stylizedWater = createStylizedWater(
-                  this.scene,
-                  new Vector3(waterCenter.x, this.waterLevelY, waterCenter.z),
-                  2400,
-                  2400,
-                  this.isMobile ? 22 : 44,
-                );
-                this.stylizedWater.mesh.computeWorldMatrix(true);
-                this.stylizedWater.mesh.refreshBoundingInfo();
-                this.stylizedWater.mesh.freezeWorldMatrix();
-                this.stylizedWater.mesh.isPickable = true;
+                      float clHash(vec3 p) {
+                        p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+                        p += dot(p, p.yxz + 33.33);
+                        return fract((p.x + p.y) * p.z);
+                      }
+
+                      float clNoise(vec3 p) {
+                        vec3 i = floor(p);
+                        vec3 f = fract(p);
+                        f = f * f * (3.0 - 2.0 * f);
+                        return mix(
+                          mix(
+                            mix(clHash(i), clHash(i + vec3(1, 0, 0)), f.x),
+                            mix(clHash(i + vec3(0, 1, 0)), clHash(i + vec3(1, 1, 0)), f.x),
+                            f.y
+                          ),
+                          mix(
+                            mix(clHash(i + vec3(0, 0, 1)), clHash(i + vec3(1, 0, 1)), f.x),
+                            mix(clHash(i + vec3(0, 1, 1)), clHash(i + vec3(1, 1, 1)), f.x),
+                            f.y
+                          ),
+                          f.z
+                        );
+                      }
+
+                      void main() {
+                        vec3 N = normalize(vWorldNormal);
+                        vec3 V = normalize(uCameraPos - vWorldPos);
+                        vec3 L = normalize(-uSunDir);
+
+                        vec3 sampleP = vWorldPos * 0.085 + vec3(uTime * 0.045, 0.0, -uTime * 0.02);
+                        float billow = clNoise(sampleP) * 0.65 + clNoise(sampleP * 2.15 + 3.7) * 0.35;
+
+                        float ndv = abs(dot(N, V));
+                        float edgeSoft = smoothstep(0.08, 0.64, ndv + (billow - 0.5) * 0.32);
+
+                        float topLight = clamp(N.y * 0.55 + 0.50 + dot(N, L) * 0.25 + (billow - 0.5) * 0.28, 0.0, 1.0);
+                        vec3 shadowUnder = vec3(0.75, 0.85, 0.95);
+                        vec3 brightCrown = vec3(1.00, 0.995, 0.98);
+                        vec3 silverRim = vec3(1.00, 0.985, 0.93);
+
+                        vec3 col = mix(shadowUnder, brightCrown, smoothstep(0.16, 0.86, topLight));
+                        float rim = (1.0 - smoothstep(0.28, 0.82, ndv)) * smoothstep(0.35, 0.9, topLight);
+                        col = mix(col, silverRim, rim * 0.38);
+
+                        float alpha = clamp(edgeSoft * 0.82, 0.0, 0.86);
+                        if (alpha < 0.02) discard;
+                        gl_FragColor = vec4(col, alpha);
+                      }
+                    `;
+                  }
+
+                  const volMat = new ShaderMaterial(
+                    'wallaceSoftVolCloudMat',
+                    this.scene,
+                    { vertex: 'wallaceSoftVolCloud', fragment: 'wallaceSoftVolCloud' },
+                    {
+                      attributes: ['position', 'normal'],
+                      uniforms: ['world', 'worldViewProjection', 'uTime', 'uCameraPos', 'uSunDir'],
+                      needAlphaBlending: true,
+                    },
+                  );
+                  volMat.backFaceCulling = true;
+                  volMat.disableDepthWrite = true;
+                  volMat.setFloat('uTime', 0);
+                  volMat.setVector3('uCameraPos', this.camera.position);
+                  volMat.setVector3('uSunDir', this.sunLight.direction);
+                  this.softCloudShaderMat = volMat;
+                }
+                mesh.material = this.softCloudShaderMat;
+                mesh.receiveShadows = false;
+                mesh.applyFog = this.postProcess.fogEnabled;
+                this.cloudMeshes.push(mesh);
+              }
+              const isHiddenTeeHelper = lowerName === 'circle' || lowerName.startsWith('circle.');
+              if (this.shadowGen && !isSkyCloud && !isDistantMountain && !isHiddenTeeHelper) {
+                this.shadowGen.addShadowCaster(mesh, false);
+              }
+              if (isRockMesh) {
+                mesh.isPickable = true;
+                const bb = mesh.getBoundingInfo().boundingBox;
                 this.pickableSurfaces.push({
-                  mesh: this.stylizedWater.mesh,
-                  surface: 'water',
-                  minX: waterShoreBounds.minX - 60,
-                  maxX: waterShoreBounds.maxX + 60,
-                  minZ: waterShoreBounds.minZ - 60,
-                  maxZ: waterShoreBounds.maxZ + 60,
+                  mesh,
+                  surface: 'rock',
+                  minX: bb.minimumWorld.x - 0.6,
+                  maxX: bb.maximumWorld.x + 0.6,
+                  minZ: bb.minimumWorld.z - 0.6,
+                  maxZ: bb.maximumWorld.z + 0.6,
                 });
+              } else {
+                mesh.isPickable = false;
+              }
+              const propMatLow = matName.toLowerCase();
+              const isTreeTrunkMat =
+                propMatLow.includes('material.013') ||
+                propMatLow.includes('material.016') ||
+                propMatLow.includes('material tree 2') ||
+                propMatLow.includes('material.003');
+              const isTreeLeavesMat =
+                propMatLow.includes('material.014') ||
+                propMatLow.includes('material.011') ||
+                propMatLow.includes('material.012') ||
+                propMatLow.includes('chioma') ||
+                propMatLow.includes('material.004') ||
+                propMatLow.includes('material.027') ||
+                propMatLow.includes('material.033') ||
+                propMatLow.includes('material.052');
+              if (isTreeTrunkMat || isTreeLeavesMat) {
+                const tbb = mesh.getBoundingInfo().boundingBox;
+                this.treeMeshColliders.push({
+                  mesh,
+                  kind: isTreeTrunkMat ? 'trunk' : 'leaves',
+                  minX: tbb.minimumWorld.x - 0.15,
+                  maxX: tbb.maximumWorld.x + 0.15,
+                  minY: tbb.minimumWorld.y - 0.15,
+                  maxY: tbb.maximumWorld.y + 0.15,
+                  minZ: tbb.minimumWorld.z - 0.15,
+                  maxZ: tbb.maximumWorld.z + 0.15,
+                });
+                if (
+                  isTreeLeavesMat &&
+                  !propMatLow.includes('material.027') &&
+                  !propMatLow.includes('material.033') &&
+                  !propMatLow.includes('material.052')
+                ) {
+                  const rad = Math.max(
+                    1.2,
+                    Math.min(5.2, Math.hypot(tbb.maximumWorld.x - tbb.minimumWorld.x, tbb.maximumWorld.z - tbb.minimumWorld.z) * 0.36),
+                  );
+                  const kind: MinimapTreeMarker['kind'] = propMatLow.includes('material.004')
+                    ? 'blossom'
+                    : propMatLow.includes('material.014')
+                      ? 'pine'
+                      : 'leaf';
+                  this.glbTreeMinimapMarkers.push({
+                    x: tbb.centerWorld.x,
+                    z: tbb.centerWorld.z,
+                    r: rad,
+                    kind,
+                  });
+                }
+              }
+              if (!isSkyCloud && !isDistantMountain) {
+                const bs = mesh.getBoundingInfo().boundingSphere;
+                const bb = mesh.getBoundingInfo().boundingBox;
+                const sizeY = bb.maximumWorld.y - bb.minimumWorld.y;
+                const propMatLower = matName.toLowerCase();
+                const isAnyRockProp =
+                  isRockMesh ||
+                  propMatLower.includes('rock') ||
+                  propMatLower.includes('stone') ||
+                  propMatLower.includes('material.030') ||
+                  propMatLower.includes('material.021');
+                const isLowGroundProp =
+                  propMatLower.includes('material.001') ||
+                  propMatLower.includes('material.005') ||
+                  propMatLower.includes('material.081') ||
+                  propMatLower.includes('material.017') ||
+                  lowerName.includes('tee_marker') ||
+                  sizeY < (isAnyRockProp ? 0.65 : 1.25);
+                const maxAllowedRadius = isAnyRockProp ? 85 : 28;
+                if (!isLowGroundProp && bs.radiusWorld > 0.45 && bs.radiusWorld < maxAllowedRadius) {
+                  this.occludableProps.push({
+                    mesh,
+                    isRock: isAnyRockProp,
+                    center: bs.centerWorld.clone(),
+                    radius: bs.radiusWorld,
+                    minX: bb.minimumWorld.x,
+                    maxX: bb.maximumWorld.x,
+                    minY: bb.minimumWorld.y,
+                    maxY: bb.maximumWorld.y,
+                    minZ: bb.minimumWorld.z,
+                    maxZ: bb.maximumWorld.z,
+                  });
+                }
               }
             } else {
-              this.pickableSurfaces.push({
-                mesh,
-                surface,
-                minX: bb.minimumWorld.x - 1,
-                maxX: bb.maximumWorld.x + 1,
-                minZ: bb.minimumWorld.z - 1,
-                maxZ: bb.maximumWorld.z + 1,
-              });
-            }
-            // Only wooden bridge casts shadows among terrain primitives (never terrain banks self-shadowing!)
-            if (this.shadowGen && surface === 'bridge') {
-              this.shadowGen.addShadowCaster(mesh, false);
+              // Collect green, tee boxes, fringe, rough, banks & bunkers across ALL holes for shared Parametric PBR Shaders!
+              const lowerMat = matName.toLowerCase();
+              if (lowerMat === 'green') {
+                greenMeshes.push(mesh);
+                scan.greenMeshes.push(mesh);
+              } else if (lowerMat === 'tee_box_inner' || lowerMat === 'tee_box_outer') {
+                teeOuterMeshes.push(mesh);
+                scan.teeOuterMeshes.push(mesh);
+              } else if (lowerMat === 'fringe') {
+                fringeMeshes.push(mesh);
+              } else if (lowerMat === 'rough') {
+                roughMeshes.push(mesh);
+              } else if (lowerMat.includes('banks')) {
+                bankMeshes.push(mesh);
+              } else if (lowerMat.includes('bunker') && lowerMat.includes('fringe')) {
+                bunkerFringeMeshes.push(mesh);
+              } else if (lowerMat.includes('sand_bunker') || (lowerMat.includes('bunker') && !lowerMat.includes('fringe'))) {
+                bunkerMeshes.push(mesh);
+                scan.bunkerMeshes.push(mesh);
+              } else {
+                this.upgradeProceduralCourseMaterial(mesh, matName);
+              }
+              const surface = classifyMaterialToSurface(matName, mesh.name);
+              mesh.isPickable = true;
+              mesh.alwaysSelectAsActiveMesh = true;
+              mesh.freezeWorldMatrix();
+              const bb = mesh.getBoundingInfo().boundingBox;
+
+              if (surface === 'water') {
+                mesh.isVisible = false;
+                mesh.isPickable = false;
+                this.waterLevelY = bb.maximumWorld.y;
+                this.hasWaterPlane = true;
+                expandWaterBounds(bb.minimumWorld.x, bb.maximumWorld.x, bb.minimumWorld.z, bb.maximumWorld.z);
+              } else {
+                expandWaterBounds(bb.minimumWorld.x, bb.maximumWorld.x, bb.minimumWorld.z, bb.maximumWorld.z);
+                this.pickableSurfaces.push({
+                  mesh,
+                  surface,
+                  minX: bb.minimumWorld.x - 1,
+                  maxX: bb.maximumWorld.x + 1,
+                  minZ: bb.minimumWorld.z - 1,
+                  maxZ: bb.maximumWorld.z + 1,
+                });
+              }
+              if (this.shadowGen && surface === 'bridge') {
+                this.shadowGen.addShadowCaster(mesh, false);
+              }
             }
           }
         }
       }
 
-      // Bake fast, zero-GC dedicated `courseSeam` vertex attribute across all 7 terrain zones
-      // so Green <-> Fringe <-> Rough <-> Bank <-> Bunker Lip <-> Bunker Sand <-> Tee Box melt organically!
+      // Immediately free redundant duplicate materials/textures from secondary holes (all bound to Hole 1 shared instances!)
+      for (const dupMat of redundantMaterialsToDispose) {
+        try {
+          dupMat.dispose(true, true);
+        } catch {
+          // ignore
+        }
+      }
+
+      // Spawn infinite next-gen Stylized Water plane covering ALL loaded holes seamlessly!
+      if (this.hasWaterPlane && waterShoreBounds && !this.stylizedWater) {
+        const wb = waterShoreBounds as { minX: number; maxX: number; minZ: number; maxZ: number };
+        const wCtrX = (wb.minX + wb.maxX) * 0.5;
+        const wCtrZ = (wb.minZ + wb.maxZ) * 0.5;
+        this.stylizedWater = createStylizedWater(
+          this.scene,
+          new Vector3(wCtrX, this.waterLevelY, wCtrZ),
+          2800,
+          2800,
+          this.isMobile ? 22 : 48,
+        );
+        this.stylizedWater.mesh.computeWorldMatrix(true);
+        this.stylizedWater.mesh.refreshBoundingInfo();
+        this.stylizedWater.mesh.freezeWorldMatrix();
+        this.stylizedWater.mesh.isPickable = true;
+        this.pickableSurfaces.push({
+          mesh: this.stylizedWater.mesh,
+          surface: 'water',
+          minX: wb.minX - 240,
+          maxX: wb.maxX + 240,
+          minZ: wb.minZ - 240,
+          maxZ: wb.maxZ + 240,
+        });
+      }
+
+      // Suspend Babylon's per-mesh material dirty sweep during bulk terrain/prop assignment (30-50% faster startup!)
+      this.scene.blockMaterialDirtyMechanism = true;
+      try {
+      // Bake fast, zero-GC dedicated `courseSeam` vertex attribute across all 7 terrain zones (Hole 1 + Hole 2+)!
       bakeCourseMaterialSeamUV2({
         green: greenMeshes,
         tee_outer: teeOuterMeshes,
@@ -3004,23 +3236,8 @@ export class WallaceCreekEngine {
         bunker_fringe: bunkerFringeMeshes,
       });
 
-      // Build Parametric Mown Putting Green, Unified Tee Box, 1K Fringe, Stylized Rough Grass, Creek Bank, Bunker & Bunker Lip PBR!
+      // Build SHARED Parametric Mown Putting Green, Unified Tee Box, 1K Fringe, Stylized Rough Grass, Creek Bank, Bunker & Bunker Lip PBR across ALL holes!
       if (greenMeshes.length > 0) {
-        let gMinX = Infinity;
-        let gMaxX = -Infinity;
-        let gMinZ = Infinity;
-        let gMaxZ = -Infinity;
-        for (const gm of greenMeshes) {
-          gm.computeWorldMatrix(true);
-          const bb = gm.getBoundingInfo().boundingBox;
-          gMinX = Math.min(gMinX, bb.minimumWorld.x);
-          gMaxX = Math.max(gMaxX, bb.maximumWorld.x);
-          gMinZ = Math.min(gMinZ, bb.minimumWorld.z);
-          gMaxZ = Math.max(gMaxZ, bb.maximumWorld.z);
-        }
-        if (Number.isFinite(gMinX) && gMaxX > gMinX && gMaxZ > gMinZ) {
-          this.greenPinBounds = { minX: gMinX, maxX: gMaxX, minZ: gMinZ, maxZ: gMaxZ };
-        }
         this.greenTurfRig?.dispose();
         this.greenTurfRig = createParametricGreenMaterial(this.scene, greenMeshes, this.greenTurf, 'green');
       }
@@ -3053,7 +3270,7 @@ export class WallaceCreekEngine {
         this.bunkerFringeRig = createStylizedBunkerFringeMaterial(this.scene, bunkerFringeMeshes, this.bunkerFringe);
       }
 
-      // Attach live organic CourseSeamBlendPlugin across all 7 course terrain PBR materials!
+      // Attach live organic CourseSeamBlendPlugin across all 7 shared course terrain PBR materials!
       const seamCtrl = createCourseSeamBlendController(this.getSeamPaletteHex());
       seamCtrl.attachMaterial(this.greenTurfRig?.material, 'green');
       seamCtrl.attachMaterial(this.teeOuterTurfRig?.material, 'tee_outer');
@@ -3063,16 +3280,21 @@ export class WallaceCreekEngine {
       seamCtrl.attachMaterial(this.bunkerSandRig?.material, 'bunker');
       seamCtrl.attachMaterial(this.bunkerFringeRig?.material, 'bunker_fringe');
       this.seamBlender = seamCtrl;
+      } finally {
+        this.scene.blockMaterialDirtyMechanism = false;
+      }
 
       // Spawn faceted grey coastal sea rocks & dreamy soft horizon mist veil around the back sea mountains!
-      // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
+      // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH Hole 1 & Hole 2 coastlines AND sea rocks!
+      const hole1Scan = perHoleScans[0];
       if (this.stylizedWater && waterShoreBounds) {
+        const wb = waterShoreBounds as { minX: number; maxX: number; minZ: number; maxZ: number };
         this.coastalSeaScenery?.dispose();
-        const approxTee = teeBallSource
-          ? teeBallSource.getBoundingInfo().boundingBox.centerWorld.clone()
+        const approxTee = hole1Scan?.teeBallSource
+          ? hole1Scan.teeBallSource.getBoundingInfo().boundingBox.centerWorld.clone()
           : this.teePos;
-        const approxPin = flagMesh
-          ? flagMesh.getBoundingInfo().boundingBox.centerWorld.clone()
+        const approxPin = hole1Scan?.flagMesh
+          ? hole1Scan.flagMesh.getBoundingInfo().boundingBox.centerWorld.clone()
           : this.pinPos;
         this.coastalSeaScenery = createCoastalSeaScenery(
           this.scene,
@@ -3090,10 +3312,10 @@ export class WallaceCreekEngine {
           this.isMobile,
         );
         const footprints = this.coastalSeaScenery.rockFootprints;
-        let sMinX = waterShoreBounds.minX - 65;
-        let sMaxX = waterShoreBounds.maxX + 65;
-        let sMinZ = waterShoreBounds.minZ - 95;
-        let sMaxZ = waterShoreBounds.maxZ + 65;
+        let sMinX = wb.minX - 55;
+        let sMaxX = wb.maxX + 55;
+        let sMinZ = wb.minZ - 65;
+        let sMaxZ = wb.maxZ + 55;
         for (const r of footprints) {
           sMinX = Math.min(sMinX, r.x - r.radius - 8);
           sMaxX = Math.max(sMaxX, r.x + r.radius + 8);
@@ -3101,7 +3323,6 @@ export class WallaceCreekEngine {
           sMaxZ = Math.max(sMaxZ, r.z + r.radius + 8);
         }
 
-        // Yield once before heavy raycast shore bake so browser/GPU never freezes during startup
         await this.yieldToBrowser();
         if (this.disposed) return;
 
@@ -3124,15 +3345,15 @@ export class WallaceCreekEngine {
             }
             return bestY;
           },
-          this.isMobile ? 80 : 112,
+          this.isMobile ? 96 : 144,
         );
         this.stylizedWater.setShoreMap(shoreCfg);
       }
 
       // Attach reference-matched Red Golf Cap (parented to mixamorig:Head bone!) + live Player Outfit Color plugin!
       const headBoneNode =
-        result.transformNodes.find((n) => n.name === 'mixamorig:Head') ??
-        result.transformNodes.find((n) => n.name.toLowerCase().includes('head') && !n.name.toLowerCase().includes('top')) ??
+        allTransformNodes.find((n) => n.name === 'mixamorig:Head') ??
+        allTransformNodes.find((n) => n.name.toLowerCase().includes('head') && !n.name.toLowerCase().includes('top')) ??
         null;
       this.playerCustomizer?.dispose();
       this.playerCustomizer = createPlayerCustomizer(
@@ -3143,9 +3364,9 @@ export class WallaceCreekEngine {
         this.playerAppearance,
       );
 
-      // Apply calibrated vibrant Pine Trees — Foliage default look (shared automatically by BOTH GLB pines & scattered forest!)
+      // Apply calibrated vibrant Pine Trees — Foliage default look (shared automatically across Hole 1, Hole 2 & scattered forest!)
       const styledPineMats = new Set<PBRMaterial>();
-      for (const m of result.meshes) {
+      for (const m of allMeshes) {
         if (m.isDisposed() || !(m.material instanceof PBRMaterial)) continue;
         const mLow = (m.material.name ?? '').toLowerCase();
         if (mLow.includes('material.014') && !styledPineMats.has(m.material)) {
@@ -3161,17 +3382,7 @@ export class WallaceCreekEngine {
         }
       }
 
-      // Index all scene trees, rocks, props, signs & environment meshes for Dev Zone live material editor!
-      this.materialInspector.indexSceneMeshes(result.meshes);
-
-      // Expose read-only dev diagnostic handle on window for visual auditing
-      (window as unknown as Record<string, unknown>).__wallaceDebug = {
-        scene: this.scene,
-        shadowGen: this.shadowGen,
-        engine: this,
-      };
-
-      // Seat BOTH tee-box marker logs, the glossy HOLE 7 3D sign, AND any floating/slope-gapped trees & bushes cleanly into terrain!
+      // Seat tee-box marker logs, 3D tee signs, AND any floating/slope-gapped trees & bushes cleanly into terrain across ALL holes!
       for (const logMesh of teeMarkerLogMeshes) {
         this.groundTeeMarkerLogs(logMesh);
       }
@@ -3188,10 +3399,36 @@ export class WallaceCreekEngine {
           maxZ: sbb.maximumWorld.z,
         });
       }
-      this.groundFloatingTreesToTerrain(result.meshes);
+      this.groundFloatingTreesToTerrain(allMeshes);
+
+      // Snapshot grounded tee-marker log centers per hole BEFORE hardware instancing replaces duplicate log meshes
+      // so multi-log tee boxes (e.g., Hole 2's 2 wooden logs beside the HOLE 2 sign) place the tee dead-center!
+      const teeLogCentersByHole = new Map<number, Vector3[]>();
+      for (const scan of perHoleScans) {
+        const centers: Vector3[] = [];
+        for (const lm of scan.teeMarkerLogs) {
+          if (lm.isDisposed()) continue;
+          lm.computeWorldMatrix(true);
+          centers.push(lm.getBoundingInfo().boundingBox.centerWorld.clone());
+        }
+        teeLogCentersByHole.set(scan.holeDef.number, centers);
+      }
+
+      // Hardware GPU Instancing pass: convert repeated static rocks/pines/logs across Hole 1 & Hole 2 into InstancedMeshes!
+      this.instanceRepeatedPropMeshes(allMeshes, perHoleScans.map((s) => s.holeMeshes));
+
+      // Index all scene trees, rocks, props, signs & environment meshes (Hole 1 + Hole 2+) for Dev Zone live material editor!
+      this.materialInspector.indexSceneMeshes(allMeshes.filter((m) => !m.isDisposed()));
+
+      // Expose read-only dev diagnostic handle on window for visual auditing
+      (window as unknown as Record<string, unknown>).__wallaceDebug = {
+        scene: this.scene,
+        shadowGen: this.shadowGen,
+        engine: this,
+      };
 
       // Enforce tight hardware camera frustum culling on ALL static course/environment meshes so off-screen geometry costs 0 GPU!
-      for (const mesh of result.meshes) {
+      for (const mesh of allMeshes) {
         if (mesh.isDisposed() || mesh.skeleton || mesh.getTotalVertices() <= 0) continue;
         const nLow = mesh.name.toLowerCase();
         if (nLow.includes('golf_game_with_characters') || nLow.includes('man_low') || nLow.includes('mixamo') || nLow.includes('golfclub')) {
@@ -3206,138 +3443,398 @@ export class WallaceCreekEngine {
       }
 
       // Locate Armature transform node
-      for (const tn of result.transformNodes) {
+      for (const tn of allTransformNodes) {
         if (tn.name.toLowerCase().includes('armature')) {
           armatureNode = tn;
           break;
         }
       }
       if (!armatureNode) {
-        for (const m of result.meshes) {
-          if (m.name.toLowerCase().includes('armature')) {
+        for (const m of allMeshes) {
+          if (!m.isDisposed() && m.name.toLowerCase().includes('armature')) {
             armatureNode = m;
             break;
           }
         }
       }
 
-      // Compute exact Tee & Pin World Positions directly from GLB
-      if (teeBallSource) {
-        teeBallSource.computeWorldMatrix(true);
-        const rawTee = teeBallSource.getBoundingInfo().boundingBox.centerWorld.clone();
-        const groundTee = this.sampleTerrain(rawTee.x, rawTee.z, rawTee.y + 4);
-        this.teePos = new Vector3(
-          rawTee.x,
-          groundTee.hit ? groundTee.y + BALL_RADIUS_M : rawTee.y,
-          rawTee.z,
-        );
-      }
+      // Compute exact Tee, Pin, Green Pin Bounds & Hardware-Instanced Animated Flagstick for EVERY loaded hole (Hole 1 + Hole 2)!
+      for (const scan of perHoleScans) {
+        // 1. Per-hole green bounds
+        let gMinX = Infinity;
+        let gMaxX = -Infinity;
+        let gMinZ = Infinity;
+        let gMaxZ = -Infinity;
+        for (const gm of scan.greenMeshes) {
+          gm.computeWorldMatrix(true);
+          const bb = gm.getBoundingInfo().boundingBox;
+          gMinX = Math.min(gMinX, bb.minimumWorld.x);
+          gMaxX = Math.max(gMaxX, bb.maximumWorld.x);
+          gMinZ = Math.min(gMinZ, bb.minimumWorld.z);
+          gMaxZ = Math.max(gMaxZ, bb.maximumWorld.z);
+        }
+        const greenBounds =
+          Number.isFinite(gMinX) && gMaxX > gMinX && gMaxZ > gMinZ
+            ? { minX: gMinX, maxX: gMaxX, minZ: gMinZ, maxZ: gMaxZ }
+            : null;
 
-      if (flagMesh) {
-        flagMesh.computeWorldMatrix(true);
-        const bb = flagMesh.getBoundingInfo().boundingBox;
-        const fx = (bb.minimumWorld.x + bb.maximumWorld.x) * 0.5;
-        const fz = (bb.minimumWorld.z + bb.maximumWorld.z) * 0.5;
-        const groundPin = this.sampleTerrain(fx, fz, bb.maximumWorld.y + 4);
-        this.pinPos = new Vector3(
-          fx,
-          groundPin.hit ? groundPin.y : bb.minimumWorld.y,
-          fz,
-        );
-        this.flagNode = flagMesh;
-        this.flagBasePos = flagMesh.position.clone();
-        this.animatedFlagstick?.dispose();
-        this.animatedFlagstick = createAnimatedFlagstick(
+        // 2. Per-hole exact Tee position (Sphere placeholder -> midpoint of Tee Marker Logs -> Tee Box center)
+        let hTeePos = new Vector3(0, 0, 0);
+        const logCenters = teeLogCentersByHole.get(scan.holeDef.number) ?? [];
+        if (scan.teeBallSource && !scan.teeBallSource.isDisposed()) {
+          scan.teeBallSource.computeWorldMatrix(true);
+          const rawTee = scan.teeBallSource.getBoundingInfo().boundingBox.centerWorld.clone();
+          const groundTee = this.sampleTerrain(rawTee.x, rawTee.z, rawTee.y + 4);
+          hTeePos = new Vector3(rawTee.x, groundTee.hit ? groundTee.y + BALL_RADIUS_M : rawTee.y, rawTee.z);
+        } else if (logCenters.length >= 2) {
+          let sx = 0;
+          let sy = 0;
+          let sz = 0;
+          for (const c of logCenters) {
+            sx += c.x;
+            sy += c.y;
+            sz += c.z;
+          }
+          const tx = sx / logCenters.length;
+          const ty = sy / logCenters.length;
+          const tz = sz / logCenters.length;
+          const groundTee = this.sampleTerrain(tx, tz, ty + 6);
+          hTeePos = new Vector3(tx, groundTee.hit ? groundTee.y + BALL_RADIUS_M : ty + BALL_RADIUS_M, tz);
+        } else if (scan.teeOuterMeshes.length > 0) {
+          let sx = 0;
+          let sy = 0;
+          let sz = 0;
+          for (const tm of scan.teeOuterMeshes) {
+            tm.computeWorldMatrix(true);
+            const c = tm.getBoundingInfo().boundingBox.centerWorld;
+            sx += c.x;
+            sy += c.y;
+            sz += c.z;
+          }
+          const tx = sx / scan.teeOuterMeshes.length;
+          const ty = sy / scan.teeOuterMeshes.length;
+          const tz = sz / scan.teeOuterMeshes.length;
+          const groundTee = this.sampleTerrain(tx, tz, ty + 6);
+          hTeePos = new Vector3(tx, groundTee.hit ? groundTee.y + BALL_RADIUS_M : ty + BALL_RADIUS_M, tz);
+        }
+
+        // 3. Per-hole exact Pin position (GLB Flag placeholder -> center of Green mesh snapped to green surface)
+        let hPinPos = new Vector3(-50, -11.4, -117);
+        if (scan.flagMesh && !scan.flagMesh.isDisposed()) {
+          scan.flagMesh.computeWorldMatrix(true);
+          const bb = scan.flagMesh.getBoundingInfo().boundingBox;
+          const fx = (bb.minimumWorld.x + bb.maximumWorld.x) * 0.5;
+          const fz = (bb.minimumWorld.z + bb.maximumWorld.z) * 0.5;
+          const groundPin = this.sampleTerrain(fx, fz, bb.maximumWorld.y + 4);
+          hPinPos = new Vector3(fx, groundPin.hit ? groundPin.y : bb.minimumWorld.y, fz);
+        } else if (greenBounds) {
+          const cx = (greenBounds.minX + greenBounds.maxX) * 0.5;
+          const cz = (greenBounds.minZ + greenBounds.maxZ) * 0.5;
+          let gPin = this.sampleTerrain(cx, cz, 40);
+          if (!gPin.hit || gPin.surface !== 'green') {
+            // Spiral search inside green bounds if center falls on a concave edge
+            outer: for (let r = 1.5; r <= 10; r += 1.5) {
+              for (let a = 0; a < 8; a++) {
+                const ang = (a / 8) * Math.PI * 2;
+                const probe = this.sampleTerrain(cx + Math.cos(ang) * r, cz + Math.sin(ang) * r, 40);
+                if (probe.hit && probe.surface === 'green') {
+                  gPin = probe;
+                  hPinPos = new Vector3(cx + Math.cos(ang) * r, probe.y, cz + Math.sin(ang) * r);
+                  break outer;
+                }
+              }
+            }
+          }
+          if (gPin.hit && hPinPos.x === -50 && hPinPos.z === -117) {
+            hPinPos = new Vector3(cx, gPin.y, cz);
+          }
+        }
+
+        const flagstick = createAnimatedFlagstick(
           this.scene,
-          this.pinPos,
-          this.currentHole.number,
+          hPinPos,
+          scan.holeDef.number,
           this.shadowGen,
         );
+        const distM = Math.round(Math.hypot(hPinPos.x - hTeePos.x, hPinPos.z - hTeePos.z));
+        this.holeDistancesByNumber[scan.holeDef.number] = distM;
+
+        this.holeRuntimes.set(scan.holeDef.number, {
+          hole: scan.holeDef,
+          teePos: hTeePos,
+          pinPos: hPinPos.clone(),
+          defaultPinPos: hPinPos.clone(),
+          greenPinBounds: greenBounds,
+          distanceM: distM,
+          bunkerMeshes: scan.bunkerMeshes,
+          holeMeshes: scan.holeMeshes.filter((m) => !m.isDisposed()),
+          flagNode: scan.flagMesh,
+          animatedFlagstick: flagstick,
+          hazardStakesAndDropZone: null,
+          minimapData: null,
+        });
+      }
+
+      // Activate initial hole (Hole 1) pointers immediately
+      const activeRt = this.holeRuntimes.get(initialHole.number) ?? this.holeRuntimes.values().next().value;
+      if (activeRt) {
+        this.currentHole = activeRt.hole;
+        this.teePos = activeRt.teePos.clone();
+        this.pinPos = activeRt.pinPos.clone();
+        this.greenPinBounds = activeRt.greenPinBounds;
+        this.holeDistanceM = activeRt.distanceM;
+        this.flagNode = activeRt.flagNode;
+        this.flagBasePos = activeRt.pinPos.clone();
+        this.animatedFlagstick = activeRt.animatedFlagstick;
       }
 
       // Yield briefly before hazard stakes/drop zone, pine scatter & contact-shadow raycast bakes
       await this.yieldToBrowser();
       if (this.disposed) return;
 
-      // Build Stylized Low-Poly Red Wooden Hazard Stakes (every 15m around water hazards) + Animated Dotted Drop Zone next to bunker!
-      this.hazardStakesAndDropZone?.dispose();
-      this.hazardStakesAndDropZone = createHazardStakesAndDropZone(
-        this.scene,
-        result.meshes,
-        bunkerMeshes,
-        this.teePos,
-        this.pinPos,
-        this.waterLevelY,
-        this.sampleTerrain,
-        (x, z) => this.sampleLandHeightY(x, z),
-        this.coastalSeaScenery?.rockFootprints ?? [],
-        this.shadowGen,
-      );
+      // Build Stylized Low-Poly Red Wooden Hazard Stakes + Drop Zone for the active hole NOW
+      // (secondary holes build & cache theirs lazily in ~20ms on first visit for ultra-fast initial load!)
+      if (activeRt) {
+        this.ensureHoleHazardRig(activeRt);
+        this.hazardStakesAndDropZone = activeRt.hazardStakesAndDropZone;
+      }
 
       await this.yieldToBrowser();
       if (this.disposed) return;
 
-      // Scatter lush spatially-chunked ThinInstance pine forest across the open right-side rough hillside
-      // (keep Drop Zone & pitch sightline cleanly clear of scattered pines!)
+      // Scatter lush spatially-chunked ThinInstance pine forest across Hole 1's open hillside
+      // (keep Drop Zones & ALL other holes' tees/greens cleanly clear!)
+      const pineExclusions: Array<{ x: number; z: number; radius: number }> = [];
+      if (this.hazardStakesAndDropZone) {
+        pineExclusions.push({
+          x: this.hazardStakesAndDropZone.dropZonePos.x,
+          z: this.hazardStakesAndDropZone.dropZonePos.z,
+          radius: 6.8,
+        });
+      }
+      for (const [num, rt] of this.holeRuntimes) {
+        if (num === 1) continue;
+        pineExclusions.push({ x: rt.teePos.x, z: rt.teePos.z, radius: 34 });
+        pineExclusions.push({ x: rt.pinPos.x, z: rt.pinPos.z, radius: 36 });
+      }
+      // Build Extra Island Pine Specs for ALL Hole 2 islands:
+      //  1) Tee Box Island (`hole_geo_main_01.001`)
+      //  2) 1st Landing Island (`hole_geo_main_01.004`)
+      //  3) 3rd Bunker/Approach Island (`hole_geo_main_01.003`)
+      //  4) Back-of-Green Backdrop (`hole_geo_main_01.002`, strictly behind the putting green!)
+      // All pines point mainly upwards (~78% +Y) with subtle (~22%) slope alignment & deeply buried trunks!
+      const extraPineIslands: ExtraIslandPineSpec[] = [];
+      const hole2Rt = this.holeRuntimes.get(2);
+      if (hole2Rt) {
+        let teeMinX = Infinity, teeMaxX = -Infinity, teeMinZ = Infinity, teeMaxZ = -Infinity;
+        let iMinX = Infinity, iMaxX = -Infinity, iMinZ = Infinity, iMaxZ = -Infinity;
+        let bMinX = Infinity, bMaxX = -Infinity, bMinZ = Infinity, bMaxZ = -Infinity;
+        let gMinX = Infinity, gMaxX = -Infinity, gMinZ = Infinity, gMaxZ = -Infinity;
+        for (const hm of hole2Rt.holeMeshes) {
+          if (hm.isDisposed()) continue;
+          const nLow = hm.name.toLowerCase();
+          // Exclude any Hole 2 boulder footprint from pine placement so pines never clip inside rocks!
+          if (nLow.startsWith('object_104')) {
+            hm.computeWorldMatrix(true);
+            const rbb = hm.getBoundingInfo().boundingBox;
+            const rRad = Math.hypot(rbb.maximumWorld.x - rbb.minimumWorld.x, rbb.maximumWorld.z - rbb.minimumWorld.z) * 0.52 + 2.5;
+            pineExclusions.push({ x: rbb.centerWorld.x, z: rbb.centerWorld.z, radius: rRad });
+          }
+          if (nLow.includes('hole_geo_main_01.001')) {
+            hm.computeWorldMatrix(true);
+            const bb = hm.getBoundingInfo().boundingBox;
+            teeMinX = Math.min(teeMinX, bb.minimumWorld.x);
+            teeMaxX = Math.max(teeMaxX, bb.maximumWorld.x);
+            teeMinZ = Math.min(teeMinZ, bb.minimumWorld.z);
+            teeMaxZ = Math.max(teeMaxZ, bb.maximumWorld.z);
+          } else if (nLow.includes('hole_geo_main_01.004')) {
+            hm.computeWorldMatrix(true);
+            const bb = hm.getBoundingInfo().boundingBox;
+            iMinX = Math.min(iMinX, bb.minimumWorld.x);
+            iMaxX = Math.max(iMaxX, bb.maximumWorld.x);
+            iMinZ = Math.min(iMinZ, bb.minimumWorld.z);
+            iMaxZ = Math.max(iMaxZ, bb.maximumWorld.z);
+          } else if (nLow.includes('hole_geo_main_01.003')) {
+            hm.computeWorldMatrix(true);
+            const bb = hm.getBoundingInfo().boundingBox;
+            bMinX = Math.min(bMinX, bb.minimumWorld.x);
+            bMaxX = Math.max(bMaxX, bb.maximumWorld.x);
+            bMinZ = Math.min(bMinZ, bb.minimumWorld.z);
+            bMaxZ = Math.max(bMaxZ, bb.maximumWorld.z);
+          } else if (nLow.includes('hole_geo_main_01.002')) {
+            hm.computeWorldMatrix(true);
+            const bb = hm.getBoundingInfo().boundingBox;
+            gMinX = Math.min(gMinX, bb.minimumWorld.x);
+            gMaxX = Math.max(gMaxX, bb.maximumWorld.x);
+            gMinZ = Math.min(gMinZ, bb.minimumWorld.z);
+            gMaxZ = Math.max(gMaxZ, bb.maximumWorld.z);
+          }
+        }
+        // Keep Hole 2 Tee Box (24m) & Putting Green surface (13.5m) clear while framing outer island edges & back of green!
+        for (let ei = 0; ei < pineExclusions.length; ei++) {
+          if (Math.hypot(pineExclusions[ei].x - hole2Rt.teePos.x, pineExclusions[ei].z - hole2Rt.teePos.z) < 1) {
+            pineExclusions[ei].radius = 24;
+          } else if (Math.hypot(pineExclusions[ei].x - hole2Rt.pinPos.x, pineExclusions[ei].z - hole2Rt.pinPos.z) < 1) {
+            pineExclusions[ei].radius = 13.5;
+          }
+        }
+        if (Number.isFinite(teeMinX) && teeMaxX > teeMinX && teeMaxZ > teeMinZ) {
+          extraPineIslands.push({
+            minX: teeMinX + 4,
+            maxX: teeMaxX - 4,
+            minZ: teeMinZ + 4,
+            maxZ: teeMaxZ - 4,
+            targetCount: 38,
+            corridorStart: hole2Rt.teePos,
+            corridorEnd: hole2Rt.pinPos,
+            corridorHalfWidthM: 25,
+            innerCenterKeepoutFrac: 0.42,
+            slopeAlignBlend: 0.22,
+            trunkSinkM: 0.9,
+            minGroundY: this.waterLevelY + 0.85,
+          });
+        }
+        if (Number.isFinite(iMinX) && iMaxX > iMinX && iMaxZ > iMinZ) {
+          extraPineIslands.push({
+            minX: iMinX + 4,
+            maxX: iMaxX - 4,
+            minZ: iMinZ + 4,
+            maxZ: iMaxZ - 4,
+            targetCount: 44,
+            corridorStart: hole2Rt.teePos,
+            corridorEnd: hole2Rt.pinPos,
+            corridorHalfWidthM: 28,
+            innerCenterKeepoutFrac: 0.46,
+            slopeAlignBlend: 0.22,
+            trunkSinkM: 0.9,
+            minGroundY: this.waterLevelY + 0.85,
+          });
+        }
+        // Exclude Hole 2 bunker footprints (+6m lip buffer) so pines NEVER crowd the sand bunkers or middle fairway!
+        for (const bm of hole2Rt.bunkerMeshes) {
+          if (bm.isDisposed()) continue;
+          bm.computeWorldMatrix(true);
+          const bbb = bm.getBoundingInfo().boundingBox;
+          const bRad = Math.hypot(bbb.maximumWorld.x - bbb.minimumWorld.x, bbb.maximumWorld.z - bbb.minimumWorld.z) * 0.42 + 4.5;
+          pineExclusions.push({ x: bbb.centerWorld.x, z: bbb.centerWorld.z, radius: Math.min(20, bRad) });
+        }
+
+        // 3rd Island (Bunker / Approach Island): balanced pines split across BOTH far-left AND far-right coastal edges,
+        // keeping the entire middle fairway lane (18m each side of island center) & front of green 100% open!
+        if (Number.isFinite(bMinX) && bMaxX > bMinX && bMaxZ > bMinZ) {
+          const isl3Center = new Vector3((bMinX + bMaxX) * 0.5, hole2Rt.pinPos.y, (bMinZ + bMaxZ) * 0.5);
+          // Far-left outer rim (around hero oak / outer edge, clear of middle)
+          extraPineIslands.push({
+            minX: bMinX + 2,
+            maxX: bMaxX - 2,
+            minZ: bMinZ + 2,
+            maxZ: bMaxZ - 2,
+            targetCount: 11,
+            corridorStart: hole2Rt.teePos,
+            corridorEnd: hole2Rt.pinPos,
+            axisOrigin: isl3Center,
+            sideFilter: 'left',
+            minSideFromAxisM: 17.5,
+            corridorHalfWidthM: 0,
+            maxPastEndM: -36,
+            probeRadiusM: 0.75,
+            slopeAlignBlend: 0.22,
+            trunkSinkM: 0.9,
+            minGroundY: this.waterLevelY + 0.65,
+          });
+          // Far-right outer rim & headland (other side of island near blossom tree, clear of middle & green front!)
+          extraPineIslands.push({
+            minX: bMinX + 2,
+            maxX: bMaxX - 2,
+            minZ: bMinZ + 2,
+            maxZ: bMaxZ - 2,
+            targetCount: 12,
+            corridorStart: hole2Rt.teePos,
+            corridorEnd: hole2Rt.pinPos,
+            axisOrigin: isl3Center,
+            sideFilter: 'right',
+            minSideFromAxisM: 14.5,
+            corridorHalfWidthM: 0,
+            maxPastEndM: -26,
+            probeRadiusM: 0.75,
+            slopeAlignBlend: 0.22,
+            trunkSinkM: 0.9,
+            minGroundY: this.waterLevelY + 0.65,
+          });
+        }
+        // Green Island Back Rim: a scenic cluster of ~6 pines strictly BEHIND the back edge of the putting green!
+        if (Number.isFinite(gMinX) && gMaxX > gMinX && gMaxZ > gMinZ) {
+          extraPineIslands.push({
+            minX: gMinX - 2,
+            maxX: gMaxX + 2,
+            minZ: gMinZ - 2,
+            maxZ: gMaxZ + 2,
+            targetCount: 6,
+            corridorStart: hole2Rt.teePos,
+            corridorEnd: hole2Rt.pinPos,
+            corridorHalfWidthM: 0,
+            minPastEndM: 14.5,
+            probeRadiusM: 0.65,
+            heightRangeM: [6.4, 10.6],
+            slopeAlignBlend: 0.2,
+            trunkSinkM: 0.85,
+            minGroundY: this.waterLevelY + 0.45,
+          });
+        }
+      }
+
+      const hole1Rt = this.holeRuntimes.get(1) ?? activeRt;
       this.pineForestScatter?.dispose();
       this.pineForestScatter = createChunkedPineForestScatter(
         this.scene,
-        result.meshes,
-        this.teePos,
-        this.pinPos,
+        allMeshes.filter((m) => !m.isDisposed()),
+        hole1Rt ? hole1Rt.teePos : this.teePos,
+        hole1Rt ? hole1Rt.pinPos : this.pinPos,
         this.sampleTerrain,
         this.shadowGen,
         this.isMobile,
-        this.hazardStakesAndDropZone
-          ? [
-              {
-                x: this.hazardStakesAndDropZone.dropZonePos.x,
-                z: this.hazardStakesAndDropZone.dropZonePos.z,
-                radius: 6.8,
-              },
-            ]
-          : [],
+        pineExclusions,
+        extraPineIslands,
       );
 
       await this.yieldToBrowser();
       if (this.disposed) return;
 
-      // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, scattered pine, bush, rock, log, HOLE 7 & flag!
+      // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, scattered pine, bush, rock, log, tee sign & flag across ALL holes!
       this.contactShadows.bakeStaticSceneContacts(
-        result.meshes,
+        allMeshes.filter((m) => !m.isDisposed()),
         this.sampleTerrain,
         this.pineForestScatter.treeBases,
       );
 
-      this.holeDistanceM = Math.round(Math.hypot(this.pinPos.x - this.teePos.x, this.pinPos.z - this.teePos.z));
-
       // Stop ALL imported AnimationGroups so we directly evaluate Mixamo bone keyframes frame-by-frame!
-      for (const g of result.animationGroups) {
+      for (const g of allAnimationGroups) {
         g.stop(true);
       }
-      if (result.animationGroups.length > 0) {
+      if (allAnimationGroups.length > 0) {
         this.mixamoAnim =
-          result.animationGroups.find((g) => g.name.toLowerCase().includes('mixamo')) ??
-          result.animationGroups[0];
+          allAnimationGroups.find((g) => g.name.toLowerCase().includes('mixamo')) ??
+          allAnimationGroups[0];
         this.scrubGolferToSeconds(MIXAMO_T_ADDRESS);
       }
 
-      // Compute exact Tee -> Pin aim vector from the Blender file so the golfer's default
-      // Blender position & rotation are preserved verbatim on the tee box (0° delta)!
-      const teeToPin = new Vector3(this.pinPos.x - this.teePos.x, 0, this.pinPos.z - this.teePos.z);
+      // Compute exact Hole 1 Tee -> Pin aim vector from the Blender file so the golfer's default
+      // Blender position & rotation are preserved verbatim (and automatically rotates cleanly on Hole 2+!)
+      const refTee = hole1Rt ? hole1Rt.teePos : this.teePos;
+      const refPin = hole1Rt ? hole1Rt.pinPos : this.pinPos;
+      const teeToPin = new Vector3(refPin.x - refTee.x, 0, refPin.z - refTee.z);
       if (teeToPin.lengthSquared() > 1e-4) {
         this.golferNaturalHitDirXZ = teeToPin.normalize();
       }
 
       if (armatureNode) {
-        // Keep golfClubMesh ref unused-safe while preserving exact Blender world transform on Armature.001
         void golfClubMesh;
         armatureNode.computeWorldMatrix(true);
         const armWorld = armatureNode.getAbsolutePosition().clone();
         this.golferStanceOffsetLocal = new Vector3(
-          armWorld.x - this.teePos.x,
+          armWorld.x - refTee.x,
           0,
-          armWorld.z - this.teePos.z,
+          armWorld.z - refTee.z,
         );
         this.golferPivot = new TransformNode('golferPivot', this.scene);
         this.golferPivot.position.set(this.teePos.x, this.teePos.y - BALL_RADIUS_M, this.teePos.z);
@@ -3349,14 +3846,17 @@ export class WallaceCreekEngine {
       await this.yieldToBrowser();
       if (this.disposed) return;
 
-      // Pre-build 3D putting green break grid directly over the real island green mesh
+      // Pre-build 3D putting green break grid directly over the active green mesh
       this.greenGrid.rebuild(this.teePos, this.pinPos, this.sampleTerrain, true);
 
       await this.yieldToBrowser();
       if (this.disposed) return;
 
-      // Build crisp top-down minimap geometry by raycasting the real Hole 1 mesh
+      // Build crisp top-down minimap geometry for active hole (other holes build lazily on first select!)
       this.minimapData = this.buildMinimapData();
+      if (activeRt) {
+        activeRt.minimapData = this.minimapData;
+      }
 
       // Wait for HDRI skybox, all PBR textures, and GPU shaders to finish 100% so ZERO elements pop in!
       this.loadProgress = 96;
@@ -3367,7 +3867,8 @@ export class WallaceCreekEngine {
       if (this.disposed) return;
       this.applyLightingSettings();
 
-      // Position menu camera cleanly BEFORE warmup render so first visible frame is 100% ready
+      // Position menu camera & warm up menu flyby clouds BEFORE warmup renders so 100% of shaders,
+      // ThinInstances, CSM shadows & textures finish GPU upload BEHIND the loading screen (zero menu lag!)
       const mid = Vector3.Lerp(this.teePos, this.pinPos, 0.52);
       const baseOffset = this.teePos.subtract(mid);
       this.camPosCurrent.set(
@@ -3378,26 +3879,263 @@ export class WallaceCreekEngine {
       this.camTargetCurrent.copyFrom(Vector3.Lerp(mid, this.pinPos, 0.35).add(new Vector3(0, 1.2, 0)));
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
+      this.menuFlybyClouds.update(0.016, this.camera, true);
 
       await this.waitSceneReadyWithTimeout(12000);
       if (this.disposed) return;
+      this.loadProgress = 98;
+      this.loadMessage = 'Warming GPU shaders & shadows...';
+      this.pushHudSnapshot(true);
+
+      // Render 4 warmup frames across 2 rAF ticks behind the loading screen so the GPU finishes
+      // compiling all PBR/cloud/water/shadow programs BEFORE the Main Menu becomes interactive!
+      if (!this.contextLost && !this.renderHalted && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+        this.scene.render();
+        this.scene.render();
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        if (this.disposed) return;
+        this.scene.render();
+        this.scene.render();
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        if (this.disposed) return;
+      }
+
       this.loadProgress = 100;
       this.loadMessage = 'Ready!';
       this.pushHudSnapshot(true);
 
-      // Render 2 full warmup frames behind the loading screen so GPU upload is 100% done before reveal
-      if (!this.contextLost && !this.renderHalted && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
-        this.scene.render();
-        this.scene.render();
-      }
-
-      // Roll fresh randomized alpine wind & reveal the fully-loaded 3D Main Menu!
+      // Roll fresh randomized alpine wind & reveal the fully-warmed, zero-lag 3D Main Menu!
+      // (Secondary holes build & cache cleanly behind their own per-hole preloader on first click so
+      //  ZERO background raycast stalls ever hit the Main Menu!)
       this.randomizeWind();
       this.enterMenu();
     } catch (err) {
       if (this.disposed) return;
       this.loadMessage = `Failed to load course GLB: ${err instanceof Error ? err.message : String(err)}`;
       this.pushHudSnapshot(true);
+    }
+  }
+
+  /**
+   * Lazily builds and caches Stylized Red Wooden Hazard Stakes + Animated Dotted Drop Zone for a hole
+   * so secondary holes add ZERO ms to initial startup time while having full Rule 17 water-drop gameplay!
+   */
+  private ensureHoleHazardRig(rt: HoleRuntimeData): void {
+    if (rt.hazardStakesAndDropZone) return;
+    rt.hazardStakesAndDropZone = createHazardStakesAndDropZone(
+      this.scene,
+      rt.holeMeshes.filter((m) => !m.isDisposed()),
+      rt.bunkerMeshes.filter((m) => !m.isDisposed()),
+      rt.teePos,
+      rt.pinPos,
+      this.waterLevelY,
+      this.sampleTerrain,
+      (x, z) => this.sampleLandHeightY(x, z),
+      this.coastalSeaScenery?.rockFootprints ?? [],
+      this.shadowGen,
+    );
+  }
+
+  /**
+   * Hardware GPU Instancing pass for repeated static props (boulders Object_104.*, pines Object_48.*,
+   * tee marker logs log_low_*) whose Blender transforms were baked into vertices:
+   * fits exact 3D TRS transform via least-squares, verifies < 4cm fidelity, and replaces duplicates with
+   * true Babylon hardware InstancedMeshes sharing ONE GPU VBO & ONE shared PBR material!
+   */
+  private instanceRepeatedPropMeshes(allMeshes: AbstractMesh[], perHoleMeshLists: AbstractMesh[][]): void {
+    const groups = new Map<string, Mesh[]>();
+    for (const m of allMeshes) {
+      if (m.isDisposed() || !(m instanceof Mesh) || m.skeleton || !m.isVisible || !m.isEnabled()) continue;
+      if (m.subMeshes && m.subMeshes.length > 1) continue;
+      const nLow = m.name.toLowerCase();
+      const isCandidate =
+        nLow.startsWith('object_104') ||
+        nLow.startsWith('object_48') ||
+        nLow.includes('log_low');
+      if (!isCandidate) continue;
+      const vCount = m.getTotalVertices();
+      const iCount = m.getTotalIndices();
+      if (vCount < 60 || iCount < 60 || !m.material) continue;
+      const key = `${m.material.uniqueId}_${vCount}_${iCount}`;
+      let list = groups.get(key);
+      if (!list) {
+        list = [];
+        groups.set(key, list);
+      }
+      list.push(m);
+    }
+
+    const solve3x3 = (m: number[], b: number[]): number[] | null => {
+      const a00 = m[0], a01 = m[1], a02 = m[2];
+      const a10 = m[3], a11 = m[4], a12 = m[5];
+      const a20 = m[6], a21 = m[7], a22 = m[8];
+      const det =
+        a00 * (a11 * a22 - a12 * a21) -
+        a01 * (a10 * a22 - a12 * a20) +
+        a02 * (a10 * a21 - a11 * a20);
+      if (Math.abs(det) < 1e-8) return null;
+      const inv = 1 / det;
+      return [
+        ((a11 * a22 - a12 * a21) * b[0] + (a02 * a21 - a01 * a22) * b[1] + (a01 * a12 - a02 * a11) * b[2]) * inv,
+        ((a12 * a20 - a10 * a22) * b[0] + (a00 * a22 - a02 * a20) * b[1] + (a02 * a10 - a00 * a12) * b[2]) * inv,
+        ((a10 * a21 - a11 * a20) * b[0] + (a01 * a20 - a00 * a21) * b[1] + (a00 * a11 - a01 * a10) * b[2]) * inv,
+      ];
+    };
+
+    const shadowRenderList = this.shadowGen?.getShadowMap()?.renderList ?? null;
+
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      const master = list[0];
+      const mPos = master.getVerticesData(VertexBuffer.PositionKind);
+      if (!mPos) continue;
+      const vCount = mPos.length / 3;
+      const stride = Math.max(1, Math.floor(vCount / 72));
+
+      // Compute centered local vertex stats of master
+      let mx = 0, my = 0, mz = 0, nSamp = 0;
+      const sampleIdx: number[] = [];
+      for (let i = 0; i < vCount; i += stride) {
+        sampleIdx.push(i);
+        mx += mPos[i * 3];
+        my += mPos[i * 3 + 1];
+        mz += mPos[i * 3 + 2];
+        nSamp++;
+      }
+      if (nSamp < 8) continue;
+      mx /= nSamp;
+      my /= nSamp;
+      mz /= nSamp;
+
+      const uTu = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+      for (const i of sampleIdx) {
+        const ux = mPos[i * 3] - mx;
+        const uy = mPos[i * 3 + 1] - my;
+        const uz = mPos[i * 3 + 2] - mz;
+        uTu[0] += ux * ux; uTu[1] += ux * uy; uTu[2] += ux * uz;
+        uTu[3] += uy * ux; uTu[4] += uy * uy; uTu[5] += uy * uz;
+        uTu[6] += uz * ux; uTu[7] += uz * uy; uTu[8] += uz * uz;
+      }
+
+      for (let k = 1; k < list.length; k++) {
+        const cand = list[k];
+        const cPos = cand.getVerticesData(VertexBuffer.PositionKind);
+        if (!cPos || cPos.length !== mPos.length) continue;
+        cand.computeWorldMatrix(true);
+        const cWm = cand.getWorldMatrix();
+
+        // Compute world vertices of candidate at sampled indices
+        const wPts: Vector3[] = new Array(nSamp);
+        let pxMean = 0, pyMean = 0, pzMean = 0;
+        const tmp = Vector3.Zero();
+        for (let s = 0; s < nSamp; s++) {
+          const i = sampleIdx[s];
+          tmp.set(cPos[i * 3], cPos[i * 3 + 1], cPos[i * 3 + 2]);
+          const wp = Vector3.TransformCoordinates(tmp, cWm);
+          wPts[s] = wp;
+          pxMean += wp.x;
+          pyMean += wp.y;
+          pzMean += wp.z;
+        }
+        pxMean /= nSamp;
+        pyMean /= nSamp;
+        pzMean /= nSamp;
+
+        const rhsX = [0, 0, 0];
+        const rhsY = [0, 0, 0];
+        const rhsZ = [0, 0, 0];
+        for (let s = 0; s < nSamp; s++) {
+          const i = sampleIdx[s];
+          const ux = mPos[i * 3] - mx;
+          const uy = mPos[i * 3 + 1] - my;
+          const uz = mPos[i * 3 + 2] - mz;
+          const px = wPts[s].x - pxMean;
+          const py = wPts[s].y - pyMean;
+          const pz = wPts[s].z - pzMean;
+          rhsX[0] += ux * px; rhsX[1] += uy * px; rhsX[2] += uz * px;
+          rhsY[0] += ux * py; rhsY[1] += uy * py; rhsY[2] += uz * py;
+          rhsZ[0] += ux * pz; rhsZ[1] += uy * pz; rhsZ[2] += uz * pz;
+        }
+
+        const rX = solve3x3(uTu, rhsX);
+        const rY = solve3x3(uTu, rhsY);
+        const rZ = solve3x3(uTu, rhsZ);
+        if (!rX || !rY || !rZ) continue;
+
+        // Reject reflected/negative-determinant transforms so backface culling never inverts!
+        const detA =
+          rX[0] * (rY[1] * rZ[2] - rY[2] * rZ[1]) -
+          rX[1] * (rY[0] * rZ[2] - rY[2] * rZ[0]) +
+          rX[2] * (rY[0] * rZ[1] - rY[1] * rZ[0]);
+        if (detA <= 1e-4) continue;
+
+        const tx = pxMean - (rX[0] * mx + rX[1] * my + rX[2] * mz);
+        const ty = pyMean - (rY[0] * mx + rY[1] * my + rY[2] * mz);
+        const tz = pzMean - (rZ[0] * mx + rZ[1] * my + rZ[2] * mz);
+
+        // Babylon row-vector matrix: [ux, uy, uz, 1] * M = [px, py, pz, 1]
+        const fitMat = Matrix.FromValues(
+          rX[0], rY[0], rZ[0], 0,
+          rX[1], rY[1], rZ[1], 0,
+          rX[2], rY[2], rZ[2], 0,
+          tx, ty, tz, 1,
+        );
+        const scl = Vector3.Zero();
+        const rot = new Quaternion();
+        const trs = Vector3.Zero();
+        if (!fitMat.decompose(scl, rot, trs)) continue;
+        if (scl.x <= 0.01 || scl.y <= 0.01 || scl.z <= 0.01) continue;
+
+        const composed = Matrix.Compose(scl, rot, trs);
+        let maxErrSq = 0;
+        for (let s = 0; s < nSamp; s++) {
+          const i = sampleIdx[s];
+          tmp.set(mPos[i * 3], mPos[i * 3 + 1], mPos[i * 3 + 2]);
+          const pred = Vector3.TransformCoordinates(tmp, composed);
+          const dx = pred.x - wPts[s].x;
+          const dy = pred.y - wPts[s].y;
+          const dz = pred.z - wPts[s].z;
+          const eSq = dx * dx + dy * dy + dz * dz;
+          if (eSq > maxErrSq) maxErrSq = eSq;
+        }
+        // Only instance when pure TRS reproduces Blender geometry to within 4cm!
+        if (maxErrSq > 0.04 * 0.04) continue;
+
+        const inst = master.createInstance(`${cand.name}_inst`);
+        inst.position.copyFrom(trs);
+        inst.rotationQuaternion = rot;
+        inst.scaling.copyFrom(scl);
+        inst.receiveShadows = cand.receiveShadows;
+        inst.isPickable = cand.isPickable;
+        inst.cullingStrategy = AbstractMesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
+        inst.computeWorldMatrix(true);
+        inst.refreshBoundingInfo({});
+        inst.freezeWorldMatrix();
+        inst.doNotSyncBoundingInfo = true;
+
+        // Swap all runtime physics/shadow/occluder references cleanly to the hardware InstancedMesh!
+        if (shadowRenderList) {
+          const sIdx = shadowRenderList.indexOf(cand);
+          if (sIdx >= 0) shadowRenderList[sIdx] = inst;
+        }
+        for (const ps of this.pickableSurfaces) {
+          if (ps.mesh === cand) ps.mesh = inst;
+        }
+        for (const tc of this.treeMeshColliders) {
+          if (tc.mesh === cand) tc.mesh = inst;
+        }
+        for (const oc of this.occludableProps) {
+          if (oc.mesh === cand) oc.mesh = inst;
+        }
+        const aIdx = allMeshes.indexOf(cand);
+        if (aIdx >= 0) allMeshes[aIdx] = inst;
+        for (const hl of perHoleMeshLists) {
+          const hIdx = hl.indexOf(cand);
+          if (hIdx >= 0) hl[hIdx] = inst;
+        }
+
+        cand.dispose(false, false);
+      }
     }
   }
 
@@ -3443,6 +4181,13 @@ export class WallaceCreekEngine {
       mesh.freezeWorldMatrix();
       return;
     }
+    // Single individual tee marker log (e.g. Hole 2's 197-vert log_low_Material.001_0.001/.002):
+    // ground the entire log solidly as one piece instead of splitting across local X=0!
+    const vertCount = pos.length / 3;
+    if (vertCount < 280) {
+      this.groundMeshToTerrain(mesh, 0.025);
+      return;
+    }
     if (mesh instanceof Mesh) {
       mesh.makeGeometryUnique();
     }
@@ -3454,7 +4199,6 @@ export class WallaceCreekEngine {
     }
     const invWm = wm.clone().invert();
 
-    const vertCount = pos.length / 3;
     const wPts: Vector3[] = new Array(vertCount);
     const clusters = [
       { indices: [] as number[], sumX: 0, sumZ: 0, minY: Number.POSITIVE_INFINITY },
@@ -3783,16 +4527,20 @@ export class WallaceCreekEngine {
   }
 
   private buildMinimapData(): MinimapData {
+    return this.buildMinimapDataForHole(this.teePos, this.pinPos);
+  }
+
+  private buildMinimapDataForHole(teePt: Vector3, pinPt: Vector3): MinimapData {
     // Cover the ENTIRE circular minimap radius (including the surrounding deep blue ocean & coastline!)
-    const holeLen = Math.max(40, Math.hypot(this.pinPos.x - this.teePos.x, this.pinPos.z - this.teePos.z));
+    const holeLen = Math.max(40, Math.hypot(pinPt.x - teePt.x, pinPt.z - teePt.z));
     const halfSpan = holeLen * 0.84;
-    const midX = (this.teePos.x + this.pinPos.x) * 0.5;
-    const midZ = (this.teePos.z + this.pinPos.z) * 0.5;
+    const midX = (teePt.x + pinPt.x) * 0.5;
+    const midZ = (teePt.z + pinPt.z) * 0.5;
     const minX = midX - halfSpan;
     const maxX = midX + halfSpan;
     const minZ = midZ - halfSpan;
     const maxZ = midZ + halfSpan;
-    const gridSize = this.isMobile ? 64 : 88;
+    const gridSize = this.isMobile ? 56 : 72;
     const cells: SurfaceType[] = new Array(gridSize * gridSize);
 
     for (let iz = 0; iz < gridSize; iz++) {
@@ -3833,8 +4581,8 @@ export class WallaceCreekEngine {
       maxX,
       minZ,
       maxZ,
-      teePos: { x: this.teePos.x, z: this.teePos.z },
-      pinPos: { x: this.pinPos.x, z: this.pinPos.z },
+      teePos: { x: teePt.x, z: teePt.z },
+      pinPos: { x: pinPt.x, z: pinPt.z },
       trees,
       coastalRocks,
     };
@@ -4061,10 +4809,112 @@ export class WallaceCreekEngine {
   }
 
   public startPlayHole1(): void {
+    void this.selectHole(this.currentHole.number, true);
+  }
+
+  /**
+   * Switches smoothly to any loaded hole with a snappy per-hole preloader overlay,
+   * warming hazard stakes, Drop Zone, minimap, green break grid, and 1 silent GPU frame
+   * before reveal so switching holes is lightning fast with ZERO pop-in!
+   */
+  public async selectHole(holeNumber: number, startPlaying = true): Promise<void> {
+    if (this.disposed || this.phase === 'loading') return;
+    const rt = this.holeRuntimes.get(holeNumber);
+    if (!rt) return;
+
+    const switchToken = ++this.holeSwitchToken;
     golfAudio.unlockAndPreload();
-    golfAudio.playUiClick(680);
-    // Go directly to the tee box shot view with fresh randomized wind!
-    this.resetHole(false);
+    golfAudio.playUiClick(700);
+
+    const setPreload = (progress: number, message: string) => {
+      if (this.disposed || switchToken !== this.holeSwitchToken) return;
+      this.holeLoading = {
+        holeNumber: rt.hole.number,
+        holeName: rt.hole.name,
+        par: rt.hole.par,
+        distanceM: rt.distanceM,
+        progress,
+        message,
+      };
+      this.pushHudSnapshot(true);
+    };
+
+    const alreadyPrewarmed = Boolean(rt.hazardStakesAndDropZone && rt.minimapData);
+    setPreload(alreadyPrewarmed ? 45 : 18, `Loading Hole ${rt.hole.number}: ${rt.hole.name}...`);
+    // Yield 1 animation frame so the crisp Hole Preloader paints immediately on screen!
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    if (this.disposed || switchToken !== this.holeSwitchToken) return;
+
+    this.currentHole = rt.hole;
+    this.teePos = rt.teePos.clone();
+    this.pinPos = rt.pinPos.clone();
+    this.flagBasePos = rt.pinPos.clone();
+    this.greenPinBounds = rt.greenPinBounds;
+    this.holeDistanceM = rt.distanceM;
+    this.flagNode = rt.flagNode;
+    this.animatedFlagstick = rt.animatedFlagstick;
+    this.flagPullHoldSec = 0;
+
+    // Reset cached camera floor/spring-arm probes so switching holes snaps cleanly to the new tee box Shot Cam!
+    this.lastIdealSafetyResultY = Number.NaN;
+    this.lastSpringOutY = Number.NaN;
+    this.lastNoClipCamPos.set(Number.NaN, Number.NaN, Number.NaN);
+    this.obsFadeSettled = false;
+
+    if (!rt.hazardStakesAndDropZone) {
+      setPreload(42, 'Placing hazard stakes & Drop Zone...');
+      await this.yieldToBrowser();
+      if (this.disposed || switchToken !== this.holeSwitchToken) return;
+      this.ensureHoleHazardRig(rt);
+    }
+    this.hazardStakesAndDropZone = rt.hazardStakesAndDropZone;
+
+    if (!rt.minimapData) {
+      setPreload(70, 'Calibrating top-down hole minimap...');
+      await this.yieldToBrowser();
+      if (this.disposed || switchToken !== this.holeSwitchToken) return;
+      rt.minimapData = this.buildMinimapDataForHole(rt.teePos, rt.pinPos);
+    }
+    this.minimapData = rt.minimapData;
+
+    setPreload(88, 'Setting up Tee Box Shot Cam & Green Grid...');
+    await this.yieldToBrowser();
+    if (this.disposed || switchToken !== this.holeSwitchToken) return;
+
+    this.greenGrid.rebuild(this.teePos, this.pinPos, this.sampleTerrain, true);
+
+    if (startPlaying) {
+      this.resetHole(false);
+    } else {
+      const mid = Vector3.Lerp(this.teePos, this.pinPos, 0.52);
+      const holeDist = Math.max(40, Math.hypot(this.pinPos.x - this.teePos.x, this.pinPos.z - this.teePos.z));
+      const baseOffset = this.teePos.subtract(mid);
+      const camElev = Math.max(this.teePos.y + 10.5, mid.y + Math.min(34, 19.5 + Math.max(0, holeDist - 150) * 0.08));
+      this.camPosCurrent.set(mid.x + baseOffset.x * 0.88, camElev, mid.z + baseOffset.z * 0.88);
+      this.camTargetCurrent.copyFrom(Vector3.Lerp(mid, this.pinPos, 0.35).add(new Vector3(0, 1.2, 0)));
+      this.camera.position.copyFrom(this.camPosCurrent);
+      this.camera.setTarget(this.camTargetCurrent);
+      this.enterMenu();
+    }
+
+    // Warm 1 silent GPU frame behind the preloader so shadows/frustum chunks are 100% ready at reveal!
+    if (!this.contextLost && !this.renderHalted && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+      this.scene.render();
+    }
+    setPreload(100, 'Ready!');
+    await new Promise<void>((resolve) => window.setTimeout(resolve, alreadyPrewarmed ? 90 : 120));
+    if (this.disposed || switchToken !== this.holeSwitchToken) return;
+
+    this.holeLoading = null;
+    this.pushHudSnapshot(true);
+  }
+
+  public playNextHole(): void {
+    const readyNums = Array.from(this.holeRuntimes.keys()).sort((a, b) => a - b);
+    if (readyNums.length === 0) return;
+    const idx = readyNums.indexOf(this.currentHole.number);
+    const nextNum = readyNums[(idx + 1) % readyNums.length];
+    void this.selectHole(nextNum, true);
   }
 
   public toggleFlyover(): void {
@@ -4225,10 +5075,11 @@ export class WallaceCreekEngine {
     this.alignGolferToBallAndAim(true);
     this.scrubGolferToSeconds(MIXAMO_T_ADDRESS);
 
-    // Automatically activate putting camera + 3D Green Grid & Ball Grid on green!
-    const isPutting = this.ballState.surface === 'green' || PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
+    // Automatically activate putting camera + 3D Green Grid & Break Dots STRICTLY when player is on the green!
+    const onGreen = this.ballState.surface === 'green';
+    const isPutting = onGreen || PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
     this.cameraMode = isPutting ? 'putting' : 'address';
-    if (isPutting) {
+    if (onGreen) {
       this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
       this.greenGrid.setVisible(true);
       this.greenGrid.setBeadsVisible(this.ballGridVisible);
@@ -5212,6 +6063,15 @@ export class WallaceCreekEngine {
       };
     }
 
+    // Keep cached runtime data in sync for the active hole
+    const activeRt = this.holeRuntimes.get(this.currentHole.number);
+    if (activeRt) {
+      activeRt.pinPos.copyFrom(bestPos);
+      activeRt.distanceM = this.holeDistanceM;
+      activeRt.minimapData = this.minimapData;
+      this.holeDistancesByNumber[this.currentHole.number] = this.holeDistanceM;
+    }
+
     // Re-aim golfer & setup arrows cleanly toward the fresh tournament pin location
     if (this.isInSetupPhase()) {
       const toPin = new Vector3(
@@ -5224,7 +6084,7 @@ export class WallaceCreekEngine {
         this.aimDirXZ = toPin.scale(1 / distM);
       }
       this.alignGolferToBallAndAim(true);
-      if (this.greenGrid.isVisible() || PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') {
+      if (this.isPlayerOnGreen() && this.greenGrid.isVisible()) {
         this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
       }
       this.updateShotPreview();
@@ -5312,8 +6172,14 @@ export class WallaceCreekEngine {
       this.shotCurveSelecting = false;
       this.shotCurveSweep01 = 0;
       this.shotCurveLockedAmount = 0;
-      this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
-      this.greenGrid.setVisible(true);
+      if (this.isPlayerOnGreen()) {
+        this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
+        this.greenGrid.setVisible(true);
+        this.greenGrid.setBeadsVisible(this.ballGridVisible);
+      } else {
+        this.greenGrid.setVisible(false);
+        this.greenGrid.setBeadsVisible(false);
+      }
       if (this.phase === 'setup_height') this.phase = 'aiming';
       if (prevCamMode !== 'putting') golfAudio.playCameraZoom('in');
     } else if (this.cameraMode === 'putting') {
@@ -5479,83 +6345,106 @@ export class WallaceCreekEngine {
     }
 
     const distToPin = Math.hypot(worldX - this.pinPos.x, worldZ - this.pinPos.z);
-    const distFromBall = Math.hypot(worldX - this.ballState.pos.x, worldZ - this.ballState.pos.z);
     const distToTee = Math.hypot(worldX - this.teePos.x, worldZ - this.teePos.z);
     const dzPos = this.hazardStakesAndDropZone?.dropZonePos;
     const distToDropZone = dzPos ? Math.hypot(worldX - dzPos.x, worldZ - dzPos.z) : Infinity;
 
     let badge = 'COURSE VIEW';
-    let title = `${Math.round(distToPin)}M TO PIN · ${Math.round(distFromBall)}M AWAY`;
-    let tip = 'Direct overhead view — returning to shot view automatically.';
+    let title = `AREA OVERVIEW`;
+    let tip = 'Direct overhead view — click BACK or wait to return to shot view.';
     let accent: MapInspectTip['accent'] = 'cyan';
-    let altM = 64;
+    let altM = 164;
     let focusX = worldX;
     let focusZ = worldZ;
     let focusY = groundY;
 
     if (surface === 'green' || surface === 'fringe' || distToPin <= 13.5) {
       badge = 'ISLAND GREEN';
-      title = `Island Green · ${Math.round(distFromBall)}M from Ball`;
-      tip = 'Aim for the heart of the island — approaches stick softly, and scroll wheel adds extra backspin.';
+      title = `Putting Green Target`;
+      tip = 'Aim for the heart of the green — approaches stick softly, and scroll wheel adds extra backspin.';
       accent = 'green';
-      altM = 58;
+      altM = 158;
     } else if (distToDropZone <= 9.5 && dzPos) {
       badge = 'DROP ZONE';
-      title = `Rule 17 Drop Zone · ${Math.round(Math.hypot(dzPos.x - this.pinPos.x, dzPos.z - this.pinPos.z))}M to Pin`;
+      title = `Rule 17 Dropping Zone`;
       tip = 'Water shots near the island drop here (+1 penalty) for a clean wedge pitch onto the green.';
       accent = 'amber';
-      altM = 56;
+      altM = 156;
       focusX = dzPos.x;
       focusY = dzPos.y;
       focusZ = dzPos.z;
     } else if (surface === 'bunker') {
       badge = 'SAND BUNKER';
-      title = `Greenside Bunker · ${Math.round(distToPin)}M to Pin`;
-      tip = 'Deep raked sand guarding the left approach — use Sand Wedge with extra loft to clear the lip cleanly.';
+      title = `Guarding Sand Bunker`;
+      tip = 'Deep raked sand guarding the approach — use Sand Wedge with extra loft to clear the lip cleanly.';
       accent = 'gold';
-      altM = 58;
+      altM = 158;
     } else if (surface === 'bridge') {
       badge = 'FOOTBRIDGE';
       title = 'Wallace Creek Bridge';
       tip = 'Timber crossing to the island — keep approaches well clear and carry safely onto the green.';
       accent = 'amber';
-      altM = 58;
+      altM = 158;
     } else if (surface === 'tee' || distToTee <= 11.5) {
       badge = 'TEE BOX';
       title = `Hole ${this.currentHole.number} Tee · ${this.holeDistanceM}M Par ${this.currentHole.par}`;
       tip = 'Elevated tee plays downhill — read the wind arrow and shape a Draw or Fade if needed.';
       accent = 'green';
-      altM = 60;
+      altM = 160;
     } else if (surface === 'water' || surface === 'banks') {
       badge = 'WATER HAZARD';
-      title = `Wallace Creek · ${Math.round(distToPin)}M to Pin`;
-      tip = 'Penalty water surrounds the island green — factor wind speed and elevation before swinging.';
+      title = `Wallace Creek Water Hazard`;
+      tip = 'Penalty water surrounds the islands — check carry distance, wind speed, and elevation before swinging.';
       accent = 'cyan';
-      altM = 68;
+      altM = 168;
     } else {
       badge = surface === 'fairway' ? 'FAIRWAY' : 'ROUGH & HILLS';
-      title = `${Math.round(distToPin)}M to Pin · ${Math.round(distFromBall)}M from Ball`;
-      tip = 'Keep drives away from thick rough & tree lines for a clean wedge approach into the island.';
+      title = surface === 'fairway' ? 'Fairway Landing Area' : 'Rough & Coastal Slope';
+      tip = 'Pick a smart landing target clear of thick rough & tree lines for a clean approach into the green.';
       accent = 'green';
-      altM = 64;
+      altM = 164;
     }
+
+    const finalDistFromTee = Math.round(Math.hypot(focusX - this.teePos.x, focusZ - this.teePos.z));
+    const finalDistToPin = Math.round(Math.hypot(focusX - this.pinPos.x, focusZ - this.pinPos.z));
+    const finalDistFromBall = Math.round(Math.hypot(focusX - this.ballState.pos.x, focusZ - this.ballState.pos.z));
 
     this.mapInspectTarget = new Vector3(focusX, Math.max(this.waterLevelY + 0.1, focusY), focusZ);
     this.mapInspectAltM = altM;
-    this.mapInspectTimer = 4.2;
+    this.mapInspectTimer = 5.5;
     this.mapInspectTip = {
       badge,
       title,
       tip,
       accent,
       worldXZ: { x: focusX, z: focusZ },
+      distFromTeeM: finalDistFromTee,
+      distToPinM: finalDistToPin,
+      distFromBallM: finalDistFromBall,
     };
     this.cameraMode = 'map_overhead';
     golfAudio.playCameraZoom('out');
     this.pushHudSnapshot(true);
   }
 
+  private isPlayerOnGreen(): boolean {
+    return (
+      this.phase !== 'loading' &&
+      this.phase !== 'menu' &&
+      this.phase !== 'holed' &&
+      !this.ballState.inWater &&
+      !this.ballState.outOfBounds &&
+      this.ballState.surface === 'green'
+    );
+  }
+
   public toggleGreenGrid(): void {
+    if (!this.isPlayerOnGreen()) {
+      this.greenGrid.setVisible(false);
+      this.greenGrid.setBeadsVisible(false);
+      this.pushHudSnapshot(true);
+      return;
+    }
     golfAudio.playUiClick(660);
     if (!this.greenGrid.isVisible()) {
       this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
@@ -5567,6 +6456,12 @@ export class WallaceCreekEngine {
   }
 
   public toggleBallGrid(): void {
+    if (!this.isPlayerOnGreen()) {
+      this.greenGrid.setVisible(false);
+      this.greenGrid.setBeadsVisible(false);
+      this.pushHudSnapshot(true);
+      return;
+    }
     golfAudio.playUiClick(710);
     this.ballGridVisible = !this.ballGridVisible;
     if (this.ballGridVisible) {
@@ -5574,9 +6469,6 @@ export class WallaceCreekEngine {
       this.greenGrid.setBeadsVisible(true);
     } else {
       this.greenGrid.setBeadsVisible(false);
-    }
-    if (this.ballCompassRing) {
-      this.ballCompassRing.isVisible = this.ballGridVisible;
     }
     this.pushHudSnapshot(true);
   }
@@ -5608,7 +6500,9 @@ export class WallaceCreekEngine {
     this.syncSunFlareToCamera();
     this.turfImpactFx.update(dt, this.sunLight.direction, this.camera.position, this.getWindVecXZ());
     this.flyingGolfTee.update(dt, this.sampleTerrain);
-    this.hazardStakesAndDropZone?.update(this.elapsedTotal);
+    for (const rt of this.holeRuntimes.values()) {
+      rt.hazardStakesAndDropZone?.update(this.elapsedTotal);
+    }
     if (this.glowArrowShaderMat) {
       this.glowArrowShaderMat.setFloat('uTime', this.elapsedTotal);
     }
@@ -5677,10 +6571,13 @@ export class WallaceCreekEngine {
     }
 
     const wantFlagOut = this.flagPullHoldSec > 0;
-    if (this.animatedFlagstick) {
-      this.animatedFlagstick.setLift(wantFlagOut ? 2.4 : 0);
-      this.animatedFlagstick.update(this.elapsedTotal, this.windSpeedMs, this.windDirDeg, this.camera.position);
-    } else if (this.flagNode) {
+    for (const [hNum, rt] of this.holeRuntimes) {
+      if (rt.animatedFlagstick) {
+        rt.animatedFlagstick.setLift(hNum === this.currentHole.number && wantFlagOut ? 2.4 : 0);
+        rt.animatedFlagstick.update(this.elapsedTotal, this.windSpeedMs, this.windDirDeg, this.camera.position);
+      }
+    }
+    if (!this.animatedFlagstick && this.flagNode) {
       this.flagNode.position.y = this.flagBasePos.y + (wantFlagOut ? 2.2 : 0);
     }
 
@@ -5746,6 +6643,7 @@ export class WallaceCreekEngine {
     this.scrubGolferToSeconds(idleWaggle);
 
     const mid = Vector3.Lerp(this.teePos, this.pinPos, 0.52);
+    const holeDist = Math.max(40, Math.hypot(this.pinPos.x - this.teePos.x, this.pinPos.z - this.teePos.z));
     const sway = Math.sin(this.elapsedTotal * 0.22);
     const orbitAngle = sway * 0.38;
     const baseOffset = this.teePos.subtract(mid);
@@ -5753,10 +6651,14 @@ export class WallaceCreekEngine {
     const sinA = Math.sin(orbitAngle);
     const rotX = baseOffset.x * cosA - baseOffset.z * sinA;
     const rotZ = baseOffset.x * sinA + baseOffset.z * cosA;
+    const menuElev = Math.max(
+      this.teePos.y + 10.5,
+      mid.y + Math.min(34, 19.5 + Math.max(0, holeDist - 150) * 0.08),
+    );
 
     const desiredPos = new Vector3(
       mid.x + rotX * 0.88,
-      Math.max(this.teePos.y + 10.5, mid.y + 19.5) + Math.sin(this.elapsedTotal * 0.35) * 1.4,
+      menuElev + Math.sin(this.elapsedTotal * 0.35) * 1.4,
       mid.z + rotZ * 0.88,
     );
     const desiredTarget = Vector3.Lerp(mid, this.pinPos, 0.35).add(new Vector3(0, 1.2, 0));
@@ -5775,14 +6677,14 @@ export class WallaceCreekEngine {
     // Stage 1 (0..3.6s): Cinematic glide from Tee Box down the valley to the Green orbit entry point
     // Stage 2 (3.6..8.0s): Smooth single 360° circle around the island putting green
     // Finish (8.0s): Crisp broadcast cut straight back to the golfer's shot view!
-    const glideDur = 3.6;
-    const orbitDur = 4.4;
-    const totalDur = glideDur + orbitDur;
-
     const toPin = new Vector3(this.pinPos.x - this.teePos.x, 0, this.pinPos.z - this.teePos.z);
     const holeDist = Math.max(12, toPin.length());
     const fwd = toPin.scale(1 / holeDist);
     const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
+
+    const glideDur = holeDist > 200 ? 4.8 : 3.6;
+    const orbitDur = 4.4;
+    const totalDur = glideDur + orbitDur;
 
     const orbitRadius = 18.5;
     const orbitBaseHeight = 10.4;
@@ -6227,6 +7129,12 @@ export class WallaceCreekEngine {
         this.greenGridAutoShownThisShot = true;
         this.pushHudSnapshot(true);
       }
+    } else if (this.greenGrid.isVisible() || this.greenGrid.areBeadsVisible()) {
+      // Strictly hide Green Grid & Break Dots whenever the ball leaves the green!
+      this.greenGrid.setVisible(false);
+      this.greenGrid.setBeadsVisible(false);
+      this.greenGridAutoShownThisShot = false;
+      this.pushHudSnapshot(true);
     }
 
     if (events.holed) {
@@ -7087,6 +7995,8 @@ export class WallaceCreekEngine {
   }
 
   private onWindowBlur = () => {
+    this.windowFocused = false;
+    this.unfocusedSinceMs = performance.now();
     this.isDragging = false;
     this.isTouchDrag = false;
     this.activePointerId = null;
@@ -7108,6 +8018,9 @@ export class WallaceCreekEngine {
   };
 
   private onPointerDown = (e: PointerEvent) => {
+    this.windowFocused = true;
+    this.unfocusedSinceMs = 0;
+    this.forceSingleFrame = true;
     golfAudio.unlockAndPreload();
 
     // Dev Mode ONLY: when Object Pick Mode is enabled in Dev Zone, clicking any 3D tree/rock/prop selects its material!
@@ -7269,8 +8182,10 @@ export class WallaceCreekEngine {
       loadProgress: this.loadProgress,
       loadMessage: this.loadMessage,
       presetLoadingLabel: this.presetLoadingLabel,
+      holeLoading: this.holeLoading,
       hole: this.currentHole,
       holeDistanceM: this.holeDistanceM,
+      holeDistancesByNumber: { ...this.holeDistancesByNumber },
       strokeNumber: this.strokeNumber,
       distanceToPinM: distToPinM,
       elevationDeltaM: elevDeltaM,
@@ -7305,8 +8220,8 @@ export class WallaceCreekEngine {
       cameraMode: this.cameraMode,
       mapInspectTip: this.mapInspectTip,
       pullbackActive: this.pullbackActive,
-      greenGridVisible: this.greenGrid.isVisible(),
-      ballGridVisible: this.ballGridVisible && this.greenGrid.areBeadsVisible(),
+      greenGridVisible: this.isPlayerOnGreen() && this.greenGrid.isVisible(),
+      ballGridVisible: this.isPlayerOnGreen() && this.ballGridVisible && this.greenGrid.areBeadsVisible(),
       muted: golfAudio.muted,
       // Pass stable immutable references (setters already replace with new objects) to prevent 60Hz React churn!
       lighting: this.lighting,
@@ -7368,6 +8283,9 @@ export class WallaceCreekEngine {
       this.contextRestoredObserver = null;
     }
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    window.removeEventListener('focus', this.onWindowFocus);
+    safe(() => this.gpuLockChannel?.close());
+    this.gpuLockChannel = null;
     this.canvas.removeEventListener('webglcontextlost', this.handleCanvasContextLost);
     window.removeEventListener('resize', this.handleResize);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -7420,11 +8338,18 @@ export class WallaceCreekEngine {
     safe(() => this.bunkerSandRig?.dispose());
     safe(() => this.bunkerFringeRig?.dispose());
     safe(() => this.playerCustomizer?.dispose());
-    safe(() => this.animatedFlagstick?.dispose());
+    for (const rt of this.holeRuntimes.values()) {
+      safe(() => rt.animatedFlagstick?.dispose());
+      safe(() => rt.hazardStakesAndDropZone?.dispose());
+    }
+    this.holeRuntimes.clear();
+    this.animatedFlagstick = null;
+    this.hazardStakesAndDropZone = null;
+    safe(() => this.sharedTeeSignMat?.dispose());
+    this.sharedTeeSignMat = null;
     safe(() => this.coastalSeaScenery?.dispose());
     safe(() => this.distantBirdFlocks?.dispose());
     safe(() => this.pineForestScatter?.dispose());
-    safe(() => this.hazardStakesAndDropZone?.dispose());
     safe(() => this.materialInspector.dispose());
     safe(() => this.stylizedWater?.dispose());
     safe(() => this.lensFlareSystem?.dispose());

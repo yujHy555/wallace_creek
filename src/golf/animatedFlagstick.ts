@@ -2,6 +2,7 @@ import {
   Color3,
   DynamicTexture,
   Effect,
+  Mesh,
   MeshBuilder,
   PBRMaterial,
   Scene,
@@ -12,6 +13,127 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { CUP_RADIUS_M } from './golfPhysics';
+
+interface SharedFlagstickAssets {
+  refCount: number;
+  cupOuterMaster: Mesh;
+  cupHoleMaster: Mesh;
+  poleMaster: Mesh;
+  finialMaster: Mesh;
+  linerMat: PBRMaterial;
+  darkCupMat: StandardMaterial;
+  poleTex: DynamicTexture;
+  poleMat: PBRMaterial;
+  finialMat: PBRMaterial;
+}
+
+const SHARED_FLAGSTICK_BY_SCENE = new WeakMap<Scene, SharedFlagstickAssets>();
+
+function acquireSharedFlagstickAssets(scene: Scene, poleHeight: number): SharedFlagstickAssets {
+  const existing = SHARED_FLAGSTICK_BY_SCENE.get(scene);
+  if (existing && !existing.poleMaster.isDisposed()) {
+    existing.refCount++;
+    return existing;
+  }
+
+  const cupOuterMaster = MeshBuilder.CreateCylinder(
+    'wallaceCupLinerOuterMaster',
+    { diameter: CUP_RADIUS_M * 2.18, height: 0.014, tessellation: 28 },
+    scene,
+  );
+  const linerMat = new PBRMaterial('wallaceCupLinerMat', scene);
+  linerMat.albedoColor = Color3.FromHexString('#f2f5f0');
+  linerMat.metallic = 0.0;
+  linerMat.roughness = 0.55;
+  cupOuterMaster.material = linerMat;
+  cupOuterMaster.isPickable = false;
+  cupOuterMaster.isVisible = false;
+  cupOuterMaster.setEnabled(false);
+
+  const cupHoleMaster = MeshBuilder.CreateCylinder(
+    'wallaceCupHoleDeepMaster',
+    { diameter: CUP_RADIUS_M * 1.96, height: 0.018, tessellation: 28 },
+    scene,
+  );
+  const darkCupMat = new StandardMaterial('wallaceCupInteriorMat', scene);
+  darkCupMat.diffuseColor = new Color3(0.02, 0.03, 0.02);
+  darkCupMat.emissiveColor = new Color3(0.01, 0.015, 0.01);
+  darkCupMat.specularColor = Color3.Black();
+  cupHoleMaster.material = darkCupMat;
+  cupHoleMaster.isPickable = false;
+  cupHoleMaster.isVisible = false;
+  cupHoleMaster.setEnabled(false);
+
+  const poleTex = new DynamicTexture('wallaceFlagPoleStripeTex', { width: 32, height: 256 }, scene, true);
+  const pCtx = poleTex.getContext();
+  pCtx.fillStyle = '#f6f8fa';
+  pCtx.fillRect(0, 0, 32, 256);
+  pCtx.fillStyle = '#192942';
+  for (let y = 24; y < 236; y += 52) {
+    pCtx.fillRect(0, y, 32, 16);
+  }
+  pCtx.fillStyle = '#f0b92b';
+  pCtx.fillRect(0, 238, 32, 18);
+  poleTex.update();
+
+  const poleMat = new PBRMaterial('wallaceFlagPoleMat', scene);
+  poleMat.albedoTexture = poleTex;
+  poleMat.metallic = 0.15;
+  poleMat.roughness = 0.28;
+  poleMat.clearCoat.isEnabled = true;
+  poleMat.clearCoat.intensity = 0.65;
+
+  const poleMaster = MeshBuilder.CreateCylinder(
+    'wallaceFlagPoleMaster',
+    { height: poleHeight, diameterTop: 0.02, diameterBottom: 0.028, tessellation: 12 },
+    scene,
+  );
+  poleMaster.material = poleMat;
+  poleMaster.isPickable = false;
+  poleMaster.isVisible = false;
+  poleMaster.setEnabled(false);
+
+  const finialMat = new PBRMaterial('wallaceFlagFinialMat', scene);
+  finialMat.albedoColor = Color3.FromHexString('#ffd454');
+  finialMat.metallic = 0.85;
+  finialMat.roughness = 0.18;
+
+  const finialMaster = MeshBuilder.CreateSphere('wallaceFlagFinialMaster', { diameter: 0.062, segments: 12 }, scene);
+  finialMaster.material = finialMat;
+  finialMaster.isPickable = false;
+  finialMaster.isVisible = false;
+  finialMaster.setEnabled(false);
+
+  const created: SharedFlagstickAssets = {
+    refCount: 1,
+    cupOuterMaster,
+    cupHoleMaster,
+    poleMaster,
+    finialMaster,
+    linerMat,
+    darkCupMat,
+    poleTex,
+    poleMat,
+    finialMat,
+  };
+  SHARED_FLAGSTICK_BY_SCENE.set(scene, created);
+  return created;
+}
+
+function releaseSharedFlagstickAssets(scene: Scene, assets: SharedFlagstickAssets): void {
+  assets.refCount--;
+  if (assets.refCount > 0) return;
+  SHARED_FLAGSTICK_BY_SCENE.delete(scene);
+  assets.finialMaster.dispose();
+  assets.finialMat.dispose();
+  assets.poleMaster.dispose();
+  assets.poleMat.dispose();
+  assets.poleTex.dispose();
+  assets.cupHoleMaster.dispose();
+  assets.darkCupMat.dispose();
+  assets.cupOuterMaster.dispose();
+  assets.linerMat.dispose();
+}
 
 const FLAG_CLOTH_VERTEX_SHADER = `
 precision highp float;
@@ -89,92 +211,44 @@ export function createAnimatedFlagstick(
   holeNumber: number,
   shadowGen: ShadowGenerator | null,
 ): AnimatedFlagstickRig {
-  const root = new TransformNode('wallaceAnimatedPinRoot', scene);
+  const poleHeight = 2.28;
+  const shared = acquireSharedFlagstickAssets(scene, poleHeight);
+  const root = new TransformNode(`wallaceAnimatedPinRoot_H${holeNumber}`, scene);
   root.position.copyFrom(pinPos);
 
-  // === 1. REALISTIC RECESSED GOLF CUP (108mm USGA Standard!) ===
-  const cupOuter = MeshBuilder.CreateCylinder(
-    'wallaceCupLinerOuter',
-    { diameter: CUP_RADIUS_M * 2.18, height: 0.014, tessellation: 28 },
-    scene,
-  );
+  // === 1. REALISTIC RECESSED GOLF CUP (108mm USGA Standard — hardware InstancedMesh!) ===
+  const cupOuter = shared.cupOuterMaster.createInstance(`wallaceCupLinerOuter_H${holeNumber}`);
   cupOuter.position.set(0, 0.005, 0);
-  const linerMat = new PBRMaterial('wallaceCupLinerMat', scene);
-  linerMat.albedoColor = Color3.FromHexString('#f2f5f0');
-  linerMat.metallic = 0.0;
-  linerMat.roughness = 0.55;
-  cupOuter.material = linerMat;
   cupOuter.isPickable = false;
   cupOuter.parent = root;
 
-  const cupHole = MeshBuilder.CreateCylinder(
-    'wallaceCupHoleDeep',
-    { diameter: CUP_RADIUS_M * 1.96, height: 0.018, tessellation: 28 },
-    scene,
-  );
+  const cupHole = shared.cupHoleMaster.createInstance(`wallaceCupHoleDeep_H${holeNumber}`);
   cupHole.position.set(0, 0.0065, 0);
-  const darkCupMat = new StandardMaterial('wallaceCupInteriorMat', scene);
-  darkCupMat.diffuseColor = new Color3(0.02, 0.03, 0.02);
-  darkCupMat.emissiveColor = new Color3(0.01, 0.015, 0.01);
-  darkCupMat.specularColor = Color3.Black();
-  cupHole.material = darkCupMat;
   cupHole.isPickable = false;
   cupHole.parent = root;
 
   // === 2. TOURNAMENT STRIPED FIBERGLASS FLAGSTICK (2.28m real-world height, lifts smoothly on close putts!) ===
-  const stickPivot = new TransformNode('wallaceFlagstickLiftPivot', scene);
+  const stickPivot = new TransformNode(`wallaceFlagstickLiftPivot_H${holeNumber}`, scene);
   stickPivot.parent = root;
 
-  const poleHeight = 2.28;
-  const poleTex = new DynamicTexture('wallaceFlagPoleStripeTex', { width: 32, height: 256 }, scene, true);
-  const pCtx = poleTex.getContext();
-  // Crisp white tour fiberglass with classic gold & black tour bands!
-  pCtx.fillStyle = '#f6f8fa';
-  pCtx.fillRect(0, 0, 32, 256);
-  pCtx.fillStyle = '#192942';
-  for (let y = 24; y < 236; y += 52) {
-    pCtx.fillRect(0, y, 32, 16);
-  }
-  pCtx.fillStyle = '#f0b92b';
-  pCtx.fillRect(0, 238, 32, 18);
-  poleTex.update();
-
-  const poleMat = new PBRMaterial('wallaceFlagPoleMat', scene);
-  poleMat.albedoTexture = poleTex;
-  poleMat.metallic = 0.15;
-  poleMat.roughness = 0.28;
-  poleMat.clearCoat.isEnabled = true;
-  poleMat.clearCoat.intensity = 0.65;
-
-  const pole = MeshBuilder.CreateCylinder(
-    'wallaceFlagPole',
-    { height: poleHeight, diameterTop: 0.02, diameterBottom: 0.028, tessellation: 12 },
-    scene,
-  );
+  const pole = shared.poleMaster.createInstance(`wallaceFlagPole_H${holeNumber}`);
   pole.position.set(0, poleHeight * 0.5, 0);
-  pole.material = poleMat;
   pole.isPickable = false;
   pole.parent = stickPivot;
 
-  // Gleaming brass-gold top finial cap
-  const finialMat = new PBRMaterial('wallaceFlagFinialMat', scene);
-  finialMat.albedoColor = Color3.FromHexString('#ffd454');
-  finialMat.metallic = 0.85;
-  finialMat.roughness = 0.18;
-
-  const finial = MeshBuilder.CreateSphere('wallaceFlagFinial', { diameter: 0.062, segments: 12 }, scene);
+  // Gleaming brass-gold top finial cap (hardware InstancedMesh!)
+  const finial = shared.finialMaster.createInstance(`wallaceFlagFinial_H${holeNumber}`);
   finial.position.set(0, poleHeight + 0.024, 0);
-  finial.material = finialMat;
   finial.isPickable = false;
   finial.parent = stickPivot;
 
   // === 3. LIVE WIND-WAVING TOUR CLOTH FLAG (Rotates into exact live wind direction!) ===
-  const flagPivot = new TransformNode('wallaceFlagWindPivot', scene);
+  const flagPivot = new TransformNode(`wallaceFlagWindPivot_H${holeNumber}`, scene);
   flagPivot.position.set(0, poleHeight - 0.24, 0);
   flagPivot.parent = stickPivot;
 
   // High-resolution crisp tournament flag graphic (rich crimson + golden border + crisp Hole Number!)
-  const flagTex = new DynamicTexture('wallaceTourFlagTex', { width: 512, height: 320 }, scene, true);
+  const flagTex = new DynamicTexture(`wallaceTourFlagTex_H${holeNumber}`, { width: 512, height: 320 }, scene, true);
   const fCtx = flagTex.getContext() as unknown as CanvasRenderingContext2D;
   fCtx.clearRect(0, 0, 512, 320);
 
@@ -227,7 +301,7 @@ export function createAnimatedFlagstick(
   }
 
   const flagMat = new ShaderMaterial(
-    'wallaceAnimatedFlagClothMat',
+    `wallaceAnimatedFlagClothMat_H${holeNumber}`,
     scene,
     { vertex: 'wallaceFlagCloth', fragment: 'wallaceFlagCloth' },
     {
@@ -246,7 +320,7 @@ export function createAnimatedFlagstick(
   const flagWidth = 0.68;
   const flagHeight = 0.42;
   const flagCloth = MeshBuilder.CreateGround(
-    'wallaceAnimatedFlagCloth',
+    `wallaceAnimatedFlagCloth_H${holeNumber}`,
     { width: flagWidth, height: flagHeight, subdivisionsX: 18, subdivisionsY: 6 },
     scene,
   );
@@ -297,17 +371,13 @@ export function createAnimatedFlagstick(
       flagMat.dispose();
       flagTex.dispose();
       finial.dispose();
-      finialMat.dispose();
       pole.dispose();
-      poleMat.dispose();
-      poleTex.dispose();
       cupHole.dispose();
-      darkCupMat.dispose();
       cupOuter.dispose();
-      linerMat.dispose();
       flagPivot.dispose();
       stickPivot.dispose();
       root.dispose();
+      releaseSharedFlagstickAssets(scene, shared);
     },
   };
 }

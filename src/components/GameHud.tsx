@@ -14,7 +14,6 @@ import {
   Maximize2,
   Minimize2,
   Orbit,
-  Pause,
   Plane,
   Power,
   RefreshCw,
@@ -65,7 +64,8 @@ interface GameHudProps {
   isFullscreen: boolean;
   fullscreenSupported: boolean;
   quitScreenOpen: boolean;
-  onPlayHole1: () => void;
+  onSelectHole: (holeNumber: number, startPlaying?: boolean) => void;
+  onPlayNextHole: () => void;
   onReturnToMenu: () => void;
   onQuitGame: () => void;
   onReturnFromQuit: () => void;
@@ -174,7 +174,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   isFullscreen,
   fullscreenSupported,
   quitScreenOpen,
-  onPlayHole1,
+  onSelectHole,
+  onPlayNextHole,
   onReturnToMenu,
   onQuitGame,
   onReturnFromQuit,
@@ -246,8 +247,10 @@ export const GameHud: React.FC<GameHudProps> = ({
     loadProgress,
     loadMessage,
     presetLoadingLabel,
+    holeLoading,
     hole,
     holeDistanceM,
+    holeDistancesByNumber,
     strokeNumber,
     distanceToPinM,
     elevationDeltaM,
@@ -380,14 +383,20 @@ export const GameHud: React.FC<GameHudProps> = ({
     },
   ];
 
+  const onGreen = lie === 'green';
   const courseAccordionItems: AccordionItem[] = [
     {
       id: 'grid',
       label: 'GRID',
-      title: 'Toggle 3D Green Grid (G)',
-      activeClass: greenGridVisible ? 'arcade-btn-green' : undefined,
+      title: onGreen ? 'Toggle 3D Green Grid (G)' : 'Green Grid (Available on Putting Green)',
+      activeClass: onGreen
+        ? greenGridVisible
+          ? 'arcade-btn-green'
+          : undefined
+        : 'arcade-pill opacity-40 cursor-not-allowed',
       icon: <Grid3X3 className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
+        if (!onGreen) return;
         clickSfx(600);
         onToggleGreenGrid();
       },
@@ -395,10 +404,15 @@ export const GameHud: React.FC<GameHudProps> = ({
     {
       id: 'beads',
       label: 'BEADS',
-      title: 'Toggle Ball Grid / Break Beads (B)',
-      activeClass: ballGridVisible ? 'arcade-btn-green' : undefined,
+      title: onGreen ? 'Toggle Green Break Dots (B)' : 'Break Dots (Available on Putting Green)',
+      activeClass: onGreen
+        ? ballGridVisible
+          ? 'arcade-btn-green'
+          : undefined
+        : 'arcade-pill opacity-40 cursor-not-allowed',
       icon: <CircleDot className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
+        if (!onGreen) return;
         clickSfx(620);
         onToggleBallGrid();
       },
@@ -437,13 +451,29 @@ export const GameHud: React.FC<GameHudProps> = ({
     {
       id: 'restart',
       label: 'RESTART',
-      title: 'Restart Hole 1',
+      title: `Restart Hole ${hole.number}`,
       icon: <RefreshCw className={`${accIconCls} text-yellow-300`} strokeWidth={2.35} />,
       onPress: () => {
         clickSfx(480);
         onResetHole();
       },
     },
+    ...(WALLACE_CREEK_COURSE.filter((h) => h.ready).length > 1
+      ? [
+          {
+            id: 'next_hole',
+            label: hole.number === 1 ? 'HOLE 2' : 'HOLE 1',
+            title: hole.number === 1 ? 'Switch to Hole 2 (Pine Ridge)' : 'Switch to Hole 1 (Alpine Drop)',
+            activeClass: 'arcade-btn-green',
+            icon: <ChevronRight className={`${accIconCls} text-white`} strokeWidth={2.8} />,
+            onPress: () => {
+              clickSfx(760);
+              onPlayNextHole();
+              setOpenAccordion(null);
+            },
+          },
+        ]
+      : []),
   ];
 
   const optionsAccordionItems: AccordionItem[] = [
@@ -849,6 +879,41 @@ export const GameHud: React.FC<GameHudProps> = ({
         onUpdateWind={onUpdateWind}
       />
 
+      {/* === PER-HOLE PRELOADER OVERLAY (ZERO POP-IN, INSTANT WARM REVEAL!) === */}
+      {holeLoading && phase !== 'loading' && (
+        <div className="fixed inset-0 z-[65] pointer-events-auto flex flex-col items-center justify-center bg-gradient-to-b from-sky-950/94 via-blue-950/94 to-slate-950/96 backdrop-blur-md text-white px-6">
+          <div className="arcade-card rounded-3xl px-7 sm:px-9 py-6 flex flex-col items-center gap-3.5 shadow-2xl max-w-md w-full text-center">
+            <img
+              src="/assets/ui/wallace-logo.png"
+              alt="Wallace Creek Golf"
+              className="w-[min(46vw,190px)] drop-shadow-[0_8px_18px_rgba(0,0,0,0.55)]"
+            />
+            <div className="flex items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-400/20 border border-emerald-300/60 text-xs sm:text-sm font-black tracking-wider text-emerald-200 uppercase">
+              <span>HOLE {holeLoading.holeNumber}</span>
+              <span className="opacity-50">·</span>
+              <span>PAR {holeLoading.par}</span>
+              <span className="opacity-50">·</span>
+              <span>{holeLoading.distanceM} M</span>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black tracking-wide text-yellow-300 arcade-text-shadow uppercase leading-none">
+              {holeLoading.holeName}
+            </div>
+            <div className="w-full h-4 rounded-full bg-slate-900/90 border-2 border-sky-300/60 overflow-hidden p-0.5 shadow-inner mt-1">
+              <div
+                className="h-full rounded-full transition-all duration-150"
+                style={{
+                  width: `${Math.max(12, holeLoading.progress)}%`,
+                  background: 'linear-gradient(90deg, #4be05c, #d9f536, #ff9924)',
+                }}
+              />
+            </div>
+            <div className="text-xs sm:text-sm font-bold text-sky-100/95 tracking-wide">
+              {holeLoading.message}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* === TIME-OF-DAY 2K HDRI PRESET PRELOADER OVERLAY (ZERO POP-IN!) === */}
       {presetLoadingLabel && phase !== 'loading' && (
         <div className="fixed inset-0 z-[60] pointer-events-auto flex flex-col items-center justify-center bg-slate-950/88 backdrop-blur-md text-white px-6">
@@ -936,9 +1001,10 @@ export const GameHud: React.FC<GameHudProps> = ({
       {phase === 'menu' && !quitScreenOpen && (
         <MainMenu
           holeDistanceM={holeDistanceM}
+          holeDistancesByNumber={holeDistancesByNumber}
           isFullscreen={isFullscreen}
           fullscreenSupported={fullscreenSupported}
-          onPlayHole1={onPlayHole1}
+          onSelectHole={onSelectHole}
           onToggleFullscreen={onToggleFullscreen}
           onOpenSettings={() => setSettingsOpen(true)}
           onQuitGame={onQuitGame}
@@ -956,7 +1022,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="flex items-start justify-between w-full gap-1.5 sm:gap-2">
             {/* TOP-LEFT: Compact Pause/Quit + Logo + Hole Telemetry + Collapsible TOOLS Accordion */}
             <div className="flex items-start gap-1.5 sm:gap-2.5 pointer-events-auto min-w-0">
-              {/* Top-Left Always-On-Screen Stack: Pause/Menu + Glossy Red Quit Game Button (ALL versions!) */}
+              {/* Top-Left Always-On-Screen Stack: Glossy Blue MAIN MENU + Glossy Red QUIT Button (ALL versions!) */}
               <div className="flex flex-col items-center gap-1.5 shrink-0">
                 <button
                   type="button"
@@ -964,18 +1030,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                     clickSfx(500);
                     onReturnToMenu();
                   })}
-                  className={`arcade-pill flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
+                  className={`arcade-btn-blue flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
                     vp.isCompact
-                      ? 'w-11 h-11 rounded-xl'
-                      : 'w-13 h-13 xl:w-14 xl:h-14 rounded-2xl'
+                      ? 'w-12 h-11 rounded-xl gap-0.5'
+                      : 'w-15 h-13 xl:w-16 xl:h-14 rounded-2xl gap-0.5'
                   }`}
-                  title="Pause / Main Menu"
+                  title="Return to Main Menu"
                 >
-                  <Pause
-                    className={`${
-                      vp.isCompact ? 'w-5 h-5' : 'w-6 h-6 xl:w-7 xl:h-7'
-                    } fill-white stroke-white`}
+                  <Home
+                    className={vp.isCompact ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 xl:w-6 xl:h-6'}
+                    strokeWidth={2.7}
                   />
+                  <span className="font-black tracking-wider uppercase leading-none arcade-text-shadow text-[8px] xl:text-[9px]">
+                    MAIN MENU
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -984,8 +1052,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                   }}
                   className={`arcade-btn-red flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
                     vp.isCompact
-                      ? 'w-11 h-11 rounded-xl gap-0.5'
-                      : 'w-13 h-12 xl:w-14 xl:h-13 rounded-2xl gap-0.5'
+                      ? 'w-12 h-11 rounded-xl gap-0.5'
+                      : 'w-15 h-12 xl:w-16 xl:h-13 rounded-2xl gap-0.5'
                   }`}
                   title="Quit Game"
                 >
@@ -1115,27 +1183,27 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* ==================== OVERHEAD MAP AREA CADDIE TIP ==================== */}
+          {/* ==================== LARGE CENTER-LEFT OVERHEAD MAP DISTANCE & CADDIE TIP ==================== */}
           {mapInspectTip && cameraMode === 'map_overhead' && phase !== 'holed' && (
-            <div className="fixed top-14 sm:top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex flex-col items-center max-w-[min(92vw,420px)]">
+            <div className="fixed top-1/2 left-3 sm:left-6 -translate-y-1/2 z-30 pointer-events-auto flex flex-col items-start w-[min(90vw,600px)] [@media(max-height:500px)]:w-[min(70vw,420px)]">
               <div
-                className="rounded-2xl px-4 py-2.5 shadow-2xl border-2 text-white backdrop-blur-md flex flex-col gap-1"
+                className="w-full rounded-3xl px-5 sm:px-7 [@media(max-height:500px)]:px-3.5 py-4 sm:py-5 [@media(max-height:500px)]:py-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.65)] border-[3px] text-white backdrop-blur-md flex flex-col gap-3 [@media(max-height:500px)]:gap-1.5"
                 style={{
-                  background: 'rgba(10, 22, 52, 0.88)',
+                  background: 'rgba(8, 20, 48, 0.88)',
                   borderColor:
                     mapInspectTip.accent === 'green'
-                      ? 'rgba(110, 231, 183, 0.85)'
+                      ? 'rgba(110, 231, 183, 0.92)'
                       : mapInspectTip.accent === 'gold'
-                        ? 'rgba(253, 224, 71, 0.85)'
+                        ? 'rgba(253, 224, 71, 0.92)'
                         : mapInspectTip.accent === 'amber'
-                          ? 'rgba(251, 191, 36, 0.85)'
-                          : 'rgba(103, 232, 249, 0.85)',
+                          ? 'rgba(251, 191, 36, 0.92)'
+                          : 'rgba(103, 232, 249, 0.92)',
                 }}
               >
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <span
-                      className="px-2 py-0.5 rounded-full text-[9.5px] font-black tracking-wider uppercase text-slate-950 shrink-0"
+                      className="px-3 py-1 [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:py-0.5 rounded-full text-xs sm:text-sm [@media(max-height:500px)]:text-[10px] font-black tracking-wider uppercase text-slate-950 shrink-0"
                       style={{
                         backgroundColor:
                           mapInspectTip.accent === 'green'
@@ -1149,7 +1217,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     >
                       {mapInspectTip.badge}
                     </span>
-                    <span className="text-xs sm:text-sm font-black tracking-wide text-white arcade-text-shadow truncate">
+                    <span className="text-lg sm:text-2xl [@media(max-height:500px)]:text-sm font-black tracking-wide text-white arcade-text-shadow truncate">
                       {mapInspectTip.title}
                     </span>
                   </div>
@@ -1159,13 +1227,34 @@ export const GameHud: React.FC<GameHudProps> = ({
                       clickSfx(520);
                       onCancelMapInspect();
                     })}
-                    className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 text-[9.5px] font-black uppercase tracking-wider text-sky-100 cursor-pointer shrink-0 touch-none"
+                    className="arcade-btn-blue px-3.5 py-1.5 [@media(max-height:500px)]:px-2.5 [@media(max-height:500px)]:py-1 rounded-xl text-xs sm:text-sm [@media(max-height:500px)]:text-[10px] font-black uppercase tracking-wider text-white arcade-text-shadow cursor-pointer shrink-0 touch-none"
                     title="Return to Shot View immediately"
                   >
                     BACK
                   </button>
                 </div>
-                <p className="text-[11px] sm:text-xs font-bold text-sky-100/95 leading-snug">
+
+                {/* HUGE HIGH-CONTRAST DISTANCE READOUTS: FROM TEE & TO PIN */}
+                <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-950/65 border border-sky-300/35 px-4 py-3 [@media(max-height:500px)]:py-1.5 text-center">
+                  <div className="flex flex-col items-center">
+                    <span className="text-[11px] sm:text-xs [@media(max-height:500px)]:text-[9px] font-black tracking-widest uppercase text-sky-200/90">
+                      DISTANCE FROM TEE
+                    </span>
+                    <span className="text-3xl sm:text-5xl [@media(max-height:500px)]:text-2xl font-black tracking-tight text-emerald-300 arcade-text-shadow tabular-nums leading-none mt-1">
+                      {mapInspectTip.distFromTeeM} M
+                    </span>
+                  </div>
+                  <div className="flex flex-col items-center border-l border-sky-300/25 pl-3">
+                    <span className="text-[11px] sm:text-xs [@media(max-height:500px)]:text-[9px] font-black tracking-widest uppercase text-sky-200/90">
+                      DISTANCE TO PIN
+                    </span>
+                    <span className="text-3xl sm:text-5xl [@media(max-height:500px)]:text-2xl font-black tracking-tight text-yellow-300 arcade-text-shadow tabular-nums leading-none mt-1">
+                      {mapInspectTip.distToPinM} M
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-base sm:text-xl [@media(max-height:500px)]:text-xs font-extrabold text-white/95 leading-snug text-center arcade-text-shadow">
                   {mapInspectTip.tip}
                 </p>
               </div>
@@ -1508,11 +1597,26 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
 
                 <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
+                  {WALLACE_CREEK_COURSE.some((h) => h.ready && h.number === hole.number + 1) ? (
+                    <button
+                      onClick={onPlayNextHole}
+                      className="arcade-btn-green px-6 py-3 rounded-xl text-lg font-black text-white arcade-text-shadow cursor-pointer flex-1"
+                    >
+                      NEXT: PLAY HOLE {hole.number + 1} →
+                    </button>
+                  ) : (
+                    <button
+                      onClick={onPlayNextHole}
+                      className="arcade-btn-green px-6 py-3 rounded-xl text-lg font-black text-white arcade-text-shadow cursor-pointer flex-1"
+                    >
+                      PLAY HOLE 1 →
+                    </button>
+                  )}
                   <button
                     onClick={onResetHole}
-                    className="arcade-btn-green px-6 py-3 rounded-xl text-lg font-black text-white arcade-text-shadow cursor-pointer flex-1"
+                    className="arcade-btn-gold px-4 py-3 rounded-xl text-sm font-black text-white arcade-text-shadow cursor-pointer"
                   >
-                    PLAY HOLE 1 AGAIN
+                    REPLAY H{hole.number}
                   </button>
                   <button
                     onClick={onReturnToMenu}
@@ -1616,22 +1720,42 @@ export const GameHud: React.FC<GameHudProps> = ({
                     {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN MODE'}
                   </button>
                   <button
+                    disabled={lie !== 'green'}
                     onClick={onToggleGreenGrid}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
-                      greenGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                    title={lie === 'green' ? 'Toggle 3D Green Grid (G)' : 'Available on the Putting Green'}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 ${
+                      lie !== 'green'
+                        ? 'arcade-pill opacity-40 cursor-not-allowed'
+                        : greenGridVisible
+                          ? 'arcade-btn-green cursor-pointer'
+                          : 'arcade-pill cursor-pointer'
                     }`}
                   >
                     <Grid3X3 className="w-4 h-4" />
-                    {greenGridVisible ? 'GREEN GRID: ON' : 'GREEN GRID: OFF'}
+                    {lie !== 'green'
+                      ? 'GREEN GRID (ON GREEN)'
+                      : greenGridVisible
+                        ? 'GREEN GRID: ON'
+                        : 'GREEN GRID: OFF'}
                   </button>
                   <button
+                    disabled={lie !== 'green'}
                     onClick={onToggleBallGrid}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
-                      ballGridVisible ? 'arcade-btn-green' : 'arcade-pill'
+                    title={lie === 'green' ? 'Toggle Green Break Dots (B)' : 'Available on the Putting Green'}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 ${
+                      lie !== 'green'
+                        ? 'arcade-pill opacity-40 cursor-not-allowed'
+                        : ballGridVisible
+                          ? 'arcade-btn-green cursor-pointer'
+                          : 'arcade-pill cursor-pointer'
                     }`}
                   >
                     <CircleDot className="w-4 h-4" />
-                    {ballGridVisible ? 'BALL GRID: ON' : 'BALL GRID: OFF'}
+                    {lie !== 'green'
+                      ? 'BREAK DOTS (ON GREEN)'
+                      : ballGridVisible
+                        ? 'BREAK DOTS: ON'
+                        : 'BREAK DOTS: OFF'}
                   </button>
                   <button
                     onClick={onToggleMute}
@@ -1809,33 +1933,39 @@ export const GameHud: React.FC<GameHudProps> = ({
                           }}
                           className="px-3 py-1 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer shrink-0"
                         >
-                          RESTART HOLE 1
+                          RESTART HOLE {hole.number}
                         </button>
                       </div>
                       <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-                        {WALLACE_CREEK_COURSE.map((h) => (
-                          <button
-                            key={h.number}
-                            disabled={!h.ready}
-                            onClick={() => {
-                              if (h.ready) {
-                                onResetHole();
-                                setSettingsOpen(false);
-                              }
-                            }}
-                            className={`rounded-xl p-1.5 text-left border text-[10px] transition ${
-                              h.ready
-                                ? 'bg-emerald-500/25 border-emerald-300 text-white cursor-pointer hover:bg-emerald-500/40'
-                                : 'bg-slate-900/50 border-slate-700/60 text-slate-400 cursor-not-allowed'
-                            }`}
-                          >
-                            <div className="font-black flex items-center justify-between">
-                              <span>H{h.number}</span>
-                              <span className="text-[9px]">P{h.par}</span>
-                            </div>
-                            <div className="truncate font-bold opacity-90">{h.ready ? `${holeDistanceM} m` : `${h.distanceM} m`}</div>
-                          </button>
-                        ))}
+                        {WALLACE_CREEK_COURSE.map((h) => {
+                          const isActive = h.number === hole.number;
+                          const dist = holeDistancesByNumber[h.number] ?? h.distanceM;
+                          return (
+                            <button
+                              key={h.number}
+                              disabled={!h.ready}
+                              onClick={() => {
+                                if (h.ready) {
+                                  onSelectHole(h.number, true);
+                                  setSettingsOpen(false);
+                                }
+                              }}
+                              className={`rounded-xl p-1.5 text-left border text-[10px] transition ${
+                                isActive
+                                  ? 'bg-amber-400/35 border-yellow-300 text-white cursor-pointer ring-1 ring-yellow-300'
+                                  : h.ready
+                                    ? 'bg-emerald-500/25 border-emerald-300 text-white cursor-pointer hover:bg-emerald-500/40'
+                                    : 'bg-slate-900/50 border-slate-700/60 text-slate-400 cursor-not-allowed'
+                              }`}
+                            >
+                              <div className="font-black flex items-center justify-between">
+                                <span>H{h.number}</span>
+                                <span className="text-[9px]">P{h.par}</span>
+                              </div>
+                              <div className="truncate font-bold opacity-90">{dist} m</div>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>

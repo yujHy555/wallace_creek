@@ -19,6 +19,40 @@ export interface ScatteredPineBase {
   radius: number;
 }
 
+export interface ExtraIslandPineSpec {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  targetCount: number;
+  /** Keep a playable landing fairway lane clear along this segment (optional) */
+  corridorStart?: Vector3;
+  corridorEnd?: Vector3;
+  corridorHalfWidthM?: number;
+  /** Fraction (0..1) to gently tilt the upward-pointing pine toward the local terrain slope normal */
+  slopeAlignBlend?: number;
+  /** Extra trunk burial depth below lowest downhill trunk-edge terrain probe (meters) */
+  trunkSinkM?: number;
+  /** Minimum world-Y required (e.g. waterLevelY + 1.2) so pines never spawn underwater */
+  minGroundY?: number;
+  /** Optional: only place pines behind corridorEnd (dot(pos - corridorEnd, fwd) >= minPastEndM) — ideal for framing behind a green! */
+  minPastEndM?: number;
+  /** Optional: keep pines strictly before corridorEnd by at least this signed offset (e.g. -42 keeps 42m in front of green 100% clear!) */
+  maxPastEndM?: number;
+  /** Optional: keep the middle oval of the island open (0..0.9 fraction of island half-extents) so pines hug the outer perimeter! */
+  innerCenterKeepoutFrac?: number;
+  /** Optional: restrict placement strictly to one side of the corridor axis ('left' = side < 0, 'right' = side > 0) */
+  sideFilter?: 'left' | 'right';
+  /** Optional: minimum distance from the corridor axis (meters) — keeps middle lane completely tree-free */
+  minSideFromAxisM?: number;
+  /** Optional: center origin used for sideFilter/minSideFromAxisM (defaults to corridorStart) */
+  axisOrigin?: Vector3;
+  /** Optional custom apron probe radius in meters (default 1.05m; smaller allows snug backdrop groves on narrow green-island rough rims) */
+  probeRadiusM?: number;
+  /** Optional custom pine height range [minM, maxM] */
+  heightRangeM?: [number, number];
+}
+
 export interface PineForestScatterRig {
   meshes: Mesh[];
   treeBases: ScatteredPineBase[];
@@ -149,6 +183,7 @@ export function createChunkedPineForestScatter(
   shadowGen: ShadowGenerator | null,
   isMobile: boolean,
   excludeZones: Array<{ x: number; z: number; radius: number }> = [],
+  extraIslands: ExtraIslandPineSpec[] = [],
 ): PineForestScatterRig {
   const empty: PineForestScatterRig = {
     meshes: [],
@@ -302,6 +337,10 @@ export function createChunkedPineForestScatter(
     yaw: number;
     leanX: number;
     leanZ: number;
+    slopeNormal?: Vector3;
+    slopeAlignBlend?: number;
+    sinkM: number;
+    forceShadow?: boolean;
     chunkKey: string;
   }
 
@@ -417,6 +456,7 @@ export function createChunkedPineForestScatter(
         yaw,
         leanX,
         leanZ,
+        sinkM: 0.52,
         chunkKey: `${cx}_${cz}`,
       });
       regionPlaced++;
@@ -445,6 +485,160 @@ export function createChunkedPineForestScatter(
     15.0,
   );
 
+  // Extra Island Regions (e.g., Hole 2 Island 1): pines pointing mainly upwards, gently aligned to terrain slopes,
+  // with trunks sunk deeply & solidly into the rough grass so ZERO trunks ever float on curved island hills!
+  for (const isl of extraIslands) {
+    const target = isMobile ? Math.round(isl.targetCount * 0.58) : isl.targetCount;
+    const alignBlend = isl.slopeAlignBlend ?? 0.22;
+    const sinkM = isl.trunkSinkM ?? 0.85;
+    const minY = isl.minGroundY ?? -Infinity;
+    const spanX = Math.max(1, isl.maxX - isl.minX);
+    const spanZ = Math.max(1, isl.maxZ - isl.minZ);
+
+    let corrFwdX = 0;
+    let corrFwdZ = 0;
+    let corrLen = 0;
+    const corrHalfW = isl.corridorHalfWidthM ?? 0;
+    if (isl.corridorStart && isl.corridorEnd && corrHalfW > 0) {
+      const dx = isl.corridorEnd.x - isl.corridorStart.x;
+      const dz = isl.corridorEnd.z - isl.corridorStart.z;
+      corrLen = Math.hypot(dx, dz);
+      if (corrLen > 1) {
+        corrFwdX = dx / corrLen;
+        corrFwdZ = dz / corrLen;
+      }
+    }
+
+    let islPlaced = 0;
+    const maxAttempts = target * 70;
+    const probeR = isl.probeRadiusM ?? 1.05;
+    const [hMin, hMax] = isl.heightRangeM ?? [6.2, 12.2];
+    const islMidX = (isl.minX + isl.maxX) * 0.5;
+    const islMidZ = (isl.minZ + isl.maxZ) * 0.5;
+    const islHalfX = Math.max(1, spanX * 0.5);
+    const islHalfZ = Math.max(1, spanZ * 0.5);
+    const keepoutFracSq = isl.innerCenterKeepoutFrac ? isl.innerCenterKeepoutFrac * isl.innerCenterKeepoutFrac : 0;
+    for (let attempt = 0; attempt < maxAttempts && islPlaced < target; attempt++) {
+      const x = isl.minX + rand() * spanX;
+      const z = isl.minZ + rand() * spanZ;
+
+      // Keep the middle plateau of the island open so pines frame the scenic outer perimeter edges!
+      if (keepoutFracSq > 0) {
+        const nx = (x - islMidX) / islHalfX;
+        const nz = (z - islMidZ) / islHalfZ;
+        if (nx * nx + nz * nz < keepoutFracSq) continue;
+      }
+
+      // Optional: restrict placement strictly behind the pin (back of green) or well short of the green front!
+      if ((isl.minPastEndM !== undefined || isl.maxPastEndM !== undefined) && corrLen > 1 && isl.corridorEnd) {
+        const px = x - isl.corridorEnd.x;
+        const pz = z - isl.corridorEnd.z;
+        const pastEnd = px * corrFwdX + pz * corrFwdZ;
+        if (isl.minPastEndM !== undefined && pastEnd < isl.minPastEndM) continue;
+        if (isl.maxPastEndM !== undefined && pastEnd > isl.maxPastEndM) continue;
+      }
+
+      // Keep playable landing corridor open down the middle of the island + optional left/right perimeter split
+      if (corrLen > 1 && isl.corridorStart) {
+        const origin = isl.axisOrigin ?? isl.corridorStart;
+        const rx = x - origin.x;
+        const rz = z - origin.z;
+        const along = rx * corrFwdX + rz * corrFwdZ;
+        // Left-handed Babylon: Up x Fwd = Right => rightX = corrFwdZ, rightZ = -corrFwdX
+        const signedSide = rx * corrFwdZ - rz * corrFwdX;
+        if (isl.sideFilter === 'left' && signedSide > -(isl.minSideFromAxisM ?? 0)) continue;
+        if (isl.sideFilter === 'right' && signedSide < (isl.minSideFromAxisM ?? 0)) continue;
+        if (corrHalfW > 0 && along > -200 && along < corrLen + 50 && Math.abs(signedSide) < corrHalfW) continue;
+      }
+
+      let inExcluded = false;
+      for (let ei = 0; ei < excludeZones.length; ei++) {
+        const ez = excludeZones[ei];
+        if ((x - ez.x) * (x - ez.x) + (z - ez.z) * (z - ez.z) < ez.radius * ez.radius) {
+          inExcluded = true;
+          break;
+        }
+      }
+      if (inExcluded) continue;
+
+      let tooClose = false;
+      for (let i = 0; i < existingTreeCenters.length; i++) {
+        const ex = existingTreeCenters[i];
+        const dx = x - ex.x;
+        const dz = z - ex.z;
+        if (dx * dx + dz * dz < 4.0 * 4.0) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      for (let i = 0; i < placed.length; i++) {
+        const pl = placed[i];
+        const dx = x - pl.x;
+        const dz = z - pl.z;
+        if (dx * dx + dz * dz < minSpacingSq * 1.25) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const centerSample = sampleTerrain(x, z, 36);
+      if (!centerSample.hit || centerSample.surface !== 'rough') continue;
+      if (centerSample.y < minY) continue;
+      // Reject extreme vertical cliffs so trunks sit cleanly inside grassy island slopes
+      if (centerSample.normal.y < 0.56) continue;
+
+      let safeGround = true;
+      let lowestTrunkY = centerSample.y;
+      for (const [ox, oz] of [
+        [probeR, 0],
+        [-probeR, 0],
+        [0, probeR],
+        [0, -probeR],
+      ] as const) {
+        const s = sampleTerrain(x + ox, z + oz, centerSample.y + 8);
+        if (!s.hit || s.surface !== 'rough' || s.y < minY - 0.5) {
+          safeGround = false;
+          break;
+        }
+        if (Math.abs(s.y - centerSample.y) > 1.85) {
+          safeGround = false;
+          break;
+        }
+        if (s.y < lowestTrunkY) lowestTrunkY = s.y;
+      }
+      if (!safeGround) continue;
+
+      const sizeRoll = rand();
+      const heightM = hMin + Math.pow(sizeRoll, 1.08) * Math.max(0.5, hMax - hMin);
+      const widthMult = 0.96 + rand() * 0.24;
+      const yaw = rand() * Math.PI * 2;
+      const leanX = (rand() - 0.5) * 0.06;
+      const leanZ = (rand() - 0.5) * 0.06;
+      const cx = Math.floor(x / chunkSizeM);
+      const cz = Math.floor(z / chunkSizeM);
+
+      placed.push({
+        x,
+        y: lowestTrunkY - sinkM,
+        z,
+        heightM,
+        widthMult,
+        yaw,
+        leanX,
+        leanZ,
+        slopeNormal: centerSample.normal.clone().normalize(),
+        slopeAlignBlend: alignBlend,
+        sinkM,
+        forceShadow: false,
+        chunkKey: `isl_${cx}_${cz}`,
+      });
+      islPlaced++;
+    }
+  }
+
   if (placed.length === 0) return empty;
 
   // 3. Build spatially-chunked ThinInstance meshes for true per-chunk camera frustum culling!
@@ -470,12 +664,24 @@ export function createChunkedPineForestScatter(
     const matrices = new Float32Array(group.length * 16);
     let sumX = 0;
     let sumZ = 0;
+    let chunkForceShadow = false;
     for (let i = 0; i < group.length; i++) {
       const p = group[i];
       sumX += p.x;
       sumZ += p.z;
+      if (p.forceShadow) chunkForceShadow = true;
       const scale = new Vector3(p.heightM * p.widthMult, p.heightM, p.heightM * p.widthMult);
-      const rot = Quaternion.FromEulerAngles(p.leanX, p.yaw, p.leanZ);
+      let rot: Quaternion;
+      if (p.slopeNormal && p.slopeAlignBlend && p.slopeAlignBlend > 0) {
+        // Point mainly upwards (+Y) with gentle alignment to the local island slope normal + organic yaw/jitter!
+        const targetUp = Vector3.Lerp(Vector3.Up(), p.slopeNormal, p.slopeAlignBlend).normalize();
+        const tiltQ = new Quaternion();
+        Quaternion.FromUnitVectorsToRef(Vector3.Up(), targetUp, tiltQ);
+        const jitterYawQ = Quaternion.FromEulerAngles(p.leanX, p.yaw, p.leanZ);
+        rot = tiltQ.multiply(jitterYawQ);
+      } else {
+        rot = Quaternion.FromEulerAngles(p.leanX, p.yaw, p.leanZ);
+      }
       const pos = new Vector3(p.x, p.y, p.z);
       const mat = Matrix.Compose(scale, rot, pos);
       mat.copyToArray(matrices, i * 16);
@@ -483,14 +689,14 @@ export function createChunkedPineForestScatter(
       treeBases.push({
         x: p.x,
         z: p.z,
-        refY: p.y + 0.52,
+        refY: p.y + p.sinkM,
         radius: Math.max(1.2, Math.min(3.4, p.heightM * 0.25)),
       });
     }
     const avgX = sumX / group.length;
     const avgZ = sumZ / group.length;
-    // Only cast CSM dynamic shadows for near/mid chunks within 95m of the playable corridor (far trees use baked ContactShadows!)
-    const nearCorridor = Math.hypot(avgX - midCourseX, avgZ - midCourseZ) <= 95;
+    // Only cast CSM dynamic shadows for near/mid chunks within 95m of the playable corridor (or explicit island chunks!)
+    const nearCorridor = chunkForceShadow || Math.hypot(avgX - midCourseX, avgZ - midCourseZ) <= 95;
 
     // Each chunk MUST have its own Geometry because Babylon ThinInstances attach world-matrix buffers onto Geometry!
     const setupChunk = (name: string, vd: VertexData, material: AbstractMesh['material'], castShadow: boolean) => {

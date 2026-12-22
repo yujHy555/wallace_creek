@@ -12,11 +12,16 @@
     <meta name="theme-color" content="#1d356e" />
     <link rel="preload" href="/assets/decoders/meshopt_decoder.js" as="script" />
     <link rel="preload" href="/assets/ui/wallace-logo.png" as="image" />
+    <link rel="preload" href="/assets/models/wallace_hole_01_01.glb" as="fetch" crossorigin media="(pointer: fine)" />
+    <link rel="preload" href="/assets/models/wallace_hole_01_mobile.glb" as="fetch" crossorigin media="(pointer: coarse)" />
+    <link rel="preload" href="/assets/models/wallace_hole_02_01.glb" as="fetch" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
     <title>Wallace Creek Golf — 18-Hole Championship Arcade Golf</title>
   </head>
