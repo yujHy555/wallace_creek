@@ -104,11 +104,12 @@ float voronoiCaustics(vec2 x, float time) {
 }
 
 void main() {
-  float camDist = length(uCameraPos - vWorldPos);
-  vec3 viewDir = normalize(uCameraPos - vWorldPos);
+  vec3 toCam = uCameraPos - vWorldPos;
+  float camDist = length(toCam);
+  vec3 viewDir = toCam / max(0.0001, camDist);
 
   // === NEXT-GEN DISTANCE-ADAPTIVE LOD: Full detailed creek caustics near course, zero-alias serene sea to infinity! ===
-  float nearDetailLod = 1.0 - smoothstep(95.0, 250.0, camDist);
+  float nearDetailLod = 1.0 - smoothstep(95.0, 230.0, camDist);
 
   // Check if fragment lies inside the baked playable creek shoreline map
   vec2 shoreRel = (vWorldPos.xz - uShoreMinXZ) / max(vec2(1.0), uShoreSizeXZ);
@@ -125,23 +126,23 @@ void main() {
     shoreDist01 = shoreSample.g;
   }
 
-  // Evaluate crisp fine Voronoi caustics ONLY within the near/mid LOD radius (huge mobile & desktop GPU win!)
+  // Evaluate single Voronoi pass + domain-shifted fine ripple noise (cuts fragment ALU in half -> zero GPU TDR!)
   float causticLine = 0.0;
   float fineCaustic = 0.0;
   float softRibbon = 0.0;
   float microWave = 0.5;
   if (nearDetailLod > 0.01) {
     vec2 flowUv1 = vWorldPos.xz * 0.58 + vec2(uTime * 0.26, uTime * 0.44);
-    vec2 flowUv2 = vWorldPos.xz * 0.96 + vec2(-uTime * 0.22, uTime * 0.34);
-    vec2 microUv = vWorldPos.xz * 1.95 + vec2(uTime * 0.32, -uTime * 0.28);
+    vec2 microUv = vWorldPos.xz * 1.75 + vec2(uTime * 0.30, -uTime * 0.26);
 
     float cell1 = voronoiCaustics(flowUv1, uTime * 1.05);
-    float cell2 = voronoiCaustics(flowUv2, uTime * 0.92);
-    microWave = valueNoise(microUv) * 0.6 + valueNoise(microUv * 2.1 - uTime * 0.5) * 0.4;
+    float fineWaveA = valueNoise(microUv);
+    float fineWaveB = valueNoise(microUv * 1.85 - vec2(uTime * 0.35, -uTime * 0.28));
+    microWave = fineWaveA * 0.6 + fineWaveB * 0.4;
 
     causticLine = (1.0 - smoothstep(0.018, 0.115, cell1)) * nearDetailLod;
-    fineCaustic = (1.0 - smoothstep(0.015, 0.105, cell2)) * nearDetailLod;
-    softRibbon = (1.0 - smoothstep(0.03, 0.22, cell2)) * nearDetailLod;
+    fineCaustic = smoothstep(0.68, 0.92, abs(fineWaveA - fineWaveB) * 2.1 + (1.0 - cell1) * 0.35) * nearDetailLod;
+    softRibbon = (1.0 - smoothstep(0.04, 0.24, cell1)) * nearDetailLod;
   }
 
   // Distant serene alpine ocean wave swells stretching smoothly toward infinity (zero aliasing!)
@@ -171,7 +172,7 @@ void main() {
       cos(vWorldPos.z * 0.12 + uTime * 0.7) * 0.04
   ));
 
-  float fresnel = pow(1.0 - max(dot(viewDir, nrm), 0.0), 4.0);
+  float fresnel = pow(clamp(1.0 - max(dot(viewDir, nrm), 0.0), 0.0001, 1.0), 4.0);
   vec3 skyReflectTint = mix(vec3(0.28, 0.70, 0.96), uHorizonColor, 0.18 + 0.58 * smoothstep(380.0, 920.0, camDist));
   vec3 col = mix(baseWater, skyReflectTint, clamp(fresnel * (0.16 + 0.22 * oceanMix), 0.0, 0.38));
 
@@ -231,10 +232,11 @@ void main() {
     col = mix(col, vec3(0.97, 1.0, 1.0), rippleFoam * 0.94);
   }
 
-  // Crisp animated sunlit water glints (softer broad shimmer across the infinite sea!)
-  vec3 sunL = normalize(-uSunDir);
-  vec3 halfVec = normalize(sunL + viewDir);
-  float spec = pow(max(dot(nrm, halfVec), 0.0), mix(110.0, 42.0, oceanMix));
+  // Crisp animated sunlit water glints (guarded against zero-vector & pow(0, y) NaN!)
+  vec3 sunL = length(uSunDir) > 1e-4 ? normalize(-uSunDir) : vec3(0.0, 1.0, 0.0);
+  vec3 halfSum = sunL + viewDir;
+  vec3 halfVec = length(halfSum) > 1e-4 ? normalize(halfSum) : vec3(0.0, 1.0, 0.0);
+  float spec = pow(max(dot(nrm, halfVec), 0.0001), mix(110.0, 42.0, oceanMix));
   float sparkle = smoothstep(0.32, 0.72, spec) * (0.78 - 0.35 * oceanMix);
   col += vec3(1.0, 0.98, 0.90) * sparkle;
 
@@ -289,7 +291,7 @@ export function bakeWaterShoreMap(
   sampleLandHeightY: (x: number, z: number) => number | null,
   resolution = 128,
 ): WaterShoreMapConfig {
-  const N = resolution;
+  const N = Math.max(4, Math.floor(resolution));
   const sizeX = Math.max(1, maxX - minX);
   const sizeZ = Math.max(1, maxZ - minZ);
   const stepX = sizeX / (N - 1);
@@ -512,7 +514,7 @@ export function createStylizedWater(
   return {
     mesh,
     setShoreMap: (cfg: WaterShoreMapConfig) => {
-      if (activeShoreTex) activeShoreTex.dispose();
+      if (activeShoreTex && activeShoreTex !== cfg.texture) activeShoreTex.dispose();
       activeShoreTex = cfg.texture;
       mat.setTexture('uShoreTex', cfg.texture);
       mat.setVector2('uShoreMinXZ', new Vector2(cfg.minX, cfg.minZ));

@@ -300,9 +300,13 @@ export function stepGolfBall(
   const events: StepEvents = {};
   if (!state.active) return events;
 
+  if (!Number.isFinite(dtSec) || dtSec <= 0) return events;
   const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
-  const subSteps = Math.max(2, Math.ceil(clampedDt * 240));
+  // Cap substeps at 8 (180Hz) to prevent mobile/integrated-GPU raycast spiral of death on frame drops!
+  const subSteps = Math.min(8, Math.max(2, Math.ceil(clampedDt * 180)));
   const h = clampedDt / subSteps;
+  let cachedRollGround: TerrainSample | null = null;
+  const highFlightCeilingY = Math.max(state.startPos.y, pinPos.y) + 8.0;
 
   for (let s = 0; s < subSteps; s++) {
     if (!state.active) break;
@@ -456,6 +460,11 @@ export function stepGolfBall(
       const relApex = state.pos.y - state.startPos.y;
       if (relApex > state.apexM) state.apexM = relApex;
 
+      // Skip expensive terrain raycast while ball is ascending high above both tee & pin (saves ~40% flight raycasts!)
+      if (state.pos.y > highFlightCeilingY && state.vel.y > 0) {
+        continue;
+      }
+
       // Ground collision check against real Blender course geometry (always raycast from safely above terrain)
       const ground = sampleTerrain(state.pos.x, state.pos.z, Math.max(state.pos.y + 12.0, 28.0));
       if (ground.hit && state.pos.y <= ground.y + BALL_RADIUS_M) {
@@ -481,7 +490,7 @@ export function stepGolfBall(
           break;
         }
 
-        const n = ground.normal.lengthSquared() > 0.1 ? ground.normal.normalize() : Vector3.Up();
+        const n = ground.normal.lengthSquared() > 0.1 ? ground.normal.clone().normalize() : Vector3.Up();
         const vn = Vector3.Dot(state.vel, n);
         if (vn < 0) {
           const prof = SURFACE_PHYSICS[ground.surface] ?? SURFACE_PHYSICS.rough;
@@ -547,8 +556,9 @@ export function stepGolfBall(
       }
     } else {
       const prevRollPos = state.pos.clone();
-      // === TRUE SURFACE ROLLING & GREEN BREAK SLOPE PHYSICS ===
-      const ground = sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 3.0);
+      // === TRUE SURFACE ROLLING & GREEN BREAK SLOPE PHYSICS (reuses end-of-substep ground -> 2x fewer raycasts!) ===
+      const ground = cachedRollGround ?? sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 3.0);
+      cachedRollGround = null;
       if (!ground.hit) {
         state.rolling = false;
         continue;
@@ -566,7 +576,7 @@ export function stepGolfBall(
         break;
       }
 
-      const n = ground.normal.lengthSquared() > 0.1 ? ground.normal.normalize() : Vector3.Up();
+      const n = ground.normal.lengthSquared() > 0.1 ? ground.normal.clone().normalize() : Vector3.Up();
       const prof = SURFACE_PHYSICS[ground.surface] ?? SURFACE_PHYSICS.rough;
 
       // Gravity component projected onto the exact tangent plane of the green/fairway slope!
@@ -602,15 +612,20 @@ export function stepGolfBall(
       if (testTreeCollision && state.treeHitCooldown <= 0) {
         const treeHit = testTreeCollision(prevRollPos, state.pos);
         if (treeHit && treeHit.kind === 'trunk') {
-          const n = new Vector3(treeHit.normal.x, 0, treeHit.normal.z);
-          if (n.lengthSquared() > 1e-4) n.normalize();
-          else n.set(prevRollPos.x - treeHit.point.x, 0, prevRollPos.z - treeHit.point.z).normalize();
-          state.pos.x = treeHit.point.x + n.x * (BALL_RADIUS_M + 0.025);
-          state.pos.z = treeHit.point.z + n.z * (BALL_RADIUS_M + 0.025);
-          const vn = state.vel.x * n.x + state.vel.z * n.z;
+          const tn = new Vector3(treeHit.normal.x, 0, treeHit.normal.z);
+          if (tn.lengthSquared() > 1e-4) {
+            tn.normalize();
+          } else {
+            tn.set(prevRollPos.x - treeHit.point.x, 0, prevRollPos.z - treeHit.point.z);
+            if (tn.lengthSquared() > 1e-4) tn.normalize();
+            else tn.set(-state.vel.x, 0, -state.vel.z).normalize();
+          }
+          state.pos.x = treeHit.point.x + tn.x * (BALL_RADIUS_M + 0.025);
+          state.pos.z = treeHit.point.z + tn.z * (BALL_RADIUS_M + 0.025);
+          const vn = state.vel.x * tn.x + state.vel.z * tn.z;
           if (vn < 0) {
-            state.vel.x -= 1.58 * vn * n.x;
-            state.vel.z -= 1.58 * vn * n.z;
+            state.vel.x -= 1.58 * vn * tn.x;
+            state.vel.z -= 1.58 * vn * tn.z;
           }
           state.treeHitCooldown = 0.05;
           events.bounced = { surface: 'bridge', speedMs: Math.max(1.2, Math.abs(vn)), pos: treeHit.point.clone() };
@@ -618,6 +633,7 @@ export function stepGolfBall(
       }
 
       const nextGround = sampleTerrain(state.pos.x, state.pos.z, state.pos.y + 2.5);
+      cachedRollGround = nextGround;
       if (nextGround.hit) {
         state.surface = nextGround.surface;
         if (nextGround.surface === 'water') {

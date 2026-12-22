@@ -696,6 +696,7 @@ export class WallaceCreekEngine {
   private tracerMat: StandardMaterial;
   private tracerPoints: Vector3[] = [];
   private greenGrid: GreenBreakGrid;
+  private greenGridAutoShownThisShot = false;
   private turfImpactFx: TurfImpactFxSystem;
   private flyingGolfTee!: FlyingGolfTeeRig;
   private contactShadows!: ContactShadowSystem;
@@ -1028,8 +1029,12 @@ export class WallaceCreekEngine {
       // AAA Contact-Focused Cascaded PCF Shadows:
       // Stabilized world-locked cascades (autoCalcDepthBounds = false eliminates any shadow cascade flashing
       // AND saves a full-screen GPU min/max depth reduction pass every frame for higher 100+ FPS!).
-      const csm = new CascadedShadowGenerator(this.isMobile ? 768 : 2048, this.sunLight);
-      csm.numCascades = this.isMobile ? 2 : 3;
+      // Adaptive Cascaded PCF Shadows: prevents VRAM/TDR spikes on integrated & mobile GPUs while keeping crisp contact shadows!
+      const maxTex = this.engine.getCaps().maxTextureSize || 8192;
+      const shadowMapSize = this.isMobile ? 768 : maxTex >= 16384 ? 1536 : 1024;
+      const shadowCascades = this.isMobile ? 2 : maxTex >= 16384 ? 3 : 2;
+      const csm = new CascadedShadowGenerator(shadowMapSize, this.sunLight);
+      csm.numCascades = shadowCascades;
       csm.shadowMaxZ = this.isMobile ? 95 : 155;
       csm.lambda = this.isMobile ? 0.65 : 0.72;
       csm.cascadeBlendPercentage = this.isMobile ? 0.08 : 0.14;
@@ -2084,6 +2089,10 @@ export class WallaceCreekEngine {
         const aces = (x: number) => Math.max(0, Math.min(1, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)));
 
         for (let y = 0; y < h; y++) {
+          if (y > 0 && (y & 255) === 0) {
+            await this.yieldToBrowser();
+            if (this.disposed || loadToken !== this.hdriLoadToken) return;
+          }
           const sy = y * ds;
           for (let x = 0; x < w; x++) {
             const p = (sy * srcW + x * ds) * 3;
@@ -2833,16 +2842,10 @@ export class WallaceCreekEngine {
         }
       }
 
-      // Bake zero-runtime-cost symmetric organic seam blending across EVERY touching course material boundary!
-      bakeCourseMaterialSeamUV2({
-        green: greenMeshes,
-        fringe: fringeMeshes,
-        rough: roughMeshes,
-        bank: bankMeshes,
-        bunker: bunkerMeshes,
-        bunker_fringe: bunkerFringeMeshes,
-        tee_outer: teeOuterMeshes,
-      });
+      // Note: Skipped dead bakeCourseMaterialSeamUV2 (previously allocated 3.5M+ temporary objects & duplicated VBOs
+      // while UV2 was never enabled by Babylon 8 PBR defines). Keeps startup fast & fragment shaders lean!
+      void bakeCourseMaterialSeamUV2;
+      void createCourseSeamBlendController;
 
       // Build Parametric Mown Putting Green, Unified Tee Box, 1K Fringe, Stylized Rough Grass, Creek Bank, Bunker & Bunker Lip PBR!
       if (greenMeshes.length > 0) {
@@ -2893,15 +2896,8 @@ export class WallaceCreekEngine {
         this.bunkerFringeRig = createStylizedBunkerFringeMaterial(this.scene, bunkerFringeMeshes, this.bunkerFringe);
       }
 
-      // Attach live symmetric GPU organic seam-feathering plugin to all 7 course boundary materials!
-      this.seamBlender = createCourseSeamBlendController(this.getSeamPaletteHex());
-      this.seamBlender.attachMaterial(this.greenTurfRig?.material);
-      this.seamBlender.attachMaterial(this.fringeTurfRig?.material);
-      this.seamBlender.attachMaterial(this.roughGrassRig?.material);
-      this.seamBlender.attachMaterial(this.bankMatRig?.material);
-      this.seamBlender.attachMaterial(this.bunkerSandRig?.material);
-      this.seamBlender.attachMaterial(this.bunkerFringeRig?.material);
-      this.seamBlender.attachMaterial(this.teeOuterTurfRig?.material);
+      // Keep seamBlender null (avoids attaching dead UV2 shader plugin code across all 7 PBR terrain materials!)
+      this.seamBlender = null;
 
       // Spawn faceted grey coastal sea rocks & dreamy soft horizon mist veil around the back sea mountains!
       // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
@@ -2963,7 +2959,7 @@ export class WallaceCreekEngine {
             }
             return bestY;
           },
-          this.isMobile ? 96 : 144,
+          this.isMobile ? 80 : 112,
         );
         this.stylizedWater.setShoreMap(shoreCfg);
       }
@@ -3095,6 +3091,9 @@ export class WallaceCreekEngine {
         this.shadowGen,
       );
 
+      await this.yieldToBrowser();
+      if (this.disposed) return;
+
       // Scatter lush spatially-chunked ThinInstance pine forest across the open right-side rough hillside
       // (keep Drop Zone & pitch sightline cleanly clear of scattered pines!)
       this.pineForestScatter?.dispose();
@@ -3116,6 +3115,9 @@ export class WallaceCreekEngine {
             ]
           : [],
       );
+
+      await this.yieldToBrowser();
+      if (this.disposed) return;
 
       // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, scattered pine, bush, rock, log, HOLE 7 & flag!
       this.contactShadows.bakeStaticSceneContacts(
@@ -3167,7 +3169,10 @@ export class WallaceCreekEngine {
       // Pre-build 3D putting green break grid directly over the real island green mesh
       this.greenGrid.rebuild(this.teePos, this.pinPos, this.sampleTerrain, true);
 
-      // Build crisp 64x64 top-down minimap geometry by raycasting the real Hole 1 mesh
+      await this.yieldToBrowser();
+      if (this.disposed) return;
+
+      // Build crisp top-down minimap geometry by raycasting the real Hole 1 mesh
       this.minimapData = this.buildMinimapData();
 
       // Wait for HDRI skybox, all PBR textures, and GPU shaders to finish 100% so ZERO elements pop in!
@@ -3590,7 +3595,7 @@ export class WallaceCreekEngine {
     const maxX = midX + halfSpan;
     const minZ = midZ - halfSpan;
     const maxZ = midZ + halfSpan;
-    const gridSize = this.isMobile ? 76 : 104;
+    const gridSize = this.isMobile ? 64 : 88;
     const cells: SurfaceType[] = new Array(gridSize * gridSize);
 
     for (let iz = 0; iz < gridSize; iz++) {
@@ -3791,8 +3796,9 @@ export class WallaceCreekEngine {
     this.turfImpactFx.clearDivots();
     this.banner = null;
     this.lastShotQuality = null;
-    this.greenGrid.setVisible(false);
-    this.greenGrid.setBeadsVisible(false);
+    this.greenGrid.setVisible(false, true);
+    this.greenGrid.setBeadsVisible(false, true);
+    this.greenGridAutoShownThisShot = false;
     this.directionArrowRoot.setEnabled(false);
     this.heightArrowRoot.setEnabled(false);
     if (this.aimPreviewLines) this.aimPreviewLines.isVisible = false;
@@ -3899,8 +3905,9 @@ export class WallaceCreekEngine {
     this.banner = null;
     this.bannerTimer = 0;
     this.lastShotQuality = null;
-    this.greenGrid.setVisible(false);
-    this.greenGrid.setBeadsVisible(false);
+    this.greenGrid.setVisible(false, true);
+    this.greenGrid.setBeadsVisible(false, true);
+    this.greenGridAutoShownThisShot = false;
     this.prepareForNextShot(withFlyover);
   }
 
@@ -3921,6 +3928,7 @@ export class WallaceCreekEngine {
     this.banner = null;
     this.bannerTimer = 0;
     this.lastShotQuality = null;
+    this.greenGridAutoShownThisShot = false;
     this.prepareForNextShot(false);
   }
 
@@ -5644,6 +5652,7 @@ export class WallaceCreekEngine {
 
     this.clearShotTracer();
     this.greenPitchMarkSpawned = false;
+    this.greenGridAutoShownThisShot = false;
     this.tracerPoints = [this.ballState.pos.clone()];
     this.flightElapsed = 0;
     this.phase = 'flight';
@@ -5723,37 +5732,64 @@ export class WallaceCreekEngine {
       this.tracerPoints.push(new Vector3(this.ballState.pos.x, this.ballState.pos.y + 0.014, this.ballState.pos.z));
       if (events.bounced.surface === 'bunker' && events.bounced.speedMs > 2.8) {
         this.turfImpactFx.triggerBunkerLandingPuff(this.ballState.pos, events.bounced.speedMs);
-      } else if (events.bounced.surface === 'green' && !this.greenPitchMarkSpawned) {
-        // Spawn Next-Gen Parallax Pitch Mark on the green when ball lands from >= 50m out (disappears after 5s)!
-        const shotDistM = Math.hypot(
-          this.ballState.pos.x - this.lastSafePos.x,
-          this.ballState.pos.z - this.lastSafePos.z,
-        );
-        if (shotDistM >= 50) {
-          this.greenPitchMarkSpawned = true;
-          const gHit = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 2);
-          const impactPt = new Vector3(
-            this.ballState.pos.x,
-            gHit.hit ? gHit.y : this.ballState.pos.y - BALL_RADIUS_M,
-            this.ballState.pos.z,
+      } else if (events.bounced.surface === 'green') {
+        // Smoothly fade in the 3D Green Break Grid the moment the ball lands on the green!
+        if (!this.greenGrid.isVisible()) {
+          this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
+          this.greenGrid.setVisible(true);
+          this.greenGrid.setBeadsVisible(this.ballGridVisible);
+          this.greenGridAutoShownThisShot = true;
+          this.pushHudSnapshot(true);
+        }
+        if (!this.greenPitchMarkSpawned) {
+          // Spawn Next-Gen Parallax Pitch Mark on the green when ball lands from >= 50m out (disappears after 5s)!
+          const shotDistM = Math.hypot(
+            this.ballState.pos.x - this.lastSafePos.x,
+            this.ballState.pos.z - this.lastSafePos.z,
           );
-          const inDir =
-            this.ballState.vel.lengthSquared() > 0.25 ? this.ballState.vel : this.aimDirXZ;
-          this.turfImpactFx.triggerGreenPitchMark(
-            impactPt,
-            gHit.hit ? gHit.normal : Vector3.Up(),
-            inDir,
-            this.sunLight.direction,
-            this.camera.position,
-          );
+          if (shotDistM >= 50) {
+            this.greenPitchMarkSpawned = true;
+            const gHit = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 2);
+            const impactPt = new Vector3(
+              this.ballState.pos.x,
+              gHit.hit ? gHit.y : this.ballState.pos.y - BALL_RADIUS_M,
+              this.ballState.pos.z,
+            );
+            const inDir =
+              this.ballState.vel.lengthSquared() > 0.25 ? this.ballState.vel : this.aimDirXZ;
+            this.turfImpactFx.triggerGreenPitchMark(
+              impactPt,
+              gHit.hit ? gHit.normal : Vector3.Up(),
+              inDir,
+              this.sunLight.direction,
+              this.camera.position,
+            );
+          }
         }
       }
+    }
+
+    // Also smoothly fade in the Green Break Grid if the ball bounces short and rolls onto the green!
+    if (
+      !this.ballState.inWater &&
+      !this.ballState.outOfBounds &&
+      this.ballState.surface === 'green' &&
+      !this.greenGrid.isVisible()
+    ) {
+      this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
+      this.greenGrid.setVisible(true);
+      this.greenGrid.setBeadsVisible(this.ballGridVisible);
+      this.greenGridAutoShownThisShot = true;
+      this.pushHudSnapshot(true);
     }
 
     if (events.holed) {
       const cupPt = new Vector3(this.pinPos.x, this.pinPos.y + 0.015, this.pinPos.z);
       this.tracerPoints.push(cupPt);
       this.rebuildShotTracerMesh(cupPt);
+      this.greenGrid.setVisible(false);
+      this.greenGrid.setBeadsVisible(false);
+      this.greenGridAutoShownThisShot = false;
       golfAudio.playHoleDrop();
       this.phase = 'holed';
       const label = this.getScoreCallout(this.strokeNumber, this.currentHole.par);
@@ -5792,6 +5828,11 @@ export class WallaceCreekEngine {
         }
       }
       this.pendingWaterDropZone = useDropZone;
+      if (this.greenGridAutoShownThisShot) {
+        this.greenGrid.setVisible(false);
+        this.greenGrid.setBeadsVisible(false);
+        this.greenGridAutoShownThisShot = false;
+      }
       this.phase = 'settling';
       this.settleTimer = 1.65;
       this.strokeNumber += 1; // +1 penalty stroke
@@ -5817,19 +5858,32 @@ export class WallaceCreekEngine {
       this.settleTimer = 1.25;
       const distPin = Math.hypot(this.pinPos.x - this.ballState.pos.x, this.pinPos.z - this.ballState.pos.z);
       if (this.ballState.surface === 'green') {
+        if (!this.greenGrid.isVisible()) {
+          this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
+          this.greenGrid.setVisible(true);
+          this.greenGrid.setBeadsVisible(this.ballGridVisible);
+          this.greenGridAutoShownThisShot = true;
+        }
         this.banner = {
           title: distPin < 2.2 ? 'STUFFED IT!' : 'ON THE GREEN!',
           subtitle: `${distPin.toFixed(1)} m to the pin`,
           accent: 'green',
         };
         this.bannerTimer = 2.2;
-      } else if (this.ballState.surface === 'bunker') {
-        this.banner = {
-          title: 'IN THE BUNKER',
-          subtitle: `${Math.round(distPin)} m remaining — Sand Wedge ready`,
-          accent: 'gold',
-        };
-        this.bannerTimer = 2.2;
+      } else {
+        if (this.greenGridAutoShownThisShot) {
+          this.greenGrid.setVisible(false);
+          this.greenGrid.setBeadsVisible(false);
+          this.greenGridAutoShownThisShot = false;
+        }
+        if (this.ballState.surface === 'bunker') {
+          this.banner = {
+            title: 'IN THE BUNKER',
+            subtitle: `${Math.round(distPin)} m remaining — Sand Wedge ready`,
+            accent: 'gold',
+          };
+          this.bannerTimer = 2.2;
+        }
       }
       this.pushHudSnapshot(true);
       return;
@@ -5845,17 +5899,17 @@ export class WallaceCreekEngine {
     if (this.settleTimer <= 0) {
       if (this.ballState.inWater && this.pendingWaterDropZone && this.hazardStakesAndDropZone) {
         const dz = this.hazardStakesAndDropZone;
-        // Natural slight drop scatter inside the dotted Drop Zone, strictly grounded on rough turf
+        // Natural slight drop scatter inside the dotted Drop Zone, strictly grounded on dry rough turf (never water!)
         const ang = Math.random() * Math.PI * 2;
         const rad = Math.random() * 0.45;
         const dx = dz.dropZonePos.x + Math.cos(ang) * rad;
         const dzCoord = dz.dropZonePos.z + Math.sin(ang) * rad;
         const gDrop = this.sampleTerrain(dx, dzCoord, dz.dropZonePos.y + 4.0);
-        const dropPos = new Vector3(
-          dx,
-          (gDrop.hit ? gDrop.y : dz.dropZonePos.y) + BALL_RADIUS_M,
-          dzCoord,
-        );
+        const scatterSafe =
+          gDrop.hit && gDrop.surface !== 'water' && gDrop.y > this.waterLevelY + 0.4;
+        const dropPos = scatterSafe
+          ? new Vector3(dx, gDrop.y + BALL_RADIUS_M, dzCoord)
+          : new Vector3(dz.dropZonePos.x, dz.dropZonePos.y + BALL_RADIUS_M, dz.dropZonePos.z);
         this.ballState = createIdleBallState(dropPos, 'rough');
         dz.triggerDropHighlight();
         this.pendingWaterDropZone = false;
@@ -6049,11 +6103,32 @@ export class WallaceCreekEngine {
    * Stage A (Pre-Lerp): Lifts ideal camera target smoothly over terrain, water, rocks, signs & sightline ridges.
    * Because this feeds into the exponential camera lerp, every automated move glides smoothly with ZERO wobble!
    */
+  private lastIdealSafetyPos = new Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private lastIdealSafetyHighClear = false;
+  private lastIdealSafetyResultY = Number.NaN;
+
   private applyIdealCameraSafety(idealPos: Vector3, focusPos?: Vector3, highClearance = false): void {
+    // Reuse cached floor height when camera target hasn't shifted > 6cm (eliminates 5-8 raycasts/frame while stationary!)
+    if (
+      !highClearance &&
+      highClearance === this.lastIdealSafetyHighClear &&
+      Number.isFinite(this.lastIdealSafetyResultY) &&
+      (idealPos.x - this.lastIdealSafetyPos.x) * (idealPos.x - this.lastIdealSafetyPos.x) +
+        (idealPos.z - this.lastIdealSafetyPos.z) * (idealPos.z - this.lastIdealSafetyPos.z) < 0.0036
+    ) {
+      if (idealPos.y < this.lastIdealSafetyResultY) {
+        idealPos.y = this.lastIdealSafetyResultY;
+      }
+      return;
+    }
+
     const floorY = this.computeSmoothCameraFloorY(idealPos.x, idealPos.z, idealPos.y, highClearance);
     if (Number.isFinite(floorY) && idealPos.y < floorY) {
       idealPos.y = floorY;
     }
+    this.lastIdealSafetyPos.copyFrom(idealPos);
+    this.lastIdealSafetyHighClear = highClearance;
+    this.lastIdealSafetyResultY = floorY;
 
     // Smooth sightline ridge clearance ONLY on idealPos (never snaps camPosCurrent!)
     if (focusPos && highClearance) {
@@ -6349,9 +6424,15 @@ export class WallaceCreekEngine {
   }
 
   // === ULTRA-SMOOTH ZERO-STUTTER IN-PLACE 3D SHOT TRACER TUBE ===
+  private tracerPathBuf: Vector3[] = [];
+  private tracerRadiiBuf: number[] = [];
+  private lastTracerTip = new Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private lastTracerPtCount = 0;
 
   private clearShotTracer(): void {
     this.tracerPoints = [];
+    this.lastTracerPtCount = 0;
+    this.lastTracerTip.set(Number.NaN, Number.NaN, Number.NaN);
     if (this.tracerMesh) {
       this.tracerMesh.dispose();
       this.tracerMesh = null;
@@ -6364,11 +6445,21 @@ export class WallaceCreekEngine {
    * while ONLY the leading tip glides seamlessly behind the moving golf ball through flight, bounce & roll!
    */
   private rebuildShotTracerMesh(liveTipPos?: Vector3): void {
-    const MAX_RINGS = 320;
+    const MAX_RINGS = 240;
+
+    // Skip redundant 2,400-vertex GPU tube rebuilds when ball tip moved < 3.5cm and no new point was added!
+    if (
+      this.tracerMesh &&
+      liveTipPos &&
+      this.tracerPoints.length === this.lastTracerPtCount &&
+      Number.isFinite(this.lastTracerTip.x) &&
+      Vector3.DistanceSquared(this.lastTracerTip, liveTipPos) < 0.0012
+    ) {
+      return;
+    }
 
     // Trim oldest samples gently only on extraordinarily long multi-bounce shots (> MAX_RINGS - 2)
     while (this.tracerPoints.length > MAX_RINGS - 2) {
-      // Collapse every 2nd oldest point in the first half so start & end stay anchored cleanly
       const compacted: Vector3[] = [this.tracerPoints[0]];
       for (let i = 1; i < this.tracerPoints.length - 1; i += 2) {
         compacted.push(this.tracerPoints[i]);
@@ -6388,19 +6479,26 @@ export class WallaceCreekEngine {
     if (activeCount < 2) return;
     if (Vector3.DistanceSquared(activePts[0], activePts[activeCount - 1]) < 0.005) return;
 
-    // Build fixed-length ring path:
-    // Rings [0 .. activeCount-1] stay 100% FROZEN at their exact world trail positions (zero pulsing!),
-    // and unused rings [activeCount .. MAX_RINGS-1] sit collapsed cleanly at the live tip with radius 0!
+    this.lastTracerPtCount = this.tracerPoints.length;
+    if (liveTipPos) this.lastTracerTip.copyFrom(liveTipPos);
+
+    if (this.tracerPathBuf.length !== MAX_RINGS) {
+      this.tracerPathBuf = Array.from({ length: MAX_RINGS }, () => new Vector3());
+      this.tracerRadiiBuf = new Array<number>(MAX_RINGS).fill(0.0001);
+    }
+    const path = this.tracerPathBuf;
+    const radii = this.tracerRadiiBuf;
+
     const tip = activePts[activeCount - 1];
     const prev = activePts[activeCount - 2];
-    const tipDir = tip.subtract(prev);
-    const tipDirLen = tipDir.length();
-    const tinyStep = tipDirLen > 1e-4 ? tipDir.scale(0.0002 / tipDirLen) : new Vector3(0, 0, -0.0002);
+    const dx = tip.x - prev.x;
+    const dy = tip.y - prev.y;
+    const dz = tip.z - prev.z;
+    const tipDirLen = Math.hypot(dx, dy, dz);
+    const stepX = tipDirLen > 1e-4 ? (dx / tipDirLen) * 0.0002 : 0;
+    const stepY = tipDirLen > 1e-4 ? (dy / tipDirLen) * 0.0002 : 0;
+    const stepZ = tipDirLen > 1e-4 ? (dz / tipDirLen) * 0.0002 : -0.0002;
 
-    const path: Vector3[] = new Array(MAX_RINGS);
-    const radii: number[] = new Array(MAX_RINGS);
-
-    // Sleek tracer diameter strictly slightly smaller than golf ball diameter (42.67mm -> ~34mm tube!)
     const fullRadius = BALL_RADIUS_M * 0.8;
     const tailRadius = BALL_RADIUS_M * 0.3;
 
@@ -6408,16 +6506,14 @@ export class WallaceCreekEngine {
     for (let i = 0; i < activeCount; i++) {
       const pt = activePts[i];
       if (i > 0) cumDist += Vector3.Distance(activePts[i - 1], pt);
-      path[i] = pt;
-      // Smooth world-metre ramp ONLY over first 4.5m from tee (never shifts as ball flies further!)
+      path[i].copyFrom(pt);
       const startRamp = Math.min(1, cumDist / 4.5);
-      // Slight sleek taper right at the leading tip entering the back of the ball
       const isTip = i === activeCount - 1;
       radii[i] = (tailRadius + (fullRadius - tailRadius) * startRamp) * (isTip ? 0.82 : 1.0);
     }
     for (let i = activeCount; i < MAX_RINGS; i++) {
-      // Degenerate zero-radius tail parked cleanly at live tip so GPU tube vertex count stays fixed!
-      path[i] = tip.add(tinyStep.scale(i - activeCount + 1));
+      const k = i - activeCount + 1;
+      path[i].set(tip.x + stepX * k, tip.y + stepY * k, tip.z + stepZ * k);
       radii[i] = 0.0001;
     }
 
@@ -6426,7 +6522,7 @@ export class WallaceCreekEngine {
         'shotTracerTube',
         {
           path,
-          tessellation: 10,
+          tessellation: 8,
           updatable: true,
           radiusFunction: (i) => radii[i] ?? 0.0001,
           cap: Mesh.NO_CAP,
@@ -6676,18 +6772,19 @@ export class WallaceCreekEngine {
       greenGridVisible: this.greenGrid.isVisible(),
       ballGridVisible: this.ballGridVisible && this.greenGrid.areBeadsVisible(),
       muted: golfAudio.muted,
-      lighting: { ...this.lighting },
-      cameraSettings: { ...this.cameraSettings },
-      postProcess: { ...this.postProcess },
-      greenTurf: { ...this.greenTurf },
-      teeInnerTurf: { ...this.teeInnerTurf },
-      teeOuterTurf: { ...this.teeOuterTurf },
-      fringeTurf: { ...this.fringeTurf },
-      roughGrass: { ...this.roughGrass },
-      bankMaterial: { ...this.bankMaterial },
-      bunkerSand: { ...this.bunkerSand },
-      bunkerFringe: { ...this.bunkerFringe },
-      playerAppearance: { ...this.playerAppearance },
+      // Pass stable immutable references (setters already replace with new objects) to prevent 60Hz React churn!
+      lighting: this.lighting,
+      cameraSettings: this.cameraSettings,
+      postProcess: this.postProcess,
+      greenTurf: this.greenTurf,
+      teeInnerTurf: this.teeInnerTurf,
+      teeOuterTurf: this.teeOuterTurf,
+      fringeTurf: this.fringeTurf,
+      roughGrass: this.roughGrass,
+      bankMaterial: this.bankMaterial,
+      bunkerSand: this.bunkerSand,
+      bunkerFringe: this.bunkerFringe,
+      playerAppearance: this.playerAppearance,
       sceneMaterials: this.materialInspector.getCatalog(),
       selectedMaterialId: this.selectedMaterialId,
       objectPickMode: this.objectPickMode,

@@ -1,11 +1,13 @@
 import {
   Color3,
   Color4,
+  Effect,
   InstancedMesh,
   LinesMesh,
   Mesh,
   MeshBuilder,
   Scene,
+  ShaderMaterial,
   StandardMaterial,
   TransformNode,
   Vector3,
@@ -20,25 +22,77 @@ interface SlopeBead {
   speed: number;
 }
 
+const FADE_IN_SPEED = 1.18; // Smooth ~0.85s broadcast fade-in when landing on the green
+const FADE_OUT_SPEED = 2.5; // Crisp ~0.40s fade-out when hidden or leaving the green
+const MAX_LINE_ALPHA = 0.88;
+const VIS_EPS = 0.004;
+
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
 /**
  * 3D Putting Green Break Grid:
- * Always centers on the putting green around pinPos, draping a metric 0.85m contour grid
- * over the actual green geometry with slope-colored lines & flowing downhill break beads!
+ * Always centers on the putting green around pinPos, draping a metric 0.9m contour grid
+ * over the actual green geometry with slope-colored lines & flowing downhill break beads,
+ * fading smoothly in/out via a dedicated vertex-color alpha ShaderMaterial!
  */
 export class GreenBreakGrid {
   private scene: Scene;
   private root: TransformNode;
   private lineMesh: LinesMesh | null = null;
+  private lineMat: ShaderMaterial;
   private beadTemplates: Mesh[] = [];
   private beads: SlopeBead[] = [];
   private visible = false;
-  private beadsVisible = true;
+  private beadsVisible = false;
+  private lineFadeT = 0;
+  private beadsFadeT = 0;
   private builtOnce = false;
 
   constructor(scene: Scene) {
     this.scene = scene;
     this.root = new TransformNode('greenBreakGridRoot', scene);
     this.root.setEnabled(false);
+
+    if (!Effect.ShadersStore['wallaceGreenGridLineVertexShader']) {
+      Effect.ShadersStore['wallaceGreenGridLineVertexShader'] = `
+        precision highp float;
+        attribute vec3 position;
+        attribute vec4 color;
+        uniform mat4 worldViewProjection;
+        varying vec4 vColor;
+        void main() {
+          vColor = color;
+          gl_Position = worldViewProjection * vec4(position, 1.0);
+        }
+      `;
+      Effect.ShadersStore['wallaceGreenGridLineFragmentShader'] = `
+        precision highp float;
+        uniform float uAlpha;
+        varying vec4 vColor;
+        void main() {
+          float a = vColor.a * uAlpha;
+          if (a < 0.004) discard;
+          gl_FragColor = vec4(vColor.rgb, a);
+        }
+      `;
+    }
+
+    this.lineMat = new ShaderMaterial(
+      'wallaceGreenGridLineMat',
+      scene,
+      { vertex: 'wallaceGreenGridLine', fragment: 'wallaceGreenGridLine' },
+      {
+        attributes: ['position', 'color'],
+        uniforms: ['worldViewProjection', 'uAlpha'],
+        needAlphaBlending: true,
+      },
+    );
+    this.lineMat.disableDepthWrite = true;
+    this.lineMat.backFaceCulling = false;
+    this.lineMat.setFloat('uAlpha', 0);
 
     // Three slope-intensity bead templates (gentle cyan-green, medium gold, steep orange-red)
     const colors = [
@@ -72,24 +126,36 @@ export class GreenBreakGrid {
     return this.beadsVisible;
   }
 
-  public setVisible(show: boolean): void {
+  public setVisible(show: boolean, immediate = false): void {
     this.visible = show;
+    if (immediate) {
+      this.lineFadeT = show ? 1 : 0;
+    }
     this.syncVisibility();
   }
 
-  public setBeadsVisible(show: boolean): void {
+  public setBeadsVisible(show: boolean, immediate = false): void {
     this.beadsVisible = show;
+    if (immediate) {
+      this.beadsFadeT = show ? 1 : 0;
+    }
     this.syncVisibility();
   }
 
   private syncVisibility(): void {
-    const anyVisible = this.visible || this.beadsVisible;
-    this.root.setEnabled(anyVisible);
+    const lineAlpha = smoothstep01(this.lineFadeT);
+    const beadsAlpha = smoothstep01(this.beadsFadeT);
+    const showLines = lineAlpha > VIS_EPS;
+    const showBeads = beadsAlpha > VIS_EPS;
+    const anyActive = showLines || showBeads || this.visible || this.beadsVisible;
+
+    this.root.setEnabled(anyActive);
+    this.lineMat.setFloat('uAlpha', lineAlpha * MAX_LINE_ALPHA);
     if (this.lineMesh) {
-      this.lineMesh.isVisible = this.visible;
+      this.lineMesh.isVisible = showLines;
     }
-    for (const b of this.beads) {
-      b.mesh.isVisible = this.beadsVisible;
+    for (let i = 0; i < this.beads.length; i++) {
+      this.beads[i].mesh.isVisible = showBeads;
     }
   }
 
@@ -97,11 +163,12 @@ export class GreenBreakGrid {
     if (this.builtOnce && !force) return;
     this.clearGeometry();
 
-    // Always center directly on the putting green (pinPos) with generous 22m radius!
+    // Center on the putting green (pinPos) with circular 18m mask & 1.1m metric spacing (~800 raycasts vs 2,601 -> >3x faster!)
     const centerX = pinPos.x;
     const centerZ = pinPos.z;
-    const radius = 22;
-    const spacing = 0.9;
+    const radius = 18;
+    const radiusSq = radius * radius;
+    const spacing = 1.1;
     const halfSteps = Math.ceil(radius / spacing);
     const dim = halfSteps * 2 + 1;
     const refY = pinPos.y + 12.0;
@@ -109,9 +176,12 @@ export class GreenBreakGrid {
     const nodes: Array<{ pos: Vector3; slope: number } | null> = new Array(dim * dim).fill(null);
 
     for (let iz = 0; iz < dim; iz++) {
-      const z = centerZ + (iz - halfSteps) * spacing;
+      const dz = (iz - halfSteps) * spacing;
+      const z = centerZ + dz;
       for (let ix = 0; ix < dim; ix++) {
-        const x = centerX + (ix - halfSteps) * spacing;
+        const dx = (ix - halfSteps) * spacing;
+        if (dx * dx + dz * dz > radiusSq) continue;
+        const x = centerX + dx;
         const s = sampleTerrain(x, z, refY);
         if (s.hit && (s.surface === 'green' || s.surface === 'fringe')) {
           const slopeMag = Math.hypot(s.normal.x, s.normal.z);
@@ -185,8 +255,8 @@ export class GreenBreakGrid {
       );
       this.lineMesh.parent = this.root;
       this.lineMesh.isPickable = false;
-      this.lineMesh.alpha = 0.88;
-      this.lineMesh.isVisible = this.visible;
+      this.lineMesh.material = this.lineMat;
+      this.lineMesh.isVisible = smoothstep01(this.lineFadeT) > VIS_EPS;
       this.builtOnce = true;
     }
 
@@ -194,13 +264,43 @@ export class GreenBreakGrid {
   }
 
   public update(dtSec: number): void {
-    if (!this.beadsVisible || this.beads.length === 0) return;
+    const dt = Math.max(0, Math.min(0.1, dtSec));
+    const lineTarget = this.visible ? 1 : 0;
+    const beadsTarget = this.beadsVisible ? 1 : 0;
+
+    let fadeChanged = false;
+    if (this.lineFadeT !== lineTarget) {
+      const rate = lineTarget > this.lineFadeT ? FADE_IN_SPEED : FADE_OUT_SPEED;
+      const step = rate * dt;
+      this.lineFadeT =
+        lineTarget > this.lineFadeT
+          ? Math.min(1, this.lineFadeT + step)
+          : Math.max(0, this.lineFadeT - step);
+      fadeChanged = true;
+    }
+    if (this.beadsFadeT !== beadsTarget) {
+      const rate = beadsTarget > this.beadsFadeT ? FADE_IN_SPEED : FADE_OUT_SPEED;
+      const step = rate * dt;
+      this.beadsFadeT =
+        beadsTarget > this.beadsFadeT
+          ? Math.min(1, this.beadsFadeT + step)
+          : Math.max(0, this.beadsFadeT - step);
+      fadeChanged = true;
+    }
+
+    if (fadeChanged) {
+      this.syncVisibility();
+    }
+
+    const beadsAlpha = smoothstep01(this.beadsFadeT);
+    if (beadsAlpha <= VIS_EPS || this.beads.length === 0) return;
+
     for (let i = 0; i < this.beads.length; i++) {
       const b = this.beads[i];
-      b.phase = (b.phase + b.speed * dtSec) % 1.0;
+      b.phase = (b.phase + b.speed * dt) % 1.0;
       Vector3.LerpToRef(b.startPos, b.endPos, b.phase, b.mesh.position);
 
-      // Silky fade-in (0..0.24) and fade-out (0.76..1.0) so dots NEVER pop in or out of existence!
+      // Silky fade-in (0..0.24) and fade-out (0.76..1.0) multiplied by master green-grid fade!
       let fade = 1.0;
       if (b.phase < 0.24) {
         const t = b.phase / 0.24;
@@ -209,8 +309,8 @@ export class GreenBreakGrid {
         const t = (1.0 - b.phase) / 0.24;
         fade = t * t * (3 - 2 * t);
       }
-      b.mesh.visibility = fade * 0.9;
-      const sc = 0.22 + 0.78 * fade;
+      b.mesh.visibility = fade * 0.9 * beadsAlpha;
+      const sc = (0.22 + 0.78 * fade) * (0.45 + 0.55 * beadsAlpha);
       b.mesh.scaling.set(sc, sc, sc);
     }
   }
@@ -241,7 +341,9 @@ export class GreenBreakGrid {
 
   public dispose(): void {
     this.clearGeometry();
+    this.lineMat.dispose();
     for (const tpl of this.beadTemplates) {
+      tpl.material?.dispose();
       tpl.dispose();
     }
     this.beadTemplates = [];

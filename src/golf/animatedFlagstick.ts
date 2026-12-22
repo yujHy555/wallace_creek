@@ -267,8 +267,10 @@ export function createAnimatedFlagstick(
       targetLift = liftM;
     },
     update: (timeSec: number, windSpeedMs: number, windDirDeg: number, cameraPos?: Vector3) => {
+      if (!Number.isFinite(timeSec)) return;
+      const safeWind = Number.isFinite(windSpeedMs) ? Math.max(0, Math.min(25, windSpeedMs)) : 2.0;
       flagMat.setFloat('uTime', timeSec);
-      flagMat.setFloat('uWindSpeed', windSpeedMs);
+      flagMat.setFloat('uWindSpeed', safeWind);
       const gentleWander = Math.sin(timeSec * 0.85) * 0.055;
       if (cameraPos) {
         // Always orient the flag cloth's full front face (-Z) squarely toward the camera

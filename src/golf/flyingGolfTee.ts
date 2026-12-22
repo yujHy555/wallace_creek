@@ -245,6 +245,16 @@ export function createFlyingGolfTee(scene: Scene): FlyingGolfTeeRig {
     piece.node.position.y += piece.vel.y * dt;
     piece.node.position.z += piece.vel.z * dt;
 
+    if (
+      !Number.isFinite(piece.node.position.x) ||
+      !Number.isFinite(piece.node.position.y) ||
+      !Number.isFinite(piece.node.position.z) ||
+      piece.node.position.y < -60
+    ) {
+      piece.active = false;
+      return;
+    }
+
     piece.node.rotation.x += piece.angVel.x * dt;
     piece.node.rotation.y += piece.angVel.y * dt;
     piece.node.rotation.z += piece.angVel.z * dt;
@@ -269,8 +279,9 @@ export function createFlyingGolfTee(scene: Scene): FlyingGolfTeeRig {
     }
   };
 
-  const update = (dt: number, sampleTerrain: TerrainSampler) => {
-    if (!isVisibleOnCourse) return;
+  const update = (dtRaw: number, sampleTerrain: TerrainSampler) => {
+    if (!isVisibleOnCourse || !Number.isFinite(dtRaw) || dtRaw <= 0) return;
+    const dt = Math.min(0.08, dtRaw);
     if (intactPiece.active) stepPiece(intactPiece, dt, sampleTerrain);
     if (topPiece.active) stepPiece(topPiece, dt, sampleTerrain);
     if (bottomPiece.active) stepPiece(bottomPiece, dt, sampleTerrain);

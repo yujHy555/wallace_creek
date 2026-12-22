@@ -15,10 +15,20 @@ class GolfAudioManager {
   private ambientNoiseBuf: AudioBuffer | null = null;
   private ambientScheduledSources: AudioScheduledSourceNode[] = [];
   private ambientCleanupNodes: AudioNode[] = [];
+  private sfxNoiseBuf: AudioBuffer | null = null;
   private lastCamZoomMs = 0;
+  private lastBounceMs = 0;
   private _muted = false;
   private deviceListenerBound = false;
   private rebindTimer: number | null = null;
+
+  private handleDeviceChange = () => {
+    if (this.rebindTimer !== null) window.clearTimeout(this.rebindTimer);
+    this.rebindTimer = window.setTimeout(() => {
+      this.rebindTimer = null;
+      this.recoverOutputDevice();
+    }, 250);
+  };
 
   public get muted(): boolean {
     return this._muted;
@@ -26,8 +36,12 @@ class GolfAudioManager {
 
   public set muted(val: boolean) {
     this._muted = val;
-    if (this.ambientMasterGain && this.ctx) {
-      this.ambientMasterGain.gain.setTargetAtTime(val ? 0.0 : 0.9, this.ctx.currentTime, 0.12);
+    if (this.ambientMasterGain && this.ctx && this.ctx.state !== 'closed') {
+      try {
+        this.ambientMasterGain.gain.setTargetAtTime(val ? 0.0 : 0.9, this.ctx.currentTime, 0.12);
+      } catch {
+        // ignore audio param errors
+      }
     }
   }
 
@@ -36,13 +50,7 @@ class GolfAudioManager {
     const md = navigator.mediaDevices;
     if (!md || typeof md.addEventListener !== 'function') return;
     this.deviceListenerBound = true;
-    md.addEventListener('devicechange', () => {
-      if (this.rebindTimer !== null) window.clearTimeout(this.rebindTimer);
-      this.rebindTimer = window.setTimeout(() => {
-        this.rebindTimer = null;
-        this.recoverOutputDevice();
-      }, 250);
-    });
+    md.addEventListener('devicechange', this.handleDeviceChange);
   }
 
   /** Rebinds Web Audio to the current OS default output device after Windows/Realtek/HDMI switches. */
@@ -68,6 +76,7 @@ class GolfAudioManager {
     this.buffers.clear();
     this.loadingPromise = null;
     this.ambientNoiseBuf = null;
+    this.sfxNoiseBuf = null;
   }
 
   private ensureContext(): AudioContext | null {
@@ -78,19 +87,55 @@ class GolfAudioManager {
     if (!this.ctx) {
       const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (Ctor) {
-        this.ctx = new Ctor();
-        this.ctx.onstatechange = () => {
-          if (this.ctx && this.ctx.state === 'closed') {
-            this.resetContextForRebuild();
-          }
-        };
-        this.bindDeviceChangeRecovery();
+        try {
+          this.ctx = new Ctor();
+          this.ctx.onstatechange = () => {
+            if (this.ctx && this.ctx.state === 'closed') {
+              this.resetContextForRebuild();
+            }
+          };
+          this.bindDeviceChangeRecovery();
+        } catch {
+          return null;
+        }
       }
     }
     if (this.ctx && this.ctx.state === 'suspended' && !this._muted) {
       void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  /**
+   * Returns the AudioContext ONLY when it is actively 'running' (never queues unbounded
+   * AudioNodes while suspended — prevents node accumulation and simultaneous resume bursts!).
+   */
+  private getRunningContext(): AudioContext | null {
+    if (this._muted) return null;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return null;
+    return ctx;
+  }
+
+  /** Reuses ONE pre-generated 1.0s filtered noise AudioBuffer across all camera zooms & impact bursts! */
+  private getSharedSfxNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
+    if (this.sfxNoiseBuf && this.sfxNoiseBuf.sampleRate === ctx.sampleRate) {
+      return this.sfxNoiseBuf;
+    }
+    try {
+      const sampleCount = Math.max(256, Math.floor(ctx.sampleRate * 1.0));
+      const buf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let lpState = 0;
+      for (let i = 0; i < sampleCount; i++) {
+        lpState = lpState * 0.62 + (Math.random() * 2 - 1) * 0.38;
+        data[i] = lpState;
+      }
+      this.sfxNoiseBuf = buf;
+      return buf;
+    } catch {
+      return null;
+    }
   }
 
   /** Pauses audio processing cleanly when browser tab is hidden/minimized (saves CPU/driver load). */
@@ -120,49 +165,63 @@ class GolfAudioManager {
       putter: '/assets/audio/putter_hit_01.mp3',
       hole: '/assets/audio/hole_01.mp3',
     };
+    let loadedAny = false;
     this.loadingPromise = Promise.all(
       Object.entries(files).map(async ([key, url]) => {
         try {
           const res = await fetch(url);
           if (!res.ok) return;
           const arr = await res.arrayBuffer();
+          if (this.ctx !== ctx || (ctx.state as string) === 'closed') return;
           const decoded = await ctx.decodeAudioData(arr);
+          if (this.ctx !== ctx || (ctx.state as string) === 'closed') return;
           this.buffers.set(key, decoded);
+          loadedAny = true;
         } catch {
           // graceful fallback if audio file unavailable
         }
       }),
-    ).then(() => undefined);
+    ).then(() => {
+      if (!loadedAny && this.ctx === ctx) {
+        this.loadingPromise = null;
+      }
+    });
   }
 
   private playBuffer(key: string, volume = 0.85, playbackRate = 1.0): boolean {
-    if (this.muted) return false;
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     const buf = this.buffers.get(key);
     if (!ctx || !buf) return false;
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = playbackRate;
-    const gain = ctx.createGain();
-    gain.gain.value = Math.max(0.05, Math.min(1.2, volume));
-    src.connect(gain);
-    gain.connect(ctx.destination);
-    src.onended = () => {
-      try {
-        src.disconnect();
-        gain.disconnect();
-      } catch {
-        // already disconnected
-      }
-    };
-    src.start(0);
-    return true;
+    const safeVol = Number.isFinite(volume) ? Math.max(0.05, Math.min(1.2, volume)) : 0.85;
+    const safeRate = Number.isFinite(playbackRate) ? Math.max(0.25, Math.min(4.0, playbackRate)) : 1.0;
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = safeRate;
+      const gain = ctx.createGain();
+      gain.gain.value = safeVol;
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          gain.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
+      src.start(0);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public playClubStrike(club: GolfClub, power01: number, lie: SurfaceType): void {
     this.unlockAndPreload();
     if (this.muted) return;
-    const p = Math.max(0.2, Math.min(1.1, power01));
+    const safePower = Number.isFinite(power01) ? power01 : 0.8;
+    const p = Math.max(0.2, Math.min(1.1, safePower));
     if (club.audioProfile === 'putter') {
       const rate = 0.94 + p * 0.14;
       this.playBuffer('putter', 0.45 + p * 0.45, rate);
@@ -183,10 +242,14 @@ class GolfAudioManager {
   }
 
   public playBallBounce(surface: SurfaceType, impactSpeedMs: number): void {
-    if (this.muted || impactSpeedMs < 0.7) return;
-    const ctx = this.ensureContext();
+    if (this.muted || !Number.isFinite(impactSpeedMs) || impactSpeedMs < 0.7) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBounceMs < 45) return;
+    this.lastBounceMs = nowMs;
+
+    const ctx = this.getRunningContext();
     if (!ctx) return;
-    const intensity = Math.min(1, impactSpeedMs / 18);
+    const intensity = Math.max(0.05, Math.min(1, impactSpeedMs / 18));
     if (surface === 'water') {
       this.playNoiseBurst(0.45, 700, 0.48);
       return;
@@ -195,27 +258,32 @@ class GolfAudioManager {
       this.playNoiseBurst(0.2, 1100, 0.25 * intensity);
       return;
     }
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = surface === 'rock' ? 'square' : 'triangle';
-    const baseFreq =
-      surface === 'rock' ? 540 : surface === 'bridge' ? 245 : surface === 'green' ? 115 : 145;
-    osc.frequency.setValueAtTime(baseFreq, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(surface === 'rock' ? 180 : 48, ctx.currentTime + 0.075);
-    gain.gain.setValueAtTime((surface === 'rock' ? 0.28 : 0.22) * intensity, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.085);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.onended = () => {
-      try {
-        osc.disconnect();
-        gain.disconnect();
-      } catch {
-        // already disconnected
-      }
-    };
-    osc.start();
-    osc.stop(ctx.currentTime + 0.1);
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = surface === 'rock' ? 'square' : 'triangle';
+      const baseFreq =
+        surface === 'rock' ? 540 : surface === 'bridge' ? 245 : surface === 'green' ? 115 : 145;
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(surface === 'rock' ? 180 : 48, now + 0.075);
+      gain.gain.setValueAtTime(Math.max(0.002, (surface === 'rock' ? 0.28 : 0.22) * intensity), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
+      osc.start(now);
+      osc.stop(now + 0.1);
+    } catch {
+      // ignore audio graph errors
+    }
   }
 
   public playHoleDrop(): void {
@@ -236,145 +304,152 @@ class GolfAudioManager {
     if (nowMs - this.lastCamZoomMs < 180) return;
     this.lastCamZoomMs = nowMs;
 
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
+    const noiseBuf = this.getSharedSfxNoiseBuffer(ctx);
+    if (!noiseBuf) return;
 
-    const dur =
-      kind === 'sweep' ? 0.56 : kind === 'orbit' ? 0.52 : kind === 'out' ? 0.36 : 0.32;
+    try {
+      const now = ctx.currentTime;
+      const dur =
+        kind === 'sweep' ? 0.56 : kind === 'orbit' ? 0.52 : kind === 'out' ? 0.36 : 0.32;
 
-    // 1. Airy silk-filtered futuristic whoosh layer
-    const sampleCount = Math.max(256, Math.floor(ctx.sampleRate * dur));
-    const noiseBuf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
-    const data = noiseBuf.getChannelData(0);
-    let lpState = 0;
-    for (let i = 0; i < sampleCount; i++) {
-      // Soft pink-ish smoothed noise so it feels silky & futuristic rather than static hiss
-      lpState = lpState * 0.72 + (Math.random() * 2 - 1) * 0.28;
-      data[i] = lpState;
-    }
+      // 1. Airy silk-filtered futuristic whoosh layer (reuses pooled AudioBuffer — zero allocation!)
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = noiseBuf;
+      noiseSrc.loop = true;
 
-    const noiseSrc = ctx.createBufferSource();
-    noiseSrc.buffer = noiseBuf;
-
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.Q.value = kind === 'orbit' ? 3.2 : 2.4;
-    if (kind === 'out') {
-      bp.frequency.setValueAtTime(340, now);
-      bp.frequency.exponentialRampToValueAtTime(1280, now + dur * 0.85);
-    } else if (kind === 'in') {
-      bp.frequency.setValueAtTime(1180, now);
-      bp.frequency.exponentialRampToValueAtTime(320, now + dur * 0.85);
-    } else if (kind === 'orbit') {
-      bp.frequency.setValueAtTime(380, now);
-      bp.frequency.exponentialRampToValueAtTime(1450, now + dur * 0.55);
-      bp.frequency.exponentialRampToValueAtTime(640, now + dur);
-    } else {
-      bp.frequency.setValueAtTime(320, now);
-      bp.frequency.exponentialRampToValueAtTime(1120, now + dur * 0.45);
-      bp.frequency.exponentialRampToValueAtTime(420, now + dur);
-    }
-
-    const noiseGain = ctx.createGain();
-    const noisePeak = kind === 'sweep' ? 0.055 : 0.048;
-    noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.linearRampToValueAtTime(noisePeak, now + dur * 0.24);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-    noiseSrc.connect(bp);
-    bp.connect(noiseGain);
-    noiseGain.connect(ctx.destination);
-    noiseSrc.onended = () => {
-      try {
-        noiseSrc.disconnect();
-        bp.disconnect();
-        noiseGain.disconnect();
-      } catch {
-        // already disconnected
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = kind === 'orbit' ? 3.2 : 2.4;
+      if (kind === 'out') {
+        bp.frequency.setValueAtTime(340, now);
+        bp.frequency.exponentialRampToValueAtTime(1280, now + dur * 0.85);
+      } else if (kind === 'in') {
+        bp.frequency.setValueAtTime(1180, now);
+        bp.frequency.exponentialRampToValueAtTime(320, now + dur * 0.85);
+      } else if (kind === 'orbit') {
+        bp.frequency.setValueAtTime(380, now);
+        bp.frequency.exponentialRampToValueAtTime(1450, now + dur * 0.55);
+        bp.frequency.exponentialRampToValueAtTime(640, now + dur);
+      } else {
+        bp.frequency.setValueAtTime(320, now);
+        bp.frequency.exponentialRampToValueAtTime(1120, now + dur * 0.45);
+        bp.frequency.exponentialRampToValueAtTime(420, now + dur);
       }
-    };
-    noiseSrc.start(now);
-    noiseSrc.stop(now + dur + 0.03);
 
-    // 2. Subtle glassy futuristic servo harmonic glide (clean pure fifth shimmer, very refined!)
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    osc1.type = 'sine';
-    osc2.type = 'triangle';
+      const noiseGain = ctx.createGain();
+      const noisePeak = kind === 'sweep' ? 0.055 : 0.048;
+      noiseGain.gain.setValueAtTime(0.0001, now);
+      noiseGain.gain.linearRampToValueAtTime(noisePeak, now + dur * 0.24);
+      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
-    const fStart = kind === 'out' ? 270 : kind === 'in' ? 460 : kind === 'orbit' ? 310 : 290;
-    const fEnd = kind === 'out' ? 460 : kind === 'in' ? 275 : kind === 'orbit' ? 540 : 410;
+      noiseSrc.connect(bp);
+      bp.connect(noiseGain);
+      noiseGain.connect(ctx.destination);
+      noiseSrc.onended = () => {
+        try {
+          noiseSrc.disconnect();
+          bp.disconnect();
+          noiseGain.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
+      noiseSrc.start(now, Math.random() * 0.3);
+      noiseSrc.stop(now + dur + 0.03);
 
-    osc1.frequency.setValueAtTime(fStart, now);
-    osc1.frequency.exponentialRampToValueAtTime(fEnd, now + dur * 0.88);
-    osc2.frequency.setValueAtTime(fStart * 1.498, now);
-    osc2.frequency.exponentialRampToValueAtTime(fEnd * 1.498, now + dur * 0.88);
+      // 2. Subtle glassy futuristic servo harmonic glide
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'sine';
+      osc2.type = 'triangle';
 
-    const toneFilter = ctx.createBiquadFilter();
-    toneFilter.type = 'lowpass';
-    toneFilter.frequency.setValueAtTime(1600, now);
+      const fStart = kind === 'out' ? 270 : kind === 'in' ? 460 : kind === 'orbit' ? 310 : 290;
+      const fEnd = kind === 'out' ? 460 : kind === 'in' ? 275 : kind === 'orbit' ? 540 : 410;
 
-    const toneGain = ctx.createGain();
-    const tonePeak = kind === 'orbit' ? 0.026 : 0.021;
-    toneGain.gain.setValueAtTime(0.0001, now);
-    toneGain.gain.linearRampToValueAtTime(tonePeak, now + dur * 0.22);
-    toneGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc1.frequency.setValueAtTime(fStart, now);
+      osc1.frequency.exponentialRampToValueAtTime(fEnd, now + dur * 0.88);
+      osc2.frequency.setValueAtTime(fStart * 1.498, now);
+      osc2.frequency.exponentialRampToValueAtTime(fEnd * 1.498, now + dur * 0.88);
 
-    osc1.connect(toneFilter);
-    osc2.connect(toneFilter);
-    toneFilter.connect(toneGain);
-    toneGain.connect(ctx.destination);
+      const toneFilter = ctx.createBiquadFilter();
+      toneFilter.type = 'lowpass';
+      toneFilter.frequency.setValueAtTime(1600, now);
 
-    osc1.onended = () => {
-      try {
-        osc1.disconnect();
-        osc2.disconnect();
-        toneFilter.disconnect();
-        toneGain.disconnect();
-      } catch {
-        // already disconnected
-      }
-    };
-    osc1.start(now);
-    osc2.start(now);
-    osc1.stop(now + dur + 0.03);
-    osc2.stop(now + dur + 0.03);
+      const toneGain = ctx.createGain();
+      const tonePeak = kind === 'orbit' ? 0.026 : 0.021;
+      toneGain.gain.setValueAtTime(0.0001, now);
+      toneGain.gain.linearRampToValueAtTime(tonePeak, now + dur * 0.22);
+      toneGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      osc1.connect(toneFilter);
+      osc2.connect(toneFilter);
+      toneFilter.connect(toneGain);
+      toneGain.connect(ctx.destination);
+
+      osc1.onended = () => {
+        try {
+          osc1.disconnect();
+          osc2.disconnect();
+          toneFilter.disconnect();
+          toneGain.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + dur + 0.03);
+      osc2.stop(now + dur + 0.03);
+    } catch {
+      // ignore audio graph errors
+    }
   }
 
   public playUiClick(freq = 560): void {
-    if (this.muted) return;
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.28, ctx.currentTime + 0.06);
-    gain.gain.setValueAtTime(0.11, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.onended = () => {
-      try {
-        osc.disconnect();
-        gain.disconnect();
-      } catch {
-        // already disconnected
-      }
-    };
-    osc.start();
-    osc.stop(ctx.currentTime + 0.075);
+    const safeFreq = Number.isFinite(freq) ? Math.max(80, Math.min(4000, freq)) : 560;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(safeFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(safeFreq * 1.28, now + 0.06);
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
+      osc.start(now);
+      osc.stop(now + 0.075);
+    } catch {
+      // ignore audio graph errors
+    }
   }
 
   /**
    * Modulates the looping pine-tree wind rustle smoothly to match live hole wind speed (m/s).
    */
   public setAmbientWindSpeed(speedMs: number): void {
-    if (!this.ctx || !this.windGain || !this.windFilter) return;
+    if (!this.ctx || this.ctx.state === 'closed' || !this.windGain || !this.windFilter) return;
+    if (!Number.isFinite(speedMs)) return;
     const norm = Math.max(0.15, Math.min(1.0, speedMs / 9.0));
-    this.windGain.gain.setTargetAtTime(0.055 + norm * 0.11, this.ctx.currentTime, 0.35);
-    this.windFilter.frequency.setTargetAtTime(280 + norm * 420, this.ctx.currentTime, 0.35);
+    try {
+      this.windGain.gain.setTargetAtTime(0.055 + norm * 0.11, this.ctx.currentTime, 0.35);
+      this.windFilter.frequency.setTargetAtTime(280 + norm * 420, this.ctx.currentTime, 0.35);
+    } catch {
+      // ignore
+    }
   }
 
   /**
@@ -741,6 +816,18 @@ class GolfAudioManager {
   }
 
   public dispose(): void {
+    if (this.rebindTimer !== null) {
+      window.clearTimeout(this.rebindTimer);
+      this.rebindTimer = null;
+    }
+    if (this.deviceListenerBound && typeof navigator !== 'undefined' && navigator.mediaDevices) {
+      try {
+        navigator.mediaDevices.removeEventListener('devicechange', this.handleDeviceChange);
+      } catch {
+        // ignore
+      }
+      this.deviceListenerBound = false;
+    }
     if (this.birdTimer !== null) {
       window.clearTimeout(this.birdTimer);
       this.birdTimer = null;
@@ -777,34 +864,41 @@ class GolfAudioManager {
   }
 
   private playNoiseBurst(durSec: number, cutoffHz: number, volume: number): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
-    const sampleCount = Math.floor(ctx.sampleRate * durSec);
-    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < sampleCount; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sampleCount * 0.35));
+    const safeDur = Number.isFinite(durSec) ? Math.max(0.04, Math.min(0.95, durSec)) : 0.25;
+    const safeCut = Number.isFinite(cutoffHz) ? Math.max(80, Math.min(12000, cutoffHz)) : 900;
+    const safeVol = Number.isFinite(volume) ? Math.max(0.005, Math.min(1.0, volume)) : 0.25;
+    const noiseBuf = this.getSharedSfxNoiseBuffer(ctx);
+    if (!noiseBuf) return;
+    try {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuf;
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = safeCut;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(safeVol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + safeDur);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          filter.disconnect();
+          gain.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
+      src.start(now, Math.random() * 0.4);
+      src.stop(now + safeDur + 0.02);
+    } catch {
+      // ignore audio graph errors
     }
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = cutoffHz;
-    const gain = ctx.createGain();
-    gain.gain.value = volume;
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-    src.onended = () => {
-      try {
-        src.disconnect();
-        filter.disconnect();
-        gain.disconnect();
-      } catch {
-        // already disconnected
-      }
-    };
-    src.start();
   }
 }
 

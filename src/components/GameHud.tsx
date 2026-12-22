@@ -139,10 +139,26 @@ function useViewportProfile(): ViewportProfile {
 
   const [vp, setVp] = useState<ViewportProfile>(read);
   useEffect(() => {
-    const onResize = () => setVp(read());
+    let rafId = 0;
+    const onResize = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const next = read();
+        setVp((prev) =>
+          prev.width === next.width &&
+          prev.height === next.height &&
+          prev.isMobilePortrait === next.isMobilePortrait &&
+          prev.isShortLandscape === next.isShortLandscape
+            ? prev
+            : next,
+        );
+      });
+    };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
     };
@@ -283,6 +299,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       action();
     };
 
+  // Only allocate the 12 mobile tool buttons & Lucide icons on compact viewports (0 allocation on desktop!)
   const mobileToolItems: Array<{
     id: string;
     label: string;
@@ -290,7 +307,8 @@ export const GameHud: React.FC<GameHudProps> = ({
     activeClass?: string;
     icon: React.ReactNode;
     onPress: () => void;
-  }> = [
+  }> = vp.isCompact
+    ? [
     {
       id: 'flow',
       label: swingStyle === 'flow' ? 'FLOW ON' : 'FLOW HIT',
@@ -428,7 +446,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           },
         ]
       : []),
-  ];
+  ]
+    : [];
   const showBackspinBar = phase === 'flight' && backspinEligible && backspinWindowActive;
   const setBackspinFromPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();

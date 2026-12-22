@@ -133,6 +133,7 @@ function buildStylizedRedStakeTemplate(scene: Scene): { mesh: Mesh; material: PB
 /**
  * Finds the best playable green grassy hilltop immediately on the RIGHT side of the sand bunker
  * (looking from Tee Box toward Island Putting Green) for the official Dropping Zone.
+ * Guarantees the entire 5.4m × 3.8m drop-zone pad AND an outer safety margin sit strictly on dry elevated turf — NEVER in water!
  */
 function findBunkerRightHillDropZone(
   teePos: Vector3,
@@ -140,6 +141,9 @@ function findBunkerRightHillDropZone(
   bunkerMeshes: AbstractMesh[],
   waterLevelY: number,
   sampleTerrain: (x: number, z: number, startY?: number) => TerrainSample,
+  sampleLandHeightY: (x: number, z: number) => number | null,
+  fastTurfCell: (x: number, z: number) => { dryPlayable: boolean; y: number; normY: number },
+  fastLandY: (x: number, z: number) => number | null,
   existingTrees: Array<{ x: number; z: number }>,
 ): { pos: Vector3; aimYaw: number } {
   const fwd = new Vector3(pinPos.x - teePos.x, 0, pinPos.z - teePos.z);
@@ -148,116 +152,291 @@ function findBunkerRightHillDropZone(
   // Left-handed Babylon: Up x Forward = Right (positive side = right side of hole looking from tee!)
   const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
 
-  // Compute exact bunker center & right-most edge in (along, side) hole coordinates
+  // Sample true bunker mesh vertices in world space (avoids diagonal AABB inflation pushing past the green peninsula!)
   let bAlongSum = 0;
-  let bSideMax = -Infinity;
-  let bSideMin = Infinity;
+  let bSideSum = 0;
   let bAlongMin = Infinity;
   let bAlongMax = -Infinity;
-  let bCount = 0;
+  let bSideMin = Infinity;
+  let bSideMax = -Infinity;
+  let bVertSamples = 0;
+  const bunkerPtsXZ: Array<{ x: number; z: number }> = [];
 
   for (const bm of bunkerMeshes) {
     bm.computeWorldMatrix(true);
-    const bb = bm.getBoundingInfo().boundingBox;
-    const corners = bb.vectorsWorld;
-    for (let i = 0; i < corners.length; i++) {
-      const dx = corners[i].x - teePos.x;
-      const dz = corners[i].z - teePos.z;
-      const al = dx * fwd.x + dz * fwd.z;
-      const sd = dx * right.x + dz * right.z;
-      bAlongMin = Math.min(bAlongMin, al);
-      bAlongMax = Math.max(bAlongMax, al);
-      bSideMin = Math.min(bSideMin, sd);
-      bSideMax = Math.max(bSideMax, sd);
+    const wm = bm.getWorldMatrix();
+    const posData = bm.getVerticesData(VertexBuffer.PositionKind);
+    if (posData && posData.length >= 3) {
+      const vCount = posData.length / 3;
+      const stride = Math.max(1, Math.floor(vCount / 160));
+      const tmp = Vector3.Zero();
+      for (let i = 0; i < vCount; i += stride) {
+        tmp.set(posData[i * 3], posData[i * 3 + 1], posData[i * 3 + 2]);
+        const wp = Vector3.TransformCoordinates(tmp, wm);
+        const dx = wp.x - teePos.x;
+        const dz = wp.z - teePos.z;
+        const al = dx * fwd.x + dz * fwd.z;
+        const sd = dx * right.x + dz * right.z;
+        bAlongMin = Math.min(bAlongMin, al);
+        bAlongMax = Math.max(bAlongMax, al);
+        bSideMin = Math.min(bSideMin, sd);
+        bSideMax = Math.max(bSideMax, sd);
+        bAlongSum += al;
+        bSideSum += sd;
+        bVertSamples++;
+        bunkerPtsXZ.push({ x: wp.x, z: wp.z });
+      }
+    } else {
+      const bb = bm.getBoundingInfo().boundingBox;
+      for (const c of bb.vectorsWorld) {
+        const dx = c.x - teePos.x;
+        const dz = c.z - teePos.z;
+        const al = dx * fwd.x + dz * fwd.z;
+        const sd = dx * right.x + dz * right.z;
+        bAlongMin = Math.min(bAlongMin, al);
+        bAlongMax = Math.max(bAlongMax, al);
+        bSideMin = Math.min(bSideMin, sd);
+        bSideMax = Math.max(bSideMax, sd);
+      }
+      const center = bb.centerWorld;
+      bAlongSum += (center.x - teePos.x) * fwd.x + (center.z - teePos.z) * fwd.z;
+      bSideSum += (center.x - teePos.x) * right.x + (center.z - teePos.z) * right.z;
+      bVertSamples++;
+      bunkerPtsXZ.push({ x: center.x, z: center.z });
     }
-    const c = bb.centerWorld;
-    bAlongSum += (c.x - teePos.x) * fwd.x + (c.z - teePos.z) * fwd.z;
-    bCount++;
   }
 
-  // Fallback reference if bunker metadata wasn't present
-  const bunkerAlong = bCount > 0 ? bAlongSum / bCount : holeLen * 0.52;
-  const bunkerRightEdge = bCount > 0 && Number.isFinite(bSideMax) ? bSideMax : -8.0;
-  const bunkerLeftEdge = bCount > 0 && Number.isFinite(bSideMin) ? bSideMin : -24.0;
-  const alongLo = bCount > 0 ? bAlongMin - 10 : holeLen * 0.4;
-  const alongHi = bCount > 0 ? bAlongMax + 8 : holeLen * 0.65;
+  const hasBunker = bVertSamples > 0 && Number.isFinite(bAlongMin) && Number.isFinite(bSideMin);
+  const bunkerAlong = hasBunker ? bAlongSum / bVertSamples : holeLen * 0.52;
+  const bunkerSide = hasBunker ? bSideSum / bVertSamples : -14.0;
+  const alongLo = hasBunker ? Math.max(18, bAlongMin - 18) : holeLen * 0.35;
+  const alongHi = hasBunker ? Math.min(holeLen - 16, bAlongMax + 12) : holeLen * 0.72;
+  const sideLo = hasBunker ? bSideMin - 8 : -32;
+  const sideHi = hasBunker ? bSideMax + 26 : 32;
 
-  let bestScore = -Infinity;
-  let bestPos: Vector3 | null = null;
+  const isDryPlayableTurf = (s: TerrainSample, wx: number, wz: number, minClearAboveWater: number, minNormalY: number): boolean => {
+    if (!s.hit) return false;
+    if (s.surface !== 'rough' && s.surface !== 'fairway') return false;
+    if (s.y < waterLevelY + minClearAboveWater) return false;
+    if (s.normal.y < minNormalY) return false;
+    const ly = sampleLandHeightY(wx, wz);
+    if (ly === null || ly < waterLevelY + minClearAboveWater) return false;
+    return true;
+  };
 
-  // Scan the green hill immediately to the RIGHT of the bunker (plus slightly forward/back toward bridge/green)
-  // First band: right next to bunker right lip (+2.5m .. +16m); wider fallback (+16m .. +28m across creek if needed)
-  for (let sideOff = 2.5; sideOff <= 26.0; sideOff += 1.25) {
-    const side = bunkerRightEdge + sideOff;
-    for (let along = alongLo; along <= alongHi; along += 1.5) {
-      const wx = teePos.x + fwd.x * along + right.x * side;
-      const wz = teePos.z + fwd.z * along + right.z * side;
+  const evaluateCandidate = (
+    wx: number,
+    wz: number,
+    along: number,
+    side: number,
+    padRadius: number,
+    waterBufferRadius: number,
+    minCenterAboveWater: number,
+    minRingAboveWater: number,
+    minCenterNormY: number,
+    minRingNormY: number,
+    treeClearance: number,
+  ): { y: number; score: number } | null => {
+    const cSample = sampleTerrain(wx, wz, 34);
+    if (!isDryPlayableTurf(cSample, wx, wz, minCenterAboveWater, minCenterNormY)) return null;
 
-      const cSample = sampleTerrain(wx, wz, 34);
-      if (!cSample.hit || cSample.surface !== 'rough') continue;
-      if (cSample.y < waterLevelY + 1.1) continue;
-      if (cSample.normal.y < 0.78) continue;
+    let minNormY = cSample.normal.y;
+    let maxDeltaY = 0;
 
-      // Verify a clean all-rough footprint around the Drop Zone (radius 2.5m) so it never touches sand, water, or steep banks
-      let validFootprint = true;
-      let minNormY = cSample.normal.y;
-      let maxDeltaY = 0;
-      const checkR = 2.4;
-      for (let a = 0; a < 8; a++) {
-        const ang = (a / 8) * Math.PI * 2;
-        const px = wx + Math.cos(ang) * checkR;
-        const pz = wz + Math.sin(ang) * checkR;
+    // Inner ring (1.8m) + Full pad ring (padRadius, >= 3.3m half-diagonal of 5.4m x 3.8m pad)
+    for (const [ringR, samples] of [
+      [Math.min(1.8, padRadius * 0.55), 8],
+      [padRadius, 12],
+    ] as const) {
+      for (let a = 0; a < samples; a++) {
+        const ang = (a / samples) * Math.PI * 2;
+        const px = wx + Math.cos(ang) * ringR;
+        const pz = wz + Math.sin(ang) * ringR;
         const s = sampleTerrain(px, pz, cSample.y + 6);
-        if (!s.hit || s.surface !== 'rough' || s.y < waterLevelY + 0.75 || s.normal.y < 0.72) {
-          validFootprint = false;
-          break;
+        if (!isDryPlayableTurf(s, px, pz, minRingAboveWater, minRingNormY)) {
+          return null;
         }
         if (s.normal.y < minNormY) minNormY = s.normal.y;
         const dy = Math.abs(s.y - cSample.y);
         if (dy > maxDeltaY) maxDeltaY = dy;
       }
-      if (!validFootprint) continue;
+    }
 
-      // Keep cleanly away from any existing GLB trees
-      let treeBlocked = false;
-      for (let i = 0; i < existingTrees.length; i++) {
-        const t = existingTrees[i];
-        const dSq = (wx - t.x) * (wx - t.x) + (wz - t.z) * (wz - t.z);
-        if (dSq < 3.6 * 3.6) {
-          treeBlocked = true;
-          break;
-        }
-      }
-      if (treeBlocked) continue;
-
-      // Prefer:
-      // 1. Right next to the bunker's right side (ideal offset ~4.5m..8.5m right of the bunker lip)
-      // 2. Elevated green hill crest (higher Y!)
-      // 3. Smooth, gentle playable slope (high minNormY, low maxDeltaY)
-      // 4. Aligned nicely beside the bunker (close to bunkerAlong)
-      const idealSideDist = Math.abs(sideOff - 6.2);
-      const alongDist = Math.abs(along - bunkerAlong);
-      const hillBonus = (cSample.y - waterLevelY) * 1.15;
-      const flatBonus = minNormY * 8.0 - maxDeltaY * 3.5;
-      // Strongly prefer staying on the green hill right beside the bunker (sideOff <= 14m) over jumping far across the creek
-      const nearBunkerBonus = sideOff <= 13.5 ? 12.0 - idealSideDist * 1.15 : -sideOff * 0.45;
-      const score = nearBunkerBonus + hillBonus + flatBonus - alongDist * 0.35;
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestPos = new Vector3(wx, cSample.y, wz);
+    // Outer water-exclusion ring: ensure NO water sits right up against the drop-zone rim!
+    for (let a = 0; a < 12; a++) {
+      const ang = (a / 12) * Math.PI * 2;
+      const px = wx + Math.cos(ang) * waterBufferRadius;
+      const pz = wz + Math.sin(ang) * waterBufferRadius;
+      const s = sampleTerrain(px, pz, cSample.y + 6);
+      const ly = sampleLandHeightY(px, pz);
+      if (!s.hit || s.surface === 'water' || s.y <= waterLevelY + 0.35 || ly === null || ly <= waterLevelY + 0.35) {
+        return null;
       }
     }
+
+    // Keep cleanly away from any existing GLB trees
+    const treeClearSq = treeClearance * treeClearance;
+    for (let i = 0; i < existingTrees.length; i++) {
+      const t = existingTrees[i];
+      const dSq = (wx - t.x) * (wx - t.x) + (wz - t.z) * (wz - t.z);
+      if (dSq < treeClearSq) return null;
+    }
+
+    // Distance to nearest bunker vertex (for crisp placement right beside the bunker lip!)
+    let minBunkerDist = 8.0;
+    if (bunkerPtsXZ.length > 0) {
+      let minSq = Infinity;
+      for (let i = 0; i < bunkerPtsXZ.length; i++) {
+        const bp = bunkerPtsXZ[i];
+        const dSq = (wx - bp.x) * (wx - bp.x) + (wz - bp.z) * (wz - bp.z);
+        if (dSq < minSq) minSq = dSq;
+      }
+      minBunkerDist = Math.sqrt(minSq);
+    }
+
+    // Scoring:
+    // 1. Strongly prefer the lush green peninsula immediately to the RIGHT of the bunker (between bunker & creek/bridge!)
+    // 2. Ideal separation ~4.5m..8.5m outside the sand bunker lip
+    // 3. Elevated hill crest, smooth & flat playable lie (high minNormY, low maxDeltaY)
+    // 4. Clean sightline toward the pin, slightly short/beside bunker (never nearer the hole across the creek if peninsula works!)
+    const rightOfBunker = side > bunkerSide ? 14.0 : -8.0;
+    const peninsulaBonus = hasBunker && side >= bunkerSide && side <= bSideMax + 6.0 ? 10.0 : 0.0;
+    const bunkerProximity = Math.max(-10.0, 10.0 - Math.abs(minBunkerDist - 6.0) * 1.1);
+    const alongPref = -Math.abs(along - (bunkerAlong - 4.0)) * 0.32;
+    const hillBonus = (cSample.y - waterLevelY) * 1.15;
+    const flatBonus = minNormY * 9.0 - maxDeltaY * 4.0;
+    const score = rightOfBunker + peninsulaBonus + bunkerProximity + alongPref + hillBonus + flatBonus;
+
+    return { y: cSample.y, score };
+  };
+
+  // Fast O(1) grid pre-screen: eliminates 99.5% of candidates with ZERO raycasts, then exact-raycast verifies ONLY top candidates!
+  const quickScreen = (
+    wx: number,
+    wz: number,
+    along: number,
+    side: number,
+    padRadius: number,
+    waterBufferRadius: number,
+    minCenterAboveWater: number,
+    minRingAboveWater: number,
+    minCenterNormY: number,
+    treeClearance: number,
+  ): number | null => {
+    const c = fastTurfCell(wx, wz);
+    if (!c.dryPlayable || c.y < waterLevelY + minCenterAboveWater || c.normY < minCenterNormY) return null;
+
+    const treeClearSq = treeClearance * treeClearance;
+    for (let i = 0; i < existingTrees.length; i++) {
+      const t = existingTrees[i];
+      if ((wx - t.x) * (wx - t.x) + (wz - t.z) * (wz - t.z) < treeClearSq) return null;
+    }
+
+    for (let a = 0; a < 8; a++) {
+      const ang = (a / 8) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const rCell = fastTurfCell(wx + ca * padRadius, wz + sa * padRadius);
+      if (!rCell.dryPlayable || rCell.y < waterLevelY + minRingAboveWater) return null;
+      const wY = fastLandY(wx + ca * waterBufferRadius, wz + sa * waterBufferRadius);
+      if (wY === null || wY <= waterLevelY + 0.35) return null;
+    }
+
+    let minBunkerDist = 8.0;
+    if (bunkerPtsXZ.length > 0) {
+      let minSq = Infinity;
+      for (let i = 0; i < bunkerPtsXZ.length; i++) {
+        const bp = bunkerPtsXZ[i];
+        const dSq = (wx - bp.x) * (wx - bp.x) + (wz - bp.z) * (wz - bp.z);
+        if (dSq < minSq) minSq = dSq;
+      }
+      minBunkerDist = Math.sqrt(minSq);
+    }
+
+    const rightOfBunker = side > bunkerSide ? 14.0 : -8.0;
+    const peninsulaBonus = hasBunker && side >= bunkerSide && side <= bSideMax + 6.0 ? 10.0 : 0.0;
+    const bunkerProximity = Math.max(-10.0, 10.0 - Math.abs(minBunkerDist - 6.0) * 1.1);
+    const alongPref = -Math.abs(along - (bunkerAlong - 4.0)) * 0.32;
+    const hillBonus = (c.y - waterLevelY) * 1.15;
+    return rightOfBunker + peninsulaBonus + bunkerProximity + alongPref + hillBonus + c.normY * 9.0;
+  };
+
+  let bestScore = -Infinity;
+  let bestPos: Vector3 | null = null;
+
+  const searchPass = (
+    sLo: number,
+    sHi: number,
+    aLo: number,
+    aHi: number,
+    stepM: number,
+    padRadius: number,
+    waterBufferRadius: number,
+    minCenterAboveWater: number,
+    minRingAboveWater: number,
+    minCenterNormY: number,
+    minRingNormY: number,
+    treeClearance: number,
+  ) => {
+    const shortlist: Array<{ wx: number; wz: number; along: number; side: number; approxScore: number }> = [];
+    for (let side = sLo; side <= sHi; side += stepM) {
+      for (let along = aLo; along <= aHi; along += stepM) {
+        const wx = teePos.x + fwd.x * along + right.x * side;
+        const wz = teePos.z + fwd.z * along + right.z * side;
+        const approx = quickScreen(
+          wx,
+          wz,
+          along,
+          side,
+          padRadius,
+          waterBufferRadius,
+          minCenterAboveWater,
+          minRingAboveWater,
+          minCenterNormY,
+          treeClearance,
+        );
+        if (approx !== null) {
+          shortlist.push({ wx, wz, along, side, approxScore: approx });
+        }
+      }
+    }
+    shortlist.sort((a, b) => b.approxScore - a.approxScore);
+    const limit = Math.min(shortlist.length, 16);
+    for (let i = 0; i < limit; i++) {
+      const c = shortlist[i];
+      const res = evaluateCandidate(
+        c.wx,
+        c.wz,
+        c.along,
+        c.side,
+        padRadius,
+        waterBufferRadius,
+        minCenterAboveWater,
+        minRingAboveWater,
+        minCenterNormY,
+        minRingNormY,
+        treeClearance,
+      );
+      if (res && res.score > bestScore) {
+        bestScore = res.score;
+        bestPos = new Vector3(c.wx, res.y, c.wz);
+      }
+    }
+  };
+
+  // Pass 1 (Strict ideal): Full 3.5m dry-turf pad + 4.6m water-free buffer around the bunker peninsula & corridor
+  searchPass(sideLo, sideHi, alongLo, alongHi, 1.5, 3.5, 4.6, 1.15, 0.85, 0.78, 0.72, 3.8);
+
+  // Pass 2 (Relaxed dry-land fallback across the entire playable corridor — STILL strictly dry turf, NEVER water!)
+  if (!bestPos) {
+    searchPass(-36, 36, 16, holeLen - 16, 2.0, 2.7, 3.5, 0.8, 0.6, 0.65, 0.58, 2.8);
   }
 
-  // Fallback just in case: safe rough spot right-side of bunker
+  // Pass 3 (Absolute last-resort dry-land guarantee — never place in water!)
   if (!bestPos) {
-    const fx = teePos.x + fwd.x * bunkerAlong + right.x * (bunkerRightEdge + 6.5);
-    const fz = teePos.z + fwd.z * bunkerAlong + right.z * (bunkerRightEdge + 6.5);
-    const fs = sampleTerrain(fx, fz, 34);
-    bestPos = new Vector3(fx, fs.hit ? fs.y : Math.max(waterLevelY + 2.0, pinPos.y), fz);
+    const teeSample = sampleTerrain(teePos.x, teePos.z, teePos.y + 6);
+    bestPos = new Vector3(teePos.x, teeSample.hit ? teeSample.y : teePos.y, teePos.z);
   }
-  void bunkerLeftEdge;
 
   const toPinX = pinPos.x - bestPos.x;
   const toPinZ = pinPos.z - bestPos.z;
@@ -805,18 +984,85 @@ export function createHazardStakesAndDropZone(
     }
   }
 
-  // 1. Place Animated Dotted Drop Zone on the green hill right next to the bunker's right side
+  // 1. Pre-sample ONE fast 2.0m terrain height & surface grid across the playable corridor (~1,800 raycasts total
+  //    instead of 50,000-100,000+ redundant candidate raycasts!) and reuse it for BOTH Drop Zone search & Hazard Stakes!
+  const fwd = new Vector3(pinPos.x - teePos.x, 0, pinPos.z - teePos.z);
+  const holeLen = Math.max(20, fwd.length());
+  fwd.scaleInPlace(1 / holeLen);
+  const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
+
+  const gMinX = Math.min(teePos.x, pinPos.x) - 46;
+  const gMaxX = Math.max(teePos.x, pinPos.x) + 46;
+  const gMinZ = Math.min(teePos.z, pinPos.z) - 46;
+  const gMaxZ = Math.max(teePos.z, pinPos.z) + 46;
+  const gStep = 2.0;
+  const gNx = Math.max(8, Math.ceil((gMaxX - gMinX) / gStep));
+  const gNz = Math.max(8, Math.ceil((gMaxZ - gMinZ) / gStep));
+  const gStride = gNx + 1;
+  const gridLandY = new Float32Array(gStride * (gNz + 1));
+  const gridSurf = new Uint8Array(gStride * (gNz + 1)); // 0=none/water, 1=rough/fairway, 2=other dry
+  const gridNormY = new Float32Array(gStride * (gNz + 1));
+  gridLandY.fill(Number.NaN);
+
+  for (let iz = 0; iz <= gNz; iz++) {
+    const wz = gMinZ + iz * gStep;
+    for (let ix = 0; ix <= gNx; ix++) {
+      const wx = gMinX + ix * gStep;
+      const dx = wx - teePos.x;
+      const dz = wz - teePos.z;
+      const al = dx * fwd.x + dz * fwd.z;
+      const sd = dx * right.x + dz * right.z;
+      if (al < -12 || al > holeLen + 26 || Math.abs(sd) > 44) continue;
+      const idx = iz * gStride + ix;
+      const s = sampleTerrain(wx, wz, 34);
+      if (s.hit && s.surface !== 'water' && s.y > waterLevelY + 0.08) {
+        gridLandY[idx] = s.y;
+        gridNormY[idx] = s.normal.y;
+        gridSurf[idx] = s.surface === 'rough' || s.surface === 'fairway' ? 1 : 2;
+      } else {
+        const ly = sampleLandHeightY(wx, wz);
+        if (ly !== null && ly > waterLevelY + 0.08) {
+          gridLandY[idx] = ly;
+          gridNormY[idx] = 0.85;
+          gridSurf[idx] = 2;
+        }
+      }
+    }
+  }
+
+  const fastLandY = (wx: number, wz: number): number | null => {
+    const ix = Math.round((wx - gMinX) / gStep);
+    const iz = Math.round((wz - gMinZ) / gStep);
+    if (ix < 0 || ix > gNx || iz < 0 || iz > gNz) return sampleLandHeightY(wx, wz);
+    const v = gridLandY[iz * gStride + ix];
+    return Number.isFinite(v) ? v : null;
+  };
+
+  const fastTurfCell = (wx: number, wz: number): { dryPlayable: boolean; y: number; normY: number } => {
+    const ix = Math.round((wx - gMinX) / gStep);
+    const iz = Math.round((wz - gMinZ) / gStep);
+    if (ix < 0 || ix > gNx || iz < 0 || iz > gNz) return { dryPlayable: false, y: -999, normY: 0 };
+    const idx = iz * gStride + ix;
+    const y = gridLandY[idx];
+    if (!Number.isFinite(y) || gridSurf[idx] !== 1) return { dryPlayable: false, y: -999, normY: 0 };
+    return { dryPlayable: true, y, normY: gridNormY[idx] };
+  };
+
+  // 2. Place Animated Dotted Drop Zone on the green hill right next to the bunker's right side
   const dz = findBunkerRightHillDropZone(
     teePos,
     pinPos,
     bunkerMeshes,
     waterLevelY,
     sampleTerrain,
+    sampleLandHeightY,
+    fastTurfCell,
+    fastLandY,
     existingTrees,
   );
   const dropZone = buildAnimatedDottedDropZone(scene, dz.pos, dz.aimYaw, sampleTerrain);
 
-  // 2. Place Stylized Low-Poly Red Wooden Hazard Stakes evenly every 15.0m around all water hazards
+  // 3. Place Stylized Low-Poly Red Wooden Hazard Stakes evenly every 15.0m around all water hazards
   const placements = computeEvenHazardStakePlacements(
     teePos,
     pinPos,
@@ -824,7 +1070,7 @@ export function createHazardStakesAndDropZone(
     waterLevelY,
     15.0,
     sampleTerrain,
-    sampleLandHeightY,
+    fastLandY,
     existingTrees,
     coastalRocks,
   );

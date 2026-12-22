@@ -124,37 +124,37 @@ float divotDepth(vec2 uv) {
 }
 
 void main() {
-  vec3 V = normalize(uCameraPos - vWorldPos);
-  vec3 T = normalize(vWorldTangent);
-  vec3 B = normalize(vWorldBitangent);
-  vec3 N = normalize(vWorldNormal);
+  vec3 toCam = uCameraPos - vWorldPos;
+  vec3 V = length(toCam) > 1e-4 ? normalize(toCam) : vec3(0.0, 1.0, 0.0);
+  vec3 T = length(vWorldTangent) > 1e-4 ? normalize(vWorldTangent) : vec3(1.0, 0.0, 0.0);
+  vec3 B = length(vWorldBitangent) > 1e-4 ? normalize(vWorldBitangent) : vec3(0.0, 0.0, 1.0);
+  vec3 N = length(vWorldNormal) > 1e-4 ? normalize(vWorldNormal) : vec3(0.0, 1.0, 0.0);
 
-  // Tangent-space view direction for true Next-Gen Parallax Occlusion Cavity Depth!
-  vec3 viewTS = vec3(dot(V, T), dot(V, B), max(0.22, abs(dot(V, N))));
-  float parallaxScale = uMode > 0.5 ? 0.095 : 0.085;
-  vec2 pStep = (viewTS.xy / viewTS.z) * (parallaxScale / 5.0);
+  // Fast 2-step Parallax Occlusion Cavity Depth (cuts fragment ALU >2x -> zero GPU TDR on close-ups!)
+  vec3 viewTS = vec3(dot(V, T), dot(V, B), max(0.26, abs(dot(V, N))));
+  float parallaxScale = uMode > 0.5 ? 0.085 : 0.075;
+  vec2 pStep = (viewTS.xy / viewTS.z) * (parallaxScale * 0.5);
 
   vec2 pUv = vUv;
-  float depth = divotDepth(pUv);
-  for (int i = 0; i < 5; i++) {
-    float h = divotDepth(pUv);
-    pUv -= pStep * h * 0.65;
-    depth = max(depth, h);
-  }
+  float h0 = divotDepth(pUv);
+  pUv -= pStep * h0 * 0.65;
+  float h1 = divotDepth(pUv);
+  pUv -= pStep * h1 * 0.65;
   float finalDepth = divotDepth(pUv);
 
   // Outer frayed rim mask (subtle displaced grass collar around the cavity)
   float outerMask = smoothstep(0.03, 0.16, finalDepth);
   if (outerMask < 0.01) discard;
 
-  // Estimate inner cavity wall normal via finite differences for crisp directional sun lighting!
-  float eps = 0.022;
-  float dX = divotDepth(pUv + vec2(eps, 0.0)) - divotDepth(pUv - vec2(eps, 0.0));
-  float dY = divotDepth(pUv + vec2(0.0, eps)) - divotDepth(pUv - vec2(0.0, eps));
-  float wallSlope = uMode > 0.5 ? 2.6 : 3.4;
-  vec3 cavNormal = normalize(N - T * (dX * wallSlope) - B * (dY * wallSlope));
+  // Estimate inner cavity wall normal via 2-tap forward differences for crisp directional sun lighting!
+  float eps = 0.025;
+  float dX = (divotDepth(pUv + vec2(eps, 0.0)) - finalDepth) * 2.0;
+  float dY = (divotDepth(pUv + vec2(0.0, eps)) - finalDepth) * 2.0;
+  float wallSlope = uMode > 0.5 ? 2.4 : 3.1;
+  vec3 cavCand = N - T * (dX * wallSlope) - B * (dY * wallSlope);
+  vec3 cavNormal = length(cavCand) > 1e-4 ? normalize(cavCand) : N;
 
-  vec3 sunL = normalize(-uSunDir);
+  vec3 sunL = length(uSunDir) > 1e-4 ? normalize(-uSunDir) : vec3(0.0, 1.0, 0.0);
   float ndl = clamp(dot(cavNormal, sunL), 0.0, 1.0);
   // Cavity ambient occlusion: deeper center & undercut near-rim are naturally darker
   float cavAO = mix(1.0, 0.42, smoothstep(0.12, 0.82, finalDepth));
@@ -468,8 +468,13 @@ export class TurfImpactFxSystem {
     mat.setFloat('uFade', 1.0);
     mesh.material = mat;
 
-    // Auto-disappears smoothly at 5.0 seconds!
+    // Auto-disappears smoothly at 5.0 seconds, capped strictly at MAX_CARVED_DIVOTS!
     this.divots.push({ mesh, mat, age: 0, maxAgeSec: 5.0 });
+    while (this.divots.length > MAX_CARVED_DIVOTS) {
+      const old = this.divots.shift();
+      old?.mesh.dispose();
+      old?.mat.dispose();
+    }
 
     // Subtle 6-fleck micro green grass pop right at pitch-mark impact!
     this.turfBladeMat.diffuseColor = Color3.FromHexString('#6eb826');
@@ -495,8 +500,10 @@ export class TurfImpactFxSystem {
    * Smaller golden sand splash puff when a flying golf ball lands inside a bunker!
    */
   public triggerBunkerLandingPuff(worldPos: Vector3, speedMs: number): void {
-    const scale = Math.max(0.35, Math.min(0.85, speedMs / 24));
-    const randDir = new Vector3(Math.random() - 0.5, 0, Math.random() - 0.5).normalize();
+    const safeSpd = Number.isFinite(speedMs) ? speedMs : 8;
+    const scale = Math.max(0.35, Math.min(0.85, safeSpd / 24));
+    const ang = Math.random() * Math.PI * 2;
+    const randDir = new Vector3(Math.cos(ang), 0, Math.sin(ang));
     this.spawnBunkerSandExplosion(worldPos, randDir, scale, 0.55);
   }
 
@@ -512,7 +519,8 @@ export class TurfImpactFxSystem {
     isBunker: boolean,
   ): void {
     // Size scales realistically by club: wedges & short irons take deep crisp dollar-bill divots; driver takes subtle scuff!
-    const pScale = 0.72 + Math.min(1, power01) * 0.36;
+    const safePower = Number.isFinite(power01) ? Math.max(0.1, Math.min(1.1, power01)) : 0.8;
+    const pScale = 0.72 + Math.min(1, safePower) * 0.36;
     let width = 0.18;
     let length = 0.44;
     if (isBunker) {
@@ -773,7 +781,9 @@ export class TurfImpactFxSystem {
     }
   }
 
-  public update(dt: number, sunDir: Vector3, cameraPos: Vector3, windVecXZ: Vector3): void {
+  public update(dtRaw: number, sunDir: Vector3, cameraPos: Vector3, windVecXZ: Vector3): void {
+    if (!Number.isFinite(dtRaw) || dtRaw <= 0) return;
+    const dt = Math.min(0.1, dtRaw);
     // 1) Animate carved parallax divots & auto-fading 5s green pitch marks!
     for (let i = this.divots.length - 1; i >= 0; i--) {
       const d = this.divots[i];

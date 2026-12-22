@@ -206,12 +206,13 @@ export function createMenuFlybyClouds(scene: Scene): MenuFlybyCloudsRig {
   const right = new Vector3();
   const up = new Vector3();
 
-  const update = (dt: number, camera: Camera, active: boolean) => {
+  const update = (dtRaw: number, camera: Camera, active: boolean) => {
     if (active !== wasActive) {
       root.setEnabled(active);
       wasActive = active;
     }
-    if (!active) return;
+    if (!active || !Number.isFinite(dtRaw) || dtRaw <= 0) return;
+    const dt = Math.min(0.1, dtRaw);
 
     elapsed += dt;
     // Derive exact orthonormal camera basis so clouds genuinely glide across the menu viewport in 3D parallax!

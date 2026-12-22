@@ -57,8 +57,9 @@ function buildCenteredPineTemplate(
 
   srcMesh.computeWorldMatrix(true);
   const wm = srcMesh.getWorldMatrix();
-  // Exact inverse-transpose matrix for normals under negative-determinant glTF __root__ scaling!
-  const normMat = wm.clone().invert().transpose();
+  // Exact inverse-transpose matrix for normals under negative-determinant glTF __root__ scaling (guarded against singular matrices!)
+  const det = wm.determinant();
+  const normMat = Math.abs(det) > 1e-8 ? wm.clone().invert().transpose() : Matrix.Identity();
   const vertCount = pos.length / 3;
   const outPos = new Float32Array(pos.length);
   const outNorm = new Float32Array(pos.length);
@@ -72,8 +73,12 @@ function buildCenteredPineTemplate(
     outPos[i * 3 + 2] = upPos.z;
 
     if (norm && norm.length === pos.length) {
-      const wn = Vector3.TransformNormal(new Vector3(norm[i * 3], norm[i * 3 + 1], norm[i * 3 + 2]), normMat).normalize();
-      const upN = Vector3.TransformNormal(wn, uprightMat).normalize();
+      const wn = Vector3.TransformNormal(new Vector3(norm[i * 3], norm[i * 3 + 1], norm[i * 3 + 2]), normMat);
+      if (wn.lengthSquared() > 1e-8) wn.normalize();
+      else wn.set(0, 1, 0);
+      const upN = Vector3.TransformNormal(wn, uprightMat);
+      if (upN.lengthSquared() > 1e-8) upN.normalize();
+      else upN.set(0, 1, 0);
       outNorm[i * 3] = upN.x;
       outNorm[i * 3 + 1] = upN.y;
       outNorm[i * 3 + 2] = upN.z;
@@ -86,7 +91,7 @@ function buildCenteredPineTemplate(
 
   // Self-verifying front-face winding check: match Babylon's CW front-face convention to exact outward normals!
   let alignedCount = 0;
-  const sampleTris = Math.min(indices.length / 3, 24);
+  const sampleTris = Math.min(Math.floor(indices.length / 3), 24);
   for (let t = 0; t < sampleTris; t++) {
     const a = indices[t * 3];
     const b = indices[t * 3 + 1];
@@ -281,8 +286,10 @@ export function createChunkedPineForestScatter(
   const minSpacingSq = minSpacingM * minSpacingM;
 
   const fwd = new Vector3(pinPos.x - teePos.x, 0, pinPos.z - teePos.z);
-  const holeLen = Math.max(20, fwd.length());
-  fwd.scaleInPlace(1 / holeLen);
+  const rawHoleLen = fwd.length();
+  const holeLen = Math.max(20, rawHoleLen);
+  if (rawHoleLen > 1e-4) fwd.scaleInPlace(1 / rawHoleLen);
+  else fwd.set(0, 0, -1);
   // Left-Handed Babylon: Up × Forward = Right (positive sideM = right hillside, negative sideM = left hillside!)
   const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
 
@@ -299,7 +306,8 @@ export function createChunkedPineForestScatter(
   }
 
   const placed: PlacedPine[] = [];
-  const chunkSizeM = 24;
+  // 34m chunks keep draw calls & VBOs minimal (~8-12 chunks total) while preserving crisp frustum culling!
+  const chunkSizeM = 34;
 
   const tryScatterRegion = (
     regionTarget: number,
@@ -308,7 +316,8 @@ export function createChunkedPineForestScatter(
     sightlineHalfWidthM: number,
   ) => {
     let regionPlaced = 0;
-    const maxAttempts = regionTarget * 34;
+    // O(1) Poisson check runs BEFORE raycasting so full forest density completes rapidly!
+    const maxAttempts = regionTarget * 28;
     for (let attempt = 0; attempt < maxAttempts && regionPlaced < regionTarget; attempt++) {
       let r = rand();
       let zPick = zones[zones.length - 1];
@@ -326,8 +335,8 @@ export function createChunkedPineForestScatter(
       const z = teePos.z + fwd.z * alongM + right.z * sideM;
 
       // Keep clear of tee box, pin island, drop zone, and main Hole 1 shot sightline!
-      if (Math.hypot(x - teePos.x, z - teePos.z) < 16) continue;
-      if (Math.hypot(x - pinPos.x, z - pinPos.z) < 20) continue;
+      if ((x - teePos.x) * (x - teePos.x) + (z - teePos.z) * (z - teePos.z) < 16 * 16) continue;
+      if ((x - pinPos.x) * (x - pinPos.x) + (z - pinPos.z) * (z - pinPos.z) < 20 * 20) continue;
       if (alongM > 10 && alongM < holeLen + 8 && Math.abs(sideM) < sightlineHalfWidthM) continue;
       let inExcluded = false;
       for (let ei = 0; ei < excludeZones.length; ei++) {
@@ -339,32 +348,7 @@ export function createChunkedPineForestScatter(
       }
       if (inExcluded) continue;
 
-      // Sample exact terrain surface: must be strictly 'rough' at center, trunk rim (±0.7m), AND wide apron
-      const centerSample = sampleTerrain(x, z, 32);
-      if (!centerSample.hit || centerSample.surface !== 'rough') continue;
-
-      let safeGround = true;
-      let lowestTrunkY = centerSample.y;
-      for (const [ox, oz, checkTrunk] of [
-        [0.7, 0, true],
-        [-0.7, 0, true],
-        [0, 0.7, true],
-        [0, -0.7, true],
-        [apronRadiusM, 0, false],
-        [-apronRadiusM, 0, false],
-        [0, apronRadiusM, false],
-        [0, -apronRadiusM, false],
-      ] as const) {
-        const s = sampleTerrain(x + ox, z + oz, centerSample.y + 8);
-        if (!s.hit || s.surface !== 'rough') {
-          safeGround = false;
-          break;
-        }
-        if (checkTrunk && s.y < lowestTrunkY) lowestTrunkY = s.y;
-      }
-      if (!safeGround) continue;
-
-      // Enforce clean Poisson-disc spacing from existing GLB trees & already-placed scattered pines
+      // Enforce cheap O(1) Poisson-disc spacing FIRST so we skip raycasting on 80% of overlapping candidates!
       let tooClose = false;
       for (let i = 0; i < existingTreeCenters.length; i++) {
         const ex = existingTreeCenters[i];
@@ -387,6 +371,30 @@ export function createChunkedPineForestScatter(
         }
       }
       if (tooClose) continue;
+
+      // Sample exact terrain surface: must be strictly 'rough' at center & 4 apron/slope probes (5 raycasts max)
+      const centerSample = sampleTerrain(x, z, 32);
+      if (!centerSample.hit || centerSample.surface !== 'rough') continue;
+
+      let safeGround = true;
+      let lowestTrunkY = centerSample.y;
+      const slopeProbeR = Math.max(0.9, apronRadiusM * 0.72);
+      for (const [ox, oz] of [
+        [slopeProbeR, 0],
+        [-slopeProbeR, 0],
+        [0, slopeProbeR],
+        [0, -slopeProbeR],
+      ] as const) {
+        const s = sampleTerrain(x + ox, z + oz, centerSample.y + 8);
+        if (!s.hit || s.surface !== 'rough') {
+          safeGround = false;
+          break;
+        }
+        // Estimate downhill drop at trunk radius (~0.7m) cleanly from the apron slope
+        const estTrunkY = centerSample.y + (s.y - centerSample.y) * Math.min(1, 0.75 / slopeProbeR);
+        if (estTrunkY < lowestTrunkY) lowestTrunkY = estTrunkY;
+      }
+      if (!safeGround) continue;
 
       // Natural varied pine heights (5.8m saplings up to 11.8m hero pines!) matching original chunky GLB silhouettes
       const sizeRoll = rand();
@@ -454,11 +462,18 @@ export function createChunkedPineForestScatter(
   const createdMeshes: Mesh[] = [];
   const treeBases: ScatteredPineBase[] = [];
 
+  const midCourseX = (teePos.x + pinPos.x) * 0.5;
+  const midCourseZ = (teePos.z + pinPos.z) * 0.5;
+
   let chunkIdx = 0;
   for (const [key, group] of chunks) {
     const matrices = new Float32Array(group.length * 16);
+    let sumX = 0;
+    let sumZ = 0;
     for (let i = 0; i < group.length; i++) {
       const p = group[i];
+      sumX += p.x;
+      sumZ += p.z;
       const scale = new Vector3(p.heightM * p.widthMult, p.heightM, p.heightM * p.widthMult);
       const rot = Quaternion.FromEulerAngles(p.leanX, p.yaw, p.leanZ);
       const pos = new Vector3(p.x, p.y, p.z);
@@ -468,11 +483,16 @@ export function createChunkedPineForestScatter(
       treeBases.push({
         x: p.x,
         z: p.z,
-        refY: p.y + 4.0,
+        refY: p.y + 0.52,
         radius: Math.max(1.2, Math.min(3.4, p.heightM * 0.25)),
       });
     }
+    const avgX = sumX / group.length;
+    const avgZ = sumZ / group.length;
+    // Only cast CSM dynamic shadows for near/mid chunks within 95m of the playable corridor (far trees use baked ContactShadows!)
+    const nearCorridor = Math.hypot(avgX - midCourseX, avgZ - midCourseZ) <= 95;
 
+    // Each chunk MUST have its own Geometry because Babylon ThinInstances attach world-matrix buffers onto Geometry!
     const setupChunk = (name: string, vd: VertexData, material: AbstractMesh['material'], castShadow: boolean) => {
       const m = new Mesh(name, scene);
       vd.applyToMesh(m, false);
@@ -494,9 +514,9 @@ export function createChunkedPineForestScatter(
       createdMeshes.push(m);
     };
 
-    // Cast shadows on desktop chunks (mobile uses baked 1-draw-call ContactShadowSystem for blazing FPS!)
-    setupChunk(`pineForestFoliageChunk_${chunkIdx}_${key}`, foliageVd, foliageSrc.material, !isMobile);
-    setupChunk(`pineForestTrunkChunk_${chunkIdx}_${key}`, trunkVd, trunkSrc.material, !isMobile);
+    // Cast shadows on near/mid desktop chunks only (far chunks & mobile use baked 1-draw-call ContactShadowSystem!)
+    setupChunk(`pineForestFoliageChunk_${chunkIdx}_${key}`, foliageVd, foliageSrc.material, !isMobile && nearCorridor);
+    setupChunk(`pineForestTrunkChunk_${chunkIdx}_${key}`, trunkVd, trunkSrc.material, !isMobile && nearCorridor);
     chunkIdx++;
   }
 

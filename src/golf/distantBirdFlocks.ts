@@ -270,7 +270,9 @@ export function createDistantBirdFlocks(
   let elapsed = 0;
   let bufferBound = false;
 
-  const update = (dt: number, cameraPos: Vector3) => {
+  const update = (dtRaw: number, cameraPos: Vector3) => {
+    if (!Number.isFinite(dtRaw) || dtRaw <= 0) return;
+    const dt = Math.min(0.1, dtRaw);
     elapsed += dt;
     mat.setFloat('uTime', elapsed);
 

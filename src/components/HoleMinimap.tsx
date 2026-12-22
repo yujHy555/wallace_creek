@@ -51,9 +51,11 @@ function worldToMap(
   const acrossHole = relX * rx + relZ * rz;
 
   const scale = (size * 0.68) / holeLen;
+  const mx = size * 0.5 + acrossHole * scale;
+  const my = size * 0.5 - alongHole * scale;
   return {
-    mx: size * 0.5 + acrossHole * scale,
-    my: size * 0.5 - alongHole * scale,
+    mx: Number.isFinite(mx) ? mx : size * 0.5,
+    my: Number.isFinite(my) ? my : size * 0.5,
   };
 }
 
@@ -79,6 +81,7 @@ const HoleMinimapInner: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRand
     ctx.fillRect(0, 0, size, size);
 
     const { gridSize, cells, minX, maxX, minZ, maxZ, trees, coastalRocks } = minimap;
+    if (gridSize <= 1) return;
     const stepX = (maxX - minX) / (gridSize - 1);
     const stepZ = (maxZ - minZ) / (gridSize - 1);
     const holeLen = Math.max(10, Math.hypot(minimap.pinPos.x - minimap.teePos.x, minimap.pinPos.z - minimap.teePos.z));
@@ -316,14 +319,15 @@ const HoleMinimapInner: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRand
 };
 
 export const HoleMinimap = React.memo(HoleMinimapInner, (prev, next) => {
+  const q = (v: number) => (Number.isFinite(v) ? Math.round(v * 4) : 0);
   return (
     prev.size === next.size &&
     prev.snap.minimap === next.snap.minimap &&
-    prev.snap.ballXZ.x === next.snap.ballXZ.x &&
-    prev.snap.ballXZ.z === next.snap.ballXZ.z &&
-    prev.snap.predictedLandingXZ.x === next.snap.predictedLandingXZ.x &&
-    prev.snap.predictedLandingXZ.z === next.snap.predictedLandingXZ.z &&
-    prev.snap.windSpeedMs === next.snap.windSpeedMs &&
-    Math.round(prev.snap.windRelativeDeg) === Math.round(next.snap.windRelativeDeg)
+    q(prev.snap.ballXZ.x) === q(next.snap.ballXZ.x) &&
+    q(prev.snap.ballXZ.z) === q(next.snap.ballXZ.z) &&
+    q(prev.snap.predictedLandingXZ.x) === q(next.snap.predictedLandingXZ.x) &&
+    q(prev.snap.predictedLandingXZ.z) === q(next.snap.predictedLandingXZ.z) &&
+    Math.round((prev.snap.windSpeedMs || 0) * 10) === Math.round((next.snap.windSpeedMs || 0) * 10) &&
+    Math.round(prev.snap.windRelativeDeg || 0) === Math.round(next.snap.windRelativeDeg || 0)
   );
 });

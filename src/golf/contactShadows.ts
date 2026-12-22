@@ -42,6 +42,13 @@ export class ContactShadowSystem {
   private ballShadowMat: StandardMaterial;
   private golferMat: StandardMaterial;
   private golferStanceMat: StandardMaterial;
+  // Reusable zero-GC scratch vectors/quaternions for per-frame contact shadow updates
+  private readonly scratchUp = new Vector3(0, 1, 0);
+  private readonly scratchNorm = new Vector3(0, 1, 0);
+  private readonly scratchAxis = new Vector3();
+  private readonly scratchSlopeQ = new Quaternion();
+  private readonly scratchYawQ = new Quaternion();
+  private readonly scratchOutQ = new Quaternion();
 
   constructor(scene: Scene) {
 
@@ -63,7 +70,6 @@ export class ContactShadowSystem {
     const createShadowMat = (name: string, alpha: number) => {
       const mat = new StandardMaterial(name, scene);
       mat.diffuseTexture = this.aoTex;
-      mat.opacityTexture = this.aoTex;
       mat.useAlphaFromDiffuseTexture = true;
       mat.diffuseColor = Color3.FromHexString('#091708');
       mat.emissiveColor = Color3.FromHexString('#050d04');
@@ -284,7 +290,7 @@ export class ContactShadowSystem {
 
     if (extraTargets && extraTargets.length > 0) {
       for (const et of extraTargets) {
-        addIfUnique({ x: et.x, z: et.z, refY: et.refY, radiusX: et.radius, radiusZ: et.radius });
+        addIfUnique({ x: et.x, z: et.z, refY: et.refY + 4.0, radiusX: et.radius, radiusZ: et.radius });
       }
     }
 
@@ -296,7 +302,7 @@ export class ContactShadowSystem {
       // NEVER place a grounded contact AO disc on water OR on top of a rock/boulder!
       if (!g.hit || g.surface === 'water' || g.surface === 'rock') continue;
 
-      const n = g.normal.lengthSquared() > 0.1 ? g.normal.normalize() : up;
+      const n = g.normal.lengthSquared() > 0.1 ? g.normal.clone().normalize() : up;
       // Compute minimal quaternion aligning +Y ground quad cleanly onto the exact terrain slope normal!
       const dot = Math.max(-1, Math.min(1, Vector3.Dot(up, n)));
       let slopeQ = Quaternion.Identity();
@@ -342,21 +348,33 @@ export class ContactShadowSystem {
     visible = true,
   ): void {
     this.golferShadowRoot.setEnabled(visible);
-    if (!visible) return;
+    if (!visible || !Number.isFinite(footWorldX) || !Number.isFinite(footGroundY) || !Number.isFinite(footWorldZ)) {
+      return;
+    }
 
-    const up = Vector3.Up();
-    const n = slopeNormal.lengthSquared() > 0.1 ? slopeNormal.normalize() : up;
+    const up = this.scratchUp;
+    const n = this.scratchNorm;
+    if (slopeNormal.lengthSquared() > 0.1) {
+      n.copyFrom(slopeNormal).normalize();
+    } else {
+      n.set(0, 1, 0);
+    }
     const dot = Math.max(-1, Math.min(1, Vector3.Dot(up, n)));
-    let slopeQ = Quaternion.Identity();
+    this.scratchSlopeQ.set(0, 0, 0, 1);
     if (dot < 0.9999) {
-      const axis = Vector3.Cross(up, n);
-      if (axis.lengthSquared() > 1e-6) {
-        axis.normalize();
-        slopeQ = Quaternion.RotationAxis(axis, Math.acos(dot));
+      Vector3.CrossToRef(up, n, this.scratchAxis);
+      if (this.scratchAxis.lengthSquared() > 1e-6) {
+        this.scratchAxis.normalize();
+        Quaternion.RotationAxisToRef(this.scratchAxis, Math.acos(dot), this.scratchSlopeQ);
       }
     }
-    const yawQ = Quaternion.RotationAxis(up, aimYawRad);
-    this.golferShadowRoot.rotationQuaternion = slopeQ.multiply(yawQ);
+    Quaternion.RotationAxisToRef(up, aimYawRad, this.scratchYawQ);
+    this.scratchSlopeQ.multiplyToRef(this.scratchYawQ, this.scratchOutQ);
+    if (!this.golferShadowRoot.rotationQuaternion) {
+      this.golferShadowRoot.rotationQuaternion = this.scratchOutQ.clone();
+    } else {
+      this.golferShadowRoot.rotationQuaternion.copyFrom(this.scratchOutQ);
+    }
     this.golferShadowRoot.position.set(
       footWorldX + n.x * 0.015,
       footGroundY + n.y * 0.015,
@@ -374,7 +392,7 @@ export class ContactShadowSystem {
     groundNormal: Vector3,
     visible: boolean,
   ): void {
-    if (!visible) {
+    if (!visible || !Number.isFinite(groundY) || !Number.isFinite(ballPos.x) || !Number.isFinite(ballPos.y) || !Number.isFinite(ballPos.z)) {
       this.ballContactShadow.isVisible = false;
       return;
     }
@@ -388,18 +406,27 @@ export class ContactShadowSystem {
     const scale = 1.0 + hNorm * 3.8;
     this.ballShadowMat.alpha = 0.78 * Math.pow(1 - hNorm, 1.85);
 
-    const up = Vector3.Up();
-    const n = groundNormal.lengthSquared() > 0.1 ? groundNormal.normalize() : up;
+    const up = this.scratchUp;
+    const n = this.scratchNorm;
+    if (groundNormal.lengthSquared() > 0.1) {
+      n.copyFrom(groundNormal).normalize();
+    } else {
+      n.set(0, 1, 0);
+    }
     const dot = Math.max(-1, Math.min(1, Vector3.Dot(up, n)));
-    let slopeQ = Quaternion.Identity();
+    this.scratchSlopeQ.set(0, 0, 0, 1);
     if (dot < 0.9999) {
-      const axis = Vector3.Cross(up, n);
-      if (axis.lengthSquared() > 1e-6) {
-        axis.normalize();
-        slopeQ = Quaternion.RotationAxis(axis, Math.acos(dot));
+      Vector3.CrossToRef(up, n, this.scratchAxis);
+      if (this.scratchAxis.lengthSquared() > 1e-6) {
+        this.scratchAxis.normalize();
+        Quaternion.RotationAxisToRef(this.scratchAxis, Math.acos(dot), this.scratchSlopeQ);
       }
     }
-    this.ballContactShadow.rotationQuaternion = slopeQ;
+    if (!this.ballContactShadow.rotationQuaternion) {
+      this.ballContactShadow.rotationQuaternion = this.scratchSlopeQ.clone();
+    } else {
+      this.ballContactShadow.rotationQuaternion.copyFrom(this.scratchSlopeQ);
+    }
     this.ballContactShadow.scaling.set(scale, 1, scale);
     this.ballContactShadow.position.set(
       ballPos.x + n.x * 0.014,

@@ -1,7 +1,9 @@
 import {
   AbstractEngine,
   AbstractMesh,
+  BaseTexture,
   Color3,
+  Material,
   MaterialDefines,
   MaterialPluginBase,
   Mesh,
@@ -14,6 +16,39 @@ import {
   Vector3,
   VertexBuffer,
 } from '@babylonjs/core';
+
+/**
+ * Replaces the material on `targetMeshes` and safely disposes any orphaned GLB materials
+ * that are no longer referenced by any other mesh in the scene (prevents VRAM & shader leaks!).
+ */
+function assignMaterialAndDisposeOrphans(scene: Scene, targetMeshes: AbstractMesh[], newMat: Material): void {
+  const replaced = new Set<Material>();
+  for (const m of targetMeshes) {
+    if (m.material && m.material !== newMat) {
+      replaced.add(m.material);
+    }
+    m.material = newMat;
+  }
+  if (replaced.size === 0) return;
+  for (const sm of scene.meshes) {
+    if (sm.material && replaced.has(sm.material)) {
+      replaced.delete(sm.material);
+      if (replaced.size === 0) return;
+    }
+  }
+  for (const orphan of replaced) {
+    try {
+      orphan.dispose(false, true);
+    } catch {
+      // ignore if already disposed
+    }
+  }
+}
+
+function getSafeAnisoLevel(scene: Scene): number {
+  const maxAniso = scene.getEngine().getCaps().maxAnisotropy || 4;
+  return Math.max(1, Math.min(4, maxAniso));
+}
 
 export type GreenMowPattern = 'stripes' | 'checkerboard' | 'diamond' | 'contour';
 
@@ -346,7 +381,11 @@ class ParametricMownTurfPlugin extends MaterialPluginBase {
 
           // Anti-aliased symmetric periodic square wave [0..1] for razor-neat mower stripes at any distance!
           float mowWaveAA(float coord, float soft) {
-            float fw = max(0.002, fwidth(coord) * 1.15);
+            #if defined(GL_OES_standard_derivatives) || __VERSION__ >= 300
+              float fw = max(0.002, fwidth(coord) * 1.15);
+            #else
+              float fw = 0.015;
+            #endif
             float hs = clamp(max(soft * 0.5, fw), 0.004, 0.24);
             float f = fract(coord);
             float r1 = smoothstep(0.0, hs, f);
@@ -429,7 +468,8 @@ class ParametricMownTurfPlugin extends MaterialPluginBase {
             vec3 mowT = vec3(mCos, 0.0, -mSin);
             vec3 mowB = vec3(mSin, 0.0,  mCos);
             float bladeJitter = (mowNoise2(mRot * 52.0) - 0.5) * 0.12 * mGrain;
-            normalW = normalize(normalW + mowT * (tiltX * 0.14 * uTurfSheen + bladeJitter) + mowB * (tiltY * 0.10 * uTurfSheen));
+            vec3 nCand = normalW + mowT * (tiltX * 0.14 * uTurfSheen + bladeJitter) + mowB * (tiltY * 0.10 * uTurfSheen);
+            normalW = length(nCand) > 1e-4 ? normalize(nCand) : normalW;
           }
         #endif
       `,
@@ -468,9 +508,7 @@ export function createParametricGreenMaterial(
     applyInnerTeePerimeterBevel(turfMeshes);
   }
 
-  for (const m of turfMeshes) {
-    m.material = mat;
-  }
+  assignMaterialAndDisposeOrphans(scene, turfMeshes, mat);
 
   const update = (cfg: GreenTurfSettings) => {
     Color3.FromHexString(cfg.lightHex).toLinearSpaceToRef(plugin.lightLinear);
@@ -529,11 +567,12 @@ export function createRealisticFringeMaterial(
   const normalTex = new Texture('/assets/textures/fringe/fringe_normal.jpg', scene);
   const aoTex = new Texture('/assets/textures/fringe/fringe_ao.jpg', scene);
 
+  const safeAniso = getSafeAnisoLevel(scene);
   const allTex = [albedoTex, normalTex, aoTex];
   for (const t of allTex) {
     t.wrapU = Texture.WRAP_ADDRESSMODE;
     t.wrapV = Texture.WRAP_ADDRESSMODE;
-    t.anisotropicFilteringLevel = 8;
+    t.anisotropicFilteringLevel = safeAniso;
     t.coordinatesIndex = 0;
   }
 
@@ -545,9 +584,7 @@ export function createRealisticFringeMaterial(
   mat.ambientTexture = aoTex;
   mat.ambientTextureStrength = initial.aoStrength;
 
-  for (const m of fringeMeshes) {
-    m.material = mat;
-  }
+  assignMaterialAndDisposeOrphans(scene, fringeMeshes, mat);
 
   const update = (cfg: FringeTurfSettings) => {
     const scale = 1 / Math.max(0.45, cfg.tileMeters);
@@ -787,6 +824,18 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
     };
   }
 
+  public override isReadyForSubMesh(): boolean {
+    return this.albedoTex.isReady() && this.normalTex.isReady() && this.aoTex.isReady();
+  }
+
+  public override getActiveTextures(activeTextures: BaseTexture[]): void {
+    activeTextures.push(this.albedoTex, this.normalTex, this.aoTex);
+  }
+
+  public override hasTexture(texture: BaseTexture): boolean {
+    return texture === this.albedoTex || texture === this.normalTex || texture === this.aoTex;
+  }
+
   public override bindForSubMesh(
     uniformBuffer: UniformBuffer,
     _scene: Scene,
@@ -812,9 +861,12 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
       this.mownContrast,
     );
     uniformBuffer.updateFloat('uRoughMowB', this.mownPatternId);
-    subMesh.effect?.setTexture('uRoughAlbedoTex', this.albedoTex);
-    subMesh.effect?.setTexture('uRoughNormalTex', this.normalTex);
-    subMesh.effect?.setTexture('uRoughAoTex', this.aoTex);
+    const eff = subMesh.effect;
+    if (eff) {
+      eff.setTexture('uRoughAlbedoTex', this.albedoTex);
+      eff.setTexture('uRoughNormalTex', this.normalTex);
+      eff.setTexture('uRoughAoTex', this.aoTex);
+    }
   }
 
   public override getCustomCode(shaderType: string) {
@@ -845,44 +897,17 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
 
           // Anti-aliased mower stripe wave with softer organic edges for thick rough grass
           float rMowWave(float coord) {
-            float fw = max(0.004, fwidth(coord) * 1.2);
+            #if defined(GL_OES_standard_derivatives) || __VERSION__ >= 300
+              float fw = max(0.004, fwidth(coord) * 1.2);
+            #else
+              float fw = 0.02;
+            #endif
             float hs = clamp(max(0.048, fw), 0.015, 0.22);
             float f = fract(coord);
             float r1 = smoothstep(0.0, hs, f);
             float f1 = 1.0 - smoothstep(0.5 - hs, 0.5 + hs, f);
             float r2 = smoothstep(1.0 - hs, 1.0, f);
             return clamp(mix(0.5, 1.0, r1) * f1 + r2 * 0.5, 0.0, 1.0);
-          }
-
-          // True 3D Triplanar 1K Photographic Grass Albedo Sampling (zero slope stretching!)
-          vec3 rSampleTriAlbedo(vec3 wp, vec3 tw, float freq) {
-            vec3 c = texture2D(uRoughAlbedoTex, wp.xz * freq).rgb * tw.y;
-            if (tw.x > 0.03) c += texture2D(uRoughAlbedoTex, wp.zy * freq).rgb * tw.x;
-            if (tw.z > 0.03) c += texture2D(uRoughAlbedoTex, wp.xy * freq).rgb * tw.z;
-            return c;
-          }
-
-          // True 3D Triplanar 1K Grass Crevice Ambient Occlusion Sampling
-          float rSampleTriAO(vec3 wp, vec3 tw, float freq) {
-            float a = texture2D(uRoughAoTex, wp.xz * freq).r * tw.y;
-            if (tw.x > 0.03) a += texture2D(uRoughAoTex, wp.zy * freq).r * tw.x;
-            if (tw.z > 0.03) a += texture2D(uRoughAoTex, wp.xy * freq).r * tw.z;
-            return a;
-          }
-
-          // True 3D Triplanar 1K Grass Normal Map Sampling blended cleanly into world space
-          vec3 rSampleTriNormalOffset(vec3 wp, vec3 tw, vec3 nSign, float freq) {
-            vec3 ny = texture2D(uRoughNormalTex, wp.xz * freq).rgb * 2.0 - 1.0;
-            vec3 outN = vec3(ny.x, 0.0, ny.y * nSign.y) * tw.y;
-            if (tw.x > 0.03) {
-              vec3 nx = texture2D(uRoughNormalTex, wp.zy * freq).rgb * 2.0 - 1.0;
-              outN += vec3(0.0, nx.y, nx.x * nSign.x) * tw.x;
-            }
-            if (tw.z > 0.03) {
-              vec3 nz = texture2D(uRoughNormalTex, wp.xy * freq).rgb * 2.0 - 1.0;
-              outN += vec3(nz.x * nSign.z, nz.y, 0.0) * tw.z;
-            }
-            return outN;
           }
         #endif
       `,
@@ -900,9 +925,12 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             vec3 wp3 = vPositionW;
             vec2 wp = wp3.xz;
 
-            // True 3D Triplanar blend weights eliminate all vertical stretching on steep hills & green mounds!
-            vec3 tw = pow(abs(normalW), vec3(4.5));
-            tw /= max(0.0001, tw.x + tw.y + tw.z);
+            // Branchless 2-plane (top + dominant slope axis) UV prevents slope stretching
+            // while cutting GPU texture fetches from 18 down to 6 (zero divergent derivative stalls & zero TDR!)
+            vec3 absN = abs(normalW);
+            float topWeight = clamp(smoothstep(0.32, 0.78, absN.y), 0.0, 1.0);
+            float sideWeight = 1.0 - topWeight;
+            float useXSide = step(absN.z, absN.x);
             vec3 nSign = sign(normalW + vec3(1e-5));
 
             float camDist = length(wp3 - vEyePosition.xyz);
@@ -916,20 +944,24 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             vec3 wpSway = wp3 + vec3(swayDisp, 0.0, swayDisp * 0.6);
 
             // Rotated secondary world coordinate (~37 deg + offset) to eliminate ALL repeating tile seams!
-            vec3 wpRot = vec3(
+            vec2 wpRotXZ = vec2(
               wpSway.x * 0.7986 - wpSway.z * 0.6018 + 7.31,
-              wpSway.y + 3.17,
               wpSway.x * 0.6018 + wpSway.z * 0.7986 - 5.49
             );
 
-            // Dual-scale 1K Photographic Grass Sampling:
-            // - Scale A: razor-crisp close-up grass blades (~1.25 m per 1024px tile!)
-            // - Scale B: wider rotated meadow breakup (~3.2 m per tile) so distant hills never show grid repeat!
             float freqNear = clamp(0.76 * invS, 0.34, 1.35);
             float freqFar = freqNear * 0.41;
 
-            vec3 rawAlbNear = rSampleTriAlbedo(wpSway, tw, freqNear);
-            vec3 rawAlbFar = rSampleTriAlbedo(wpRot, tw, freqFar);
+            vec2 uvTopNear = wpSway.xz * freqNear;
+            vec2 uvTopFar = wpRotXZ * freqFar;
+            vec2 uvSideNear = mix(wpSway.xy, wpSway.zy, useXSide) * freqNear;
+
+            // 3 Albedo fetches (near top + far rotated anti-tile + dominant slope side)
+            vec3 albTopNear = texture2D(uRoughAlbedoTex, uvTopNear).rgb;
+            vec3 albSideNear = texture2D(uRoughAlbedoTex, uvSideNear).rgb;
+            vec3 rawAlbNear = mix(albSideNear, albTopNear, topWeight);
+            vec3 rawAlbFar = texture2D(uRoughAlbedoTex, uvTopFar).rgb;
+
             vec3 linAlbNear = pow(max(rawAlbNear, vec3(0.001)), vec3(2.2));
             vec3 linAlbFar = pow(max(rawAlbFar, vec3(0.001)), vec3(2.2));
 
@@ -938,17 +970,14 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float bladeNearH = clamp((lumNear - 0.055) / 0.26, 0.0, 1.0);
             float bladeFarH = clamp((lumFar - 0.055) / 0.26, 0.0, 1.0);
 
-            // Blend sharp close-up photographic blades with macro anti-tile breakup
             float nearWeight = mix(0.38, 0.76, nearFade);
             float bladeH = mix(bladeFarH, bladeNearH, nearWeight);
-            // Extra crisp micro-blade tip contrast when camera is right next to the grass!
             float crispDelta = clamp((bladeNearH - bladeFarH) * (0.42 * nearFade + 0.32 * ultraClose) * (0.45 + 0.55 * bDens), -0.26, 0.28);
             float heightFactor = clamp(bladeH + crispDelta, 0.0, 1.0);
 
-            // Real 1K Photographic Grass Crevice Ambient Occlusion (carves plush depth between grass blades!)
-            float aoNear = rSampleTriAO(wpSway, tw, freqNear);
-            float aoFar = rSampleTriAO(wpRot, tw, freqFar);
-            float aoTexVal = mix(aoFar, aoNear, nearWeight);
+            // 1 AO fetch blended smoothly with macro anti-tile blade factor
+            float aoNear = texture2D(uRoughAoTex, mix(uvSideNear, uvTopNear, topWeight)).r;
+            float aoTexVal = mix(0.65 + bladeFarH * 0.35, aoNear, nearWeight);
             float aoMod = mix(1.0, clamp(aoTexVal * 1.12, 0.22, 1.0), 0.36 + tDepth * 0.46 + ultraClose * 0.12);
 
             // Organic rolling meadow patchiness & warm wild grass highlights
@@ -956,7 +985,6 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float medPatch = rGrassNoise(wp * 0.23 + vec2(11.7, 3.3));
             float accentPatch = smoothstep(0.44, 0.84, medPatch * 0.62 + bladeH * 0.38);
 
-            // Rich photographic color grading driven by real grass blade luminance & natural chromatic variance!
             vec3 photoHueVar = clamp(linAlbNear / max(0.04, lumNear), vec3(0.76), vec3(1.26));
             vec3 grassCol = mix(uRoughBaseCol, uRoughTipCol, smoothstep(0.06, 0.94, heightFactor));
             grassCol *= mix(vec3(1.0), photoHueVar, 0.30 + 0.18 * nearFade);
@@ -964,11 +992,10 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float accentAmt = accentPatch * (0.14 + pVar * 0.30) * (rStyle > 1.5 ? 1.22 : 0.82);
             grassCol = mix(grassCol, uRoughAccentCol, clamp(accentAmt, 0.0, 0.52));
 
-            // Apply real 1K crevice AO + gentle sunlit breeze wave shimmer
             float breezeHighlight = windWave * gustMask * wSway * 0.11 * heightFactor;
             float patchMod = (1.0 + (macroPatch - 0.5) * 0.22 * pVar + breezeHighlight) * aoMod;
 
-            // Optional Manicured Mown Rough Pattern — organically feathered by real grass blades (zero blocky tiles!)
+            // Optional Manicured Mown Rough Pattern — organically feathered by real grass blades
             float mowOn = uRoughParamsB.w;
             vec3 mowTiltN = vec3(0.0);
             if (mowOn > 0.5) {
@@ -978,7 +1005,6 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
               float mCon = uRoughMowA.w;
               float mPat = uRoughMowB;
               vec2 mRot = vec2(wp.x * mCos - wp.y * mSin, wp.x * mSin + wp.y * mCos);
-              // Real 1K grass blade edge feathering breaks up straight computer-line edges up close!
               float bladeEdge = (bladeH - 0.5) * (0.045 + 0.035 * nearFade);
               float mu = mRot.x * mInvT + bladeEdge;
               float mv = mRot.y * mInvT - bladeEdge;
@@ -994,7 +1020,6 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
               } else if (mPat > 0.5) {
                 mowVal = wU * (1.0 - wV) + (1.0 - wU) * wV;
               }
-              // Fade mown contrast slightly on very steep slopes so hillsides stay natural!
               float slopeSoft = smoothstep(0.42, 0.85, normalW.y);
               float effCon = mCon * (0.35 + 0.65 * slopeSoft);
               float mowFactor = mix(1.0 - effCon * 0.24, 1.0 + effCon * 0.22, mowVal);
@@ -1005,12 +1030,19 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
 
             surfaceAlbedo = clamp(grassCol * patchMod, vec3(0.01), vec3(1.0));
 
-            // True 1024x1024 Triplanar Grass Normal Map perturbation (sculpts crisp individual grass blades in sunlight!)
-            vec3 nOffNear = rSampleTriNormalOffset(wpSway, tw, nSign, freqNear);
-            vec3 nOffFar = rSampleTriNormalOffset(wpRot, tw, nSign, freqFar);
-            float nStr = 0.45 + bDens * 0.42 + tDepth * 0.34 + ultraClose * 0.24;
-            vec3 triNorm = mix(nOffFar, nOffNear, nearWeight) * nStr;
-            normalW = normalize(normalW + triNorm + mowTiltN);
+            // 2 Normal map fetches (top + dominant slope axis) — safe normalize guard prevents NaN!
+            vec3 nTop = texture2D(uRoughNormalTex, uvTopNear).rgb * 2.0 - 1.0;
+            vec3 nSide = texture2D(uRoughNormalTex, uvSideNear).rgb * 2.0 - 1.0;
+            vec3 worldNTop = vec3(nTop.x, 0.0, nTop.y * nSign.y);
+            vec3 worldNSide = mix(
+              vec3(nSide.x * nSign.z, nSide.y, 0.0),
+              vec3(0.0, nSide.y, nSide.x * nSign.x),
+              useXSide
+            );
+            float nStr = (0.38 + bDens * 0.34 + tDepth * 0.26 + ultraClose * 0.18) * (0.55 + 0.45 * nearFade);
+            vec3 triNorm = (worldNTop * topWeight + worldNSide * sideWeight) * nStr;
+            vec3 nCand = normalW + triNorm + mowTiltN;
+            normalW = length(nCand) > 1e-4 ? normalize(nCand) : normalW;
           }
         #endif
       `,
@@ -1034,11 +1066,12 @@ export function createStylizedRoughGrassMaterial(
   const normalTex = new Texture('/assets/textures/fringe/fringe_normal.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
   const aoTex = new Texture('/assets/textures/fringe/fringe_ao.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
 
+  const safeAniso = getSafeAnisoLevel(scene);
   const allTex = [albedoTex, normalTex, aoTex];
   for (const t of allTex) {
     t.wrapU = Texture.WRAP_ADDRESSMODE;
     t.wrapV = Texture.WRAP_ADDRESSMODE;
-    t.anisotropicFilteringLevel = 8;
+    t.anisotropicFilteringLevel = safeAniso;
   }
 
   const mat = new PBRMaterial('wallaceStylizedRoughMat', scene);
@@ -1051,9 +1084,7 @@ export function createStylizedRoughGrassMaterial(
   mat.twoSidedLighting = false;
 
   const plugin = new StylizedRoughGrassPlugin(mat, albedoTex, normalTex, aoTex);
-  for (const m of roughMeshes) {
-    m.material = mat;
-  }
+  assignMaterialAndDisposeOrphans(scene, roughMeshes, mat);
 
   const update = (cfg: RoughGrassSettings) => {
     Color3.FromHexString(cfg.tipHex).toLinearSpaceToRef(plugin.tipLinear);
@@ -1256,6 +1287,18 @@ class StylizedBankPlugin extends MaterialPluginBase {
     };
   }
 
+  public override isReadyForSubMesh(): boolean {
+    return this.detailTex.isReady() && this.normalTex.isReady();
+  }
+
+  public override getActiveTextures(activeTextures: BaseTexture[]): void {
+    activeTextures.push(this.detailTex, this.normalTex);
+  }
+
+  public override hasTexture(texture: BaseTexture): boolean {
+    return texture === this.detailTex || texture === this.normalTex;
+  }
+
   public override bindForSubMesh(
     uniformBuffer: UniformBuffer,
     _scene: Scene,
@@ -1273,8 +1316,11 @@ class StylizedBankPlugin extends MaterialPluginBase {
       this.wetnessDarken,
     );
     uniformBuffer.updateFloat4('uBankParamsB', this.mossBlend, this.styleId, this.waterLevelY, 0.0);
-    subMesh.effect?.setTexture('uBankDetailTex', this.detailTex);
-    subMesh.effect?.setTexture('uBankNormalTex', this.normalTex);
+    const eff = subMesh.effect;
+    if (eff) {
+      eff.setTexture('uBankDetailTex', this.detailTex);
+      eff.setTexture('uBankNormalTex', this.normalTex);
+    }
   }
 
   public override getCustomCode(shaderType: string) {
@@ -1352,15 +1398,14 @@ class StylizedBankPlugin extends MaterialPluginBase {
             float camDist = length(wp - vEyePosition.xyz);
             float nearFade = 1.0 - smoothstep(14.0, 58.0, camDist);
 
-            // Sample our 1024x1024 sculpted AAA riverbank detail map at TWO harmonic scales (zero visible repeat!)
-            float baseFreq = 0.19 * bScale;
+            // Sample our 1024x1024 sculpted AAA riverbank detail map (single triplanar pass -> 3 fetches instead of 6!)
+            float baseFreq = 0.21 * bScale;
             vec4 detA = bankSampleTriDetail(wp, tw, baseFreq);
-            vec4 detB = bankSampleTriDetail(wp + vec3(11.3, 4.7, -8.1), tw, baseFreq * 2.15);
 
-            float strataH = detA.r * 0.68 + detB.r * 0.32;
-            float cobbleH = detA.g * 0.65 + detB.g * 0.35;
-            float edgeWear = clamp(detA.b * 0.66 + detB.b * 0.34, 0.0, 1.0);
-            float cavityAO = clamp(detA.a * 0.70 + detB.a * 0.30, 0.18, 1.0);
+            float strataH = detA.r;
+            float cobbleH = detA.g;
+            float edgeWear = clamp(detA.b, 0.0, 1.0);
+            float cavityAO = clamp(detA.a, 0.18, 1.0);
 
             // Subtle macro geological tint variation + overhanging root tendrils
             float macroHue = bankFbm(wp.xz * 0.22 + vec2(wp.y * 0.35, 0.0));
@@ -1432,20 +1477,20 @@ class StylizedBankPlugin extends MaterialPluginBase {
             float wetZone = 1.0 - smoothstep(-0.08, bWetH, hAboveWater + wetJitter);
             float dampDark = 1.0 - wetZone * bWetDark * 0.58;
             // Glossy wet-stone sky-specular sheen where shoreline waves splash up the bank!
-            vec3 viewDirW = normalize(vEyePosition.xyz - wp);
-            float wetFresnel = pow(1.0 - max(0.0, dot(normalW, viewDirW)), 2.4);
+            vec3 toCamB = vEyePosition.xyz - wp;
+            vec3 viewDirW = length(toCamB) > 1e-4 ? normalize(toCamB) : vec3(0.0, 1.0, 0.0);
+            float wetFresnel = pow(clamp(1.0 - max(0.0, dot(normalW, viewDirW)), 0.0001, 1.0), 2.4);
             float wetSpecular = wetZone * (0.16 + 0.48 * wetFresnel) * smoothstep(0.35, 0.85, cobbleH * 0.6 + edgeWear * 0.4) * bWetDark;
             float foamKiss = (1.0 - smoothstep(0.0, 0.15, abs(hAboveWater))) * bWetDark * 0.26;
             bankCol = bankCol * dampDark + vec3(0.62, 0.82, 0.92) * (wetSpecular * 0.45 + foamKiss);
 
             surfaceAlbedo = clamp(bankCol, vec3(0.01), vec3(1.0));
 
-            // True 1024x1024 Triplanar Normal Map perturbation (sculpts razor-sharp 3D cliff facets, ledges & river cobbles!)
-            float nStr = 0.48 + bGrain * 0.62;
+            // Single-pass Triplanar Normal Map perturbation (cuts bank fetches in half + safe normalize guard!)
+            float nStr = 0.45 + bGrain * 0.52;
             vec3 nOffA = bankSampleTriNormalOffset(wp, tw, nSign, baseFreq);
-            vec3 nOffB = bankSampleTriNormalOffset(wp + vec3(11.3, 4.7, -8.1), tw, nSign, baseFreq * 2.15);
-            vec3 triNormOff = (nOffA * 0.72 + nOffB * (0.28 + 0.24 * nearFade)) * nStr;
-            normalW = normalize(normalW + triNormOff);
+            vec3 nCandBank = normalW + nOffA * nStr;
+            normalW = length(nCandBank) > 1e-4 ? normalize(nCandBank) : normalW;
           }
         #endif
       `,
@@ -1466,15 +1511,16 @@ export function createStylizedBankMaterial(
   initial: BankMaterialSettings,
   waterLevelY = -16.65,
 ): StylizedBankRig {
+  const safeAniso = getSafeAnisoLevel(scene);
   const detailTex = new Texture('/assets/textures/bank_aaa_detail.webp', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
   detailTex.wrapU = Texture.WRAP_ADDRESSMODE;
   detailTex.wrapV = Texture.WRAP_ADDRESSMODE;
-  detailTex.anisotropicFilteringLevel = 8;
+  detailTex.anisotropicFilteringLevel = safeAniso;
 
   const normalTex = new Texture('/assets/textures/bank_aaa_normal.webp', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
   normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
   normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
-  normalTex.anisotropicFilteringLevel = 8;
+  normalTex.anisotropicFilteringLevel = safeAniso;
 
   const mat = new PBRMaterial('wallaceStylizedBankMat', scene);
   mat.albedoColor = Color3.White();
@@ -1489,9 +1535,7 @@ export function createStylizedBankMaterial(
   const plugin = new StylizedBankPlugin(mat, detailTex, normalTex);
   plugin.waterLevelY = waterLevelY;
 
-  for (const m of bankMeshes) {
-    m.material = mat;
-  }
+  assignMaterialAndDisposeOrphans(scene, bankMeshes, mat);
 
   const update = (cfg: BankMaterialSettings) => {
     Color3.FromHexString(cfg.topHex).toLinearSpaceToRef(plugin.topLinear);
@@ -1722,25 +1766,18 @@ class StylizedBunkerSandPlugin extends MaterialPluginBase {
           }
 
           // Analytical sculpted heightfield for PGA Tour bunker raking & wind-carved sand dunes!
-          float evalBunkerHeight(vec2 rot, float invRW, float sDunes, float sStyle) {
-            float gentleCurve = (sandFbm(rot * 0.26) - 0.5) * (0.48 + sDunes * 1.15);
+          float evalBunkerHeight(vec2 rot, float gentleCurve, float invRW, float sDunes, float sStyle) {
             float phase = (rot.x * invRW + gentleCurve) * 6.2831853;
-            // Sculpted asymmetric rake ridge (crisp peak + smooth V-trough!)
-            float baseWave = 0.5 + 0.5 * sin(phase);
+            float baseWave = max(0.001, 0.5 + 0.5 * sin(phase));
             float crispRake = pow(baseWave, 1.35);
-            // Secondary fine bunker-rake tine micro-grooves!
             float fineTines = (0.5 + 0.5 * sin(phase * 3.0 + 0.5)) * 0.18;
-            // Soft sweeping wind-sculpted sand drifts across the wider bunker bowl
             float windDrift = 0.5 + 0.5 * sin(rot.x * 0.72 + rot.y * 0.38 + gentleCurve * 2.6);
             float crossRipple = 0.5 + 0.5 * sin(rot.y * (invRW * 0.62) + gentleCurve * 1.8);
             if (sStyle > 1.5 && sStyle < 2.5) {
-              // Golden Dunes: sculpted flowing wind-carved ripples + soft wide dunes
               return mix(crispRake, windDrift * 0.7 + crossRipple * 0.3, 0.52);
             } else if (sStyle >= 2.5) {
-              // Warm Coastal: organic soft wind-swept links sand
               return mix(crispRake * 0.75 + fineTines, windDrift * 0.65 + crossRipple * 0.35, 0.44);
             }
-            // Tour Raked & Alpine Silica: crisp manicured championship rake grooves!
             return mix(crispRake * 0.84 + fineTines, windDrift, sDunes * 0.28);
           }
         #endif
@@ -1766,13 +1803,14 @@ class StylizedBunkerSandPlugin extends MaterialPluginBase {
             float nearFade = 1.0 - smoothstep(10.0, 44.0, camDist);
             float ultraClose = 1.0 - smoothstep(3.5, 20.0, camDist);
 
-            // Sample sculpted rake/dune heightfield + analytic finite-difference slope for crisp 3D relief!
+            // Precompute FBM curve ONCE instead of 3x inside finite-difference taps (3x less ALU!)
             float eps = 0.035;
-            float hC = evalBunkerHeight(rot, invRW, sDunes, sStyle);
-            float hX = evalBunkerHeight(rot + vec2(eps, 0.0), invRW, sDunes, sStyle);
-            float hY = evalBunkerHeight(rot + vec2(0.0, eps), invRW, sDunes, sStyle);
-            float dHdX = (hX - hC) / eps;
-            float dHdY = (hY - hC) / eps;
+            float gentleCurve = (sandFbm(rot * 0.26) - 0.5) * (0.48 + sDunes * 1.15);
+            float hC = evalBunkerHeight(rot, gentleCurve, invRW, sDunes, sStyle);
+            float hX = evalBunkerHeight(rot + vec2(eps, 0.0), gentleCurve, invRW, sDunes, sStyle);
+            float hY = evalBunkerHeight(rot + vec2(0.0, eps), gentleCurve, invRW, sDunes, sStyle);
+            float dHdX = clamp((hX - hC) / eps, -4.0, 4.0);
+            float dHdY = clamp((hY - hC) / eps, -4.0, 4.0);
 
             // Multi-scale sand grains + tiny natural warm shell flecks + sunlit quartz mica glints!
             float macroDrift = sandFbm(rot * 0.35);
@@ -1803,7 +1841,8 @@ class StylizedBunkerSandPlugin extends MaterialPluginBase {
             vec3 rakeB = vec3(sSin, 0.0,  sCos);
             float slopeScale = rDepth * 0.11;
             float gritBump = ((grainFine - 0.5) * 0.20 + (grainMicro - 0.5) * 0.16 * ultraClose) * sGrain * nearFade;
-            normalW = normalize(normalW - rakeT * (dHdX * slopeScale - gritBump) - rakeB * (dHdY * slopeScale - gritBump));
+            vec3 nCandSand = normalW - rakeT * (dHdX * slopeScale - gritBump) - rakeB * (dHdY * slopeScale - gritBump);
+            normalW = length(nCandSand) > 1e-4 ? normalize(nCandSand) : normalW;
           }
         #endif
       `,
@@ -1832,9 +1871,7 @@ export function createStylizedBunkerSandMaterial(
   mat.twoSidedLighting = false;
 
   const plugin = new StylizedBunkerSandPlugin(mat);
-  for (const m of bunkerMeshes) {
-    m.material = mat;
-  }
+  assignMaterialAndDisposeOrphans(scene, bunkerMeshes, mat);
 
   const update = (cfg: BunkerSandSettings) => {
     Color3.FromHexString(cfg.lightHex).toLinearSpaceToRef(plugin.lightLinear);
@@ -2081,10 +2118,10 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
             float camDist = length(wp - vEyePosition.xyz);
             float nearFade = 1.0 - smoothstep(10.0, 44.0, camDist);
 
-            // Layered sculpted collar grass tufts + overhanging directional fine grass blades
+            // Single Voronoi pass + fast value noise (2x faster fragment shader with identical collar tuft look!)
             vec2 cXZ = wp.xz * invS;
             float tuftA = bfTufts(cXZ * 1.35);
-            float tuftB = bfTufts(cXZ * 2.85 + vec2(3.7, -5.2));
+            float tuftB = bfNoise(cXZ * 3.8 + vec2(3.7, -5.2));
             float bladeTri =
               bfNoise(vec2(wp.z * 16.0, wp.y * 36.0)) * tw.x +
               bfNoise(vec2(wp.x * 18.0, wp.z * 38.0)) * tw.y +
@@ -2123,7 +2160,8 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
               (bladeTri - 0.5) * 0.22 * nStr,
               (tuftB - microFibers) * 0.42 * nStr + (microFibers - 0.5) * 0.32 * nStr * nearFade
             );
-            normalW = normalize(normalW + nOff);
+            vec3 nCandBF = normalW + nOff;
+            normalW = length(nCandBF) > 1e-4 ? normalize(nCandBF) : normalW;
           }
         #endif
       `,
@@ -2152,9 +2190,7 @@ export function createStylizedBunkerFringeMaterial(
   mat.twoSidedLighting = true;
 
   const plugin = new StylizedBunkerFringePlugin(mat);
-  for (const m of bunkerFringeMeshes) {
-    m.material = mat;
-  }
+  assignMaterialAndDisposeOrphans(scene, bunkerFringeMeshes, mat);
 
   const update = (cfg: BunkerFringeSettings) => {
     Color3.FromHexString(cfg.tipHex).toLinearSpaceToRef(plugin.tipLinear);

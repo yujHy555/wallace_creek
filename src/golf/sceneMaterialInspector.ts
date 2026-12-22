@@ -138,24 +138,38 @@ function readParamsFromMaterial(mat: Material): EditableMaterialParams {
   };
 }
 
+function safeColorFromHex(hex: string, fallback: Color3): Color3 {
+  if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex.trim())) {
+    return fallback.clone();
+  }
+  try {
+    return Color3.FromHexString(hex.trim());
+  } catch {
+    return fallback.clone();
+  }
+}
+
 function applyParamsToMaterial(mat: Material, p: EditableMaterialParams): void {
-  const alb = Color3.FromHexString(p.albedoHex);
-  const em = Color3.FromHexString(p.emissiveHex);
+  if (!mat) return;
+  const alb = safeColorFromHex(p.albedoHex, Color3.White());
+  const em = safeColorFromHex(p.emissiveHex, Color3.Black());
+  const safeNum = (v: number, fb: number) => (Number.isFinite(v) ? v : fb);
 
   if (mat instanceof PBRMaterial) {
     mat.albedoColor = alb.toLinearSpace();
     mat.emissiveColor = em.toLinearSpace();
-    mat.emissiveIntensity = p.emissiveIntensity;
-    mat.roughness = p.roughness;
-    mat.metallic = p.metallic;
-    mat.specularIntensity = p.specularIntensity;
-    mat.environmentIntensity = p.environmentIntensity;
-    mat.clearCoat.isEnabled = p.clearCoatIntensity > 0.01;
-    mat.clearCoat.intensity = p.clearCoatIntensity;
-    mat.clearCoat.roughness = Math.max(0.02, p.clearCoatRoughness);
+    mat.emissiveIntensity = safeNum(p.emissiveIntensity, 0);
+    mat.roughness = Math.max(0, Math.min(1, safeNum(p.roughness, 0.85)));
+    mat.metallic = Math.max(0, Math.min(1, safeNum(p.metallic, 0)));
+    mat.specularIntensity = Math.max(0, Math.min(2, safeNum(p.specularIntensity, 0.25)));
+    mat.environmentIntensity = Math.max(0, Math.min(3, safeNum(p.environmentIntensity, 0.5)));
+    const ccInt = Math.max(0, Math.min(1, safeNum(p.clearCoatIntensity, 0)));
+    mat.clearCoat.isEnabled = ccInt > 0.01;
+    mat.clearCoat.intensity = ccInt;
+    mat.clearCoat.roughness = Math.max(0.02, Math.min(1, safeNum(p.clearCoatRoughness, 0.15)));
   } else if (mat instanceof StandardMaterial) {
     mat.diffuseColor = alb;
-    mat.emissiveColor = em.scale(p.emissiveIntensity);
+    mat.emissiveColor = em.scale(safeNum(p.emissiveIntensity, 0));
   }
 }
 
@@ -190,9 +204,12 @@ export class SceneMaterialInspector {
 
     const outlineCol = Color3.FromHexString('#ffe14d');
     this.highlightLayer.isEnabled = true;
+    let added = 0;
     for (const m of rec.meshes) {
+      if (added >= 40) break;
       if (m instanceof Mesh && !m.isDisposed() && m.isVisible) {
         this.highlightLayer.addMesh(m, outlineCol);
+        added++;
       }
     }
   }
@@ -206,6 +223,10 @@ export class SceneMaterialInspector {
   }
 
   public indexSceneMeshes(meshes: AbstractMesh[]): void {
+    if (this.highlightLayer) {
+      this.highlightLayer.removeAllMeshes();
+      this.highlightLayer.isEnabled = false;
+    }
     this.records.clear();
     this.meshToId.clear();
     this.cachedCatalog = null;
