@@ -945,6 +945,7 @@ export class WallaceCreekEngine {
 
   public selectSceneMaterial(id: string | null): void {
     this.selectedMaterialId = id;
+    this.materialInspector.setHighlightOutline(id);
     this.pushHudSnapshot(true);
   }
 
@@ -3937,6 +3938,7 @@ export class WallaceCreekEngine {
         const matId = this.materialInspector.getIdForMesh(pick.pickedMesh);
         if (matId) {
           this.selectedMaterialId = matId;
+          this.materialInspector.setHighlightOutline(matId);
           golfAudio.playUiClick(720);
           this.pushHudSnapshot(true);
           return;

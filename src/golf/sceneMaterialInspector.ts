@@ -5,6 +5,7 @@ import {
   PBRMaterial,
   StandardMaterial,
 } from '@babylonjs/core';
+import '@babylonjs/core/Rendering/outlineRenderer';
 
 export interface EditableMaterialParams {
   albedoHex: string;
@@ -159,6 +160,31 @@ function applyParamsToMaterial(mat: Material, p: EditableMaterialParams): void {
 export class SceneMaterialInspector {
   private records = new Map<string, InternalMaterialRecord>();
   private meshToId = new Map<AbstractMesh, string>();
+  private outlinedMeshes: AbstractMesh[] = [];
+
+  public setHighlightOutline(id: string | null): void {
+    // Clear previous selection outline cleanly
+    for (const m of this.outlinedMeshes) {
+      if (!m.isDisposed()) {
+        m.renderOutline = false;
+      }
+    }
+    this.outlinedMeshes = [];
+
+    if (!id) return;
+    const rec = this.records.get(id);
+    if (!rec) return;
+
+    const outlineCol = Color3.FromHexString('#ffe14d');
+    for (const m of rec.meshes) {
+      if (m.isDisposed() || !m.isVisible) continue;
+      const radius = m.getBoundingInfo()?.boundingSphere?.radiusWorld ?? 1.5;
+      m.outlineColor = outlineCol;
+      m.outlineWidth = Math.max(0.03, Math.min(0.16, radius * 0.028));
+      m.renderOutline = true;
+      this.outlinedMeshes.push(m);
+    }
+  }
 
   public indexSceneMeshes(meshes: AbstractMesh[]): void {
     this.records.clear();

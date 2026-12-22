@@ -152,15 +152,17 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   const [copiedJson, setCopiedJson] = useState(false);
   const [savedJson, setSavedJson] = useState(false);
 
-  // Enforce strict rule: 3D scene items are ONLY selectable while Dev Mode is open AND on the Objects tab!
+  // Enforce strict rule: 3D scene items are ONLY selectable & outlined while Dev Mode is open on the OBJ tab!
   useEffect(() => {
     if (!open || tab !== 'obj') {
       if (objectPickMode) onSetObjectPickMode(false);
+      if (selectedMaterialId !== null) onSelectSceneMaterial(null);
     }
-  }, [open, tab, objectPickMode, onSetObjectPickMode]);
+  }, [open, tab, objectPickMode, selectedMaterialId, onSetObjectPickMode, onSelectSceneMaterial]);
 
   const handleClose = () => {
     if (objectPickMode) onSetObjectPickMode(false);
+    if (selectedMaterialId !== null) onSelectSceneMaterial(null);
     setOpen(false);
   };
 

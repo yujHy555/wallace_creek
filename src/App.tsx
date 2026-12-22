@@ -263,7 +263,9 @@ export function App() {
     >
       <canvas
         ref={canvasRef}
-        className="w-full h-full block outline-none touch-none cursor-grab active:cursor-grabbing"
+        className={`w-full h-full block outline-none touch-none ${
+          snap.objectPickMode ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+        }`}
       />
       <GameHud
         snap={snap}
