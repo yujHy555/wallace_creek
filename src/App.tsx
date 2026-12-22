@@ -3,6 +3,7 @@ import { GameHud } from './components/GameHud';
 import { PGA_TOUR_CLUBS } from './golf/clubs';
 import { WALLACE_CREEK_COURSE } from './golf/courseManifest';
 import { GamepadPollController, type GamepadStatusInfo } from './golf/gamepadController';
+import { DEFAULT_PLAYER_APPEARANCE, type PlayerAppearanceSettings } from './golf/playerCustomizer';
 import type { EditableMaterialParams } from './golf/sceneMaterialInspector';
 import {
   DEFAULT_BANK_MATERIAL,
@@ -77,6 +78,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   roughGrass: { ...DEFAULT_ROUGH_GRASS },
   bankMaterial: { ...DEFAULT_BANK_MATERIAL },
   bunkerSand: { ...DEFAULT_BUNKER_SAND },
+  playerAppearance: { ...DEFAULT_PLAYER_APPEARANCE },
   sceneMaterials: [],
   selectedMaterialId: null,
   objectPickMode: false,
@@ -312,6 +314,9 @@ export function App() {
         onUpdateRoughGrass={(p: Partial<RoughGrassSettings>) => engineRef.current?.updateRoughGrass(p)}
         onUpdateBankMaterial={(p: Partial<BankMaterialSettings>) => engineRef.current?.updateBankMaterial(p)}
         onUpdateBunkerSand={(p: Partial<BunkerSandSettings>) => engineRef.current?.updateBunkerSand(p)}
+        onUpdatePlayerAppearance={(p: Partial<PlayerAppearanceSettings>) =>
+          engineRef.current?.updatePlayerAppearance(p)
+        }
         onSetObjectPickMode={(en: boolean) => engineRef.current?.setObjectPickMode(en)}
         onSelectSceneMaterial={(id: string | null) => engineRef.current?.selectSceneMaterial(id)}
         onUpdateSceneMaterial={(id: string, p: Partial<EditableMaterialParams>) =>

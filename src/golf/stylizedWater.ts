@@ -19,6 +19,7 @@ attribute vec2 uv;
 uniform mat4 world;
 uniform mat4 worldViewProjection;
 uniform float uTime;
+uniform vec3 uCameraPos;
 uniform vec3 uRippleOrigin;
 uniform float uRippleAge;
 
@@ -27,11 +28,16 @@ varying vec2 vUv;
 
 void main() {
   vec4 wp = world * vec4(position, 1.0);
-  // Fine delicate surface undulation so water interacts smoothly along banks without vertical clipping!
-  float wave =
+  // Attenuate vertical vertex displacement smoothly in the far ocean so the infinite horizon stays razor-clean!
+  float distCam = length(uCameraPos.xz - wp.xz);
+  float nearWaveMask = 1.0 - smoothstep(90.0, 260.0, distCam);
+
+  float wave = (
     sin(wp.x * 0.85 + uTime * 1.65) * 0.016 +
     cos(wp.z * 0.78 - uTime * 1.35) * 0.016 +
-    sin((wp.x + wp.z) * 1.4 + uTime * 2.1) * 0.008;
+    sin((wp.x + wp.z) * 1.4 + uTime * 2.1) * 0.008
+  ) * nearWaveMask;
+
   if (uRippleAge >= 0.0 && uRippleAge < 3.6) {
     float distR = length(wp.xz - uRippleOrigin.xz);
     float front = uRippleAge * 2.8;
@@ -56,6 +62,7 @@ uniform vec3 uDeepColor;
 uniform vec3 uFoamColor;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform vec3 uHorizonColor;
 uniform vec3 uRippleOrigin;
 uniform float uRippleAge;
 uniform sampler2D uShoreTex;
@@ -66,7 +73,6 @@ uniform float uHasShoreMap;
 varying vec3 vWorldPos;
 varying vec2 vUv;
 
-// Smooth procedural hash & crisp multi-scale stylized Voronoi water caustics
 vec2 hash22(vec2 p) {
   p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
   return fract(sin(p) * 43758.5453);
@@ -113,72 +119,99 @@ float voronoiCaustics(vec2 x, float time) {
 }
 
 void main() {
-  // === 1. FINE, INTRICATE MULTI-SCALE STYLIZED CREEK TEXTURE (2.6x finer & richer detail!) ===
-  vec2 flowUv1 = vWorldPos.xz * 0.58 + vec2(uTime * 0.26, uTime * 0.44);
-  vec2 flowUv2 = vWorldPos.xz * 0.96 + vec2(-uTime * 0.22, uTime * 0.34);
-  vec2 microUv = vWorldPos.xz * 1.95 + vec2(uTime * 0.32, -uTime * 0.28);
+  float camDist = length(uCameraPos - vWorldPos);
+  vec3 viewDir = normalize(uCameraPos - vWorldPos);
 
-  float cell1 = voronoiCaustics(flowUv1, uTime * 1.05);
-  float cell2 = voronoiCaustics(flowUv2, uTime * 0.92);
-  float microWave = valueNoise(microUv) * 0.6 + valueNoise(microUv * 2.1 - uTime * 0.5) * 0.4;
+  // === NEXT-GEN DISTANCE-ADAPTIVE LOD: Full detailed creek caustics near course, zero-alias serene sea to infinity! ===
+  float nearDetailLod = 1.0 - smoothstep(95.0, 250.0, camDist);
 
-  // Fine bright stylized web caustics + delicate secondary aquatic mesh + micro-shimmer
-  float causticLine = 1.0 - smoothstep(0.018, 0.115, cell1);
-  float fineCaustic = 1.0 - smoothstep(0.015, 0.105, cell2);
-  float softRibbon = 1.0 - smoothstep(0.03, 0.22, cell2);
+  // Check if fragment lies inside the baked playable creek shoreline map
+  vec2 shoreRel = (vWorldPos.xz - uShoreMinXZ) / max(vec2(1.0), uShoreSizeXZ);
+  bool insideShoreBounds =
+    uHasShoreMap > 0.5 &&
+    shoreRel.x > 0.005 && shoreRel.x < 0.995 &&
+    shoreRel.y > 0.005 && shoreRel.y < 0.995;
 
-  // === 2. SHORELINE & BANK INTERACTION (Depth gradient + animated lapping white edge foam!) ===
-  float shoreDist01 = 1.0; // 0 = touching bank/rock, 1 = open deep water
-  float depth01 = 0.85;    // 0 = shallow bank edge, 1 = deep channel
-  if (uHasShoreMap > 0.5) {
-    vec2 sUv = clamp((vWorldPos.xz - uShoreMinXZ) / max(vec2(1.0), uShoreSizeXZ), vec2(0.002), vec2(0.998));
-    vec4 shoreSample = texture2D(uShoreTex, sUv);
+  float shoreDist01 = 1.0;
+  float depth01 = 0.92;
+  if (insideShoreBounds) {
+    vec4 shoreSample = texture2D(uShoreTex, shoreRel);
     depth01 = shoreSample.r;
     shoreDist01 = shoreSample.g;
   }
 
-  // Flowing turquoise shallows near creek banks transitioning smoothly into rich alpine sapphire center!
-  float band = 0.5 + 0.5 * sin(vWorldPos.x * 0.34 + vWorldPos.z * 0.42 + uTime * 1.15);
-  float shallowMix = clamp((1.0 - depth01) * 0.72 + (1.0 - shoreDist01) * 0.38, 0.0, 1.0);
-  vec3 channelCol = mix(uDeepColor, uShallowColor, 0.32 + 0.22 * band + 0.22 * softRibbon + 0.14 * microWave);
-  vec3 edgeTurquoise = vec3(0.36, 0.89, 0.96);
-  vec3 baseWater = mix(channelCol, edgeTurquoise, shallowMix * 0.68);
+  // Evaluate crisp fine Voronoi caustics ONLY within the near/mid LOD radius (huge mobile & desktop GPU win!)
+  float causticLine = 0.0;
+  float fineCaustic = 0.0;
+  float softRibbon = 0.0;
+  float microWave = 0.5;
+  if (nearDetailLod > 0.01) {
+    vec2 flowUv1 = vWorldPos.xz * 0.58 + vec2(uTime * 0.26, uTime * 0.44);
+    vec2 flowUv2 = vWorldPos.xz * 0.96 + vec2(-uTime * 0.22, uTime * 0.34);
+    vec2 microUv = vWorldPos.xz * 1.95 + vec2(uTime * 0.32, -uTime * 0.28);
 
-  // View-dependent Fresnel sky reflection + crisp animated micro-normals
-  vec3 viewDir = normalize(uCameraPos - vWorldPos);
-  vec3 nrm = normalize(vec3(
-    sin(vWorldPos.x * 1.35 + uTime * 2.2) * 0.065 + (cell1 - 0.28) * 0.11 + (microWave - 0.5) * 0.12,
-    1.0,
-    cos(vWorldPos.z * 1.28 - uTime * 1.9) * 0.065 + (cell2 - 0.28) * 0.11 + (microWave - 0.5) * 0.12
-  ));
-  float fresnel = pow(1.0 - max(dot(viewDir, nrm), 0.0), 3.2);
-  vec3 skyTint = vec3(0.72, 0.94, 1.0);
-  vec3 col = mix(baseWater, skyTint, fresnel * 0.32);
+    float cell1 = voronoiCaustics(flowUv1, uTime * 1.05);
+    float cell2 = voronoiCaustics(flowUv2, uTime * 0.92);
+    microWave = valueNoise(microUv) * 0.6 + valueNoise(microUv * 2.1 - uTime * 0.5) * 0.4;
 
-  // Layer fine crisp caustics (brighter in shallow water near banks, subtle in deep creek!)
-  float causticVis = 0.30 + 0.26 * shallowMix;
-  col = mix(col, uFoamColor, causticLine * causticVis + fineCaustic * 0.18 + microWave * 0.06);
-
-  // === 3. CRISP ANIMATED WHITE SHORELINE FOAM LAPPING AGAINST EVERY BANK & BOULDER ===
-  if (uHasShoreMap > 0.5) {
-    float foamNoise = valueNoise(vWorldPos.xz * 1.45 + vec2(uTime * 0.35, -uTime * 0.25));
-    float foamNoiseFine = valueNoise(vWorldPos.xz * 3.6 - vec2(uTime * 0.55, uTime * 0.42));
-    float organicEdge = (foamNoise - 0.5) * 0.12 + (foamNoiseFine - 0.5) * 0.06;
-
-    // 3a. Solid bright white contact foam hugging the exact bank / island / boulder waterline!
-    float contactBand = 1.0 - smoothstep(0.03, 0.21, shoreDist01 + organicEdge);
-    // 3b. Animated rhythmic lapping white foam wave surging gently toward the bank!
-    float lapPhase = fract(shoreDist01 * 2.6 + uTime * 0.38 + foamNoise * 0.35);
-    float lapRibbon = (1.0 - smoothstep(0.0, 0.14, abs(lapPhase - 0.45))) * (1.0 - smoothstep(0.14, 0.56, shoreDist01));
-    // 3c. Crisp frothy bubble breakup along the trailing foam line
-    float frothMask = smoothstep(0.32, 0.68, foamNoiseFine + (1.0 - shoreDist01) * 0.55);
-    float totalShoreFoam = clamp(contactBand * 0.96 + lapRibbon * frothMask * 0.78, 0.0, 1.0);
-
-    vec3 pureShoreWhite = vec3(0.95, 0.99, 1.0);
-    col = mix(col, pureShoreWhite, totalShoreFoam * 0.92);
+    causticLine = (1.0 - smoothstep(0.018, 0.115, cell1)) * nearDetailLod;
+    fineCaustic = (1.0 - smoothstep(0.015, 0.105, cell2)) * nearDetailLod;
+    softRibbon = (1.0 - smoothstep(0.03, 0.22, cell2)) * nearDetailLod;
   }
 
-  // === 4. EXPANDING CONCENTRIC BALL-IN-WATER SPLASH RIPPLE RINGS ===
+  // Distant serene alpine ocean wave swells stretching smoothly toward infinity (zero aliasing!)
+  float farSwell =
+    0.5 +
+    0.28 * sin(vWorldPos.x * 0.08 + vWorldPos.z * 0.14 + uTime * 0.85) +
+    0.22 * cos(vWorldPos.x * 0.15 - vWorldPos.z * 0.09 + uTime * 0.62);
+  float oceanMix = smoothstep(130.0, 340.0, camDist);
+
+  // Near turquoise-sapphire alpine creek -> serene misty alpine sea at infinity matching reference!
+  float band = 0.5 + 0.5 * sin(vWorldPos.x * 0.34 + vWorldPos.z * 0.42 + uTime * 1.15);
+  float shallowMix = clamp((1.0 - depth01) * 0.72 + (1.0 - shoreDist01) * 0.38, 0.0, 1.0);
+  vec3 channelCol = mix(uDeepColor, uShallowColor, 0.30 + 0.20 * band + 0.22 * softRibbon + 0.12 * microWave);
+  vec3 edgeTurquoise = vec3(0.36, 0.86, 0.94);
+  vec3 creekWater = mix(channelCol, edgeTurquoise, shallowMix * 0.66);
+
+  vec3 distantSeaBase = mix(vec3(0.42, 0.63, 0.75), vec3(0.64, 0.79, 0.87), 0.35 + 0.45 * farSwell);
+  vec3 baseWater = mix(creekWater, distantSeaBase, oceanMix);
+
+  // Adaptive surface normal (intricate ripples near creek, wide calm sea swells in distance!)
+  vec3 nrm = normalize(vec3(
+    (sin(vWorldPos.x * 1.35 + uTime * 2.2) * 0.06 + (microWave - 0.5) * 0.14) * nearDetailLod +
+      (farSwell - 0.5) * 0.06,
+    1.0,
+    (cos(vWorldPos.z * 1.28 - uTime * 1.9) * 0.06 + (microWave - 0.5) * 0.14) * nearDetailLod +
+      cos(vWorldPos.z * 0.12 + uTime * 0.7) * 0.04
+  ));
+
+  float fresnel = pow(1.0 - max(dot(viewDir, nrm), 0.0), 3.0);
+  vec3 skyReflectTint = mix(vec3(0.75, 0.93, 1.0), uHorizonColor, 0.45 + 0.45 * oceanMix);
+  vec3 col = mix(baseWater, skyReflectTint, clamp(fresnel * (0.34 + 0.34 * oceanMix), 0.0, 0.72));
+
+  // Fine stylized caustics in the creek (fades cleanly before distant sea!)
+  float causticVis = 0.28 + 0.26 * shallowMix;
+  col = mix(col, uFoamColor, causticLine * causticVis + fineCaustic * 0.16);
+
+  // === CRISP STYLIZED WHITE SHORELINE RIBBON HUGGING CLOSELY ALONG EVERY BANK, ISLAND & BOULDER ===
+  if (insideShoreBounds && shoreDist01 < 0.92) {
+    float foamNoise = valueNoise(vWorldPos.xz * 1.65 + vec2(uTime * 0.32, -uTime * 0.22));
+    float foamNoiseFine = valueNoise(vWorldPos.xz * 3.8 - vec2(uTime * 0.48, uTime * 0.38));
+    float gentleWobble = (foamNoise - 0.5) * 0.055 + (foamNoiseFine - 0.5) * 0.028;
+    float sEdge = shoreDist01 + gentleWobble;
+
+    // 1. Crisp continuous bright-white bank waterline closely tracing every shoreline contour!
+    float primaryLine = 1.0 - smoothstep(0.05, 0.145, sEdge);
+    // 2. Delicate animated secondary parallel white water line pulsing gently just offshore!
+    float pulseOffset = 0.27 + sin(uTime * 1.9 + foamNoise * 4.2) * 0.045;
+    float secondaryLine = (1.0 - smoothstep(0.018, 0.055, abs(sEdge - pulseOffset))) * (0.55 + 0.45 * foamNoiseFine);
+    // 3. Soft frothy glow kiss right between bank & primary waterline
+    float totalShoreWhite = clamp(primaryLine * 0.98 + secondaryLine * 0.72, 0.0, 1.0);
+
+    col = mix(col, vec3(0.98, 0.995, 1.0), totalShoreWhite * 0.96);
+  }
+
+  // === EXPANDING CONCENTRIC BALL-IN-WATER SPLASH RIPPLE RINGS ===
   if (uRippleAge >= 0.0 && uRippleAge < 3.8) {
     float rDist = length(vWorldPos.xz - uRippleOrigin.xz);
     float fade = 1.0 - smoothstep(0.4, 3.8, uRippleAge);
@@ -190,17 +223,22 @@ void main() {
     col = mix(col, vec3(0.97, 1.0, 1.0), rippleFoam * 0.94);
   }
 
-  // Crisp animated sun micro-sparkle highlights
+  // Crisp animated sunlit water glints (softer broad shimmer across the infinite sea!)
   vec3 sunL = normalize(-uSunDir);
   vec3 halfVec = normalize(sunL + viewDir);
-  float spec = pow(max(dot(nrm, halfVec), 0.0), 110.0);
-  float sparkle = smoothstep(0.32, 0.70, spec) * 0.82;
-  col += vec3(1.0, 0.99, 0.92) * sparkle;
+  float spec = pow(max(dot(nrm, halfVec), 0.0), mix(110.0, 42.0, oceanMix));
+  float sparkle = smoothstep(0.32, 0.72, spec) * (0.78 - 0.35 * oceanMix);
+  col += vec3(1.0, 0.98, 0.90) * sparkle;
 
-  // Match scene exponential alpine horizon fog cleanly
-  float dist = length(uCameraPos - vWorldPos);
-  float fogFactor = clamp(exp(-pow(dist * uFogDensity, 2.0)), 0.0, 1.0);
-  col = mix(uFogColor, col, fogFactor);
+  // === SEAMLESS INFINITE HORIZON ATMOSPHERIC BLEND (Zero visible plane cutoff anywhere!) ===
+  float horizonFade = smoothstep(260.0, 1080.0, camDist);
+  col = mix(col, uHorizonColor, clamp(horizonFade * 0.96, 0.0, 0.98));
+
+  // Optional Dev Zone exponential alpine fog
+  if (uFogDensity > 0.0001) {
+    float fogFactor = clamp(exp(-pow(camDist * uFogDensity, 2.0)), 0.0, 1.0);
+    col = mix(uFogColor, col, fogFactor);
+  }
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -218,12 +256,19 @@ export interface StylizedWaterRig {
   mesh: Mesh;
   setShoreMap: (cfg: WaterShoreMapConfig) => void;
   triggerSplash: (worldPos: Vector3) => void;
-  update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3, fogColor?: Color3, fogDensity?: number) => void;
+  update: (
+    timeSec: number,
+    sunDir: Vector3,
+    cameraPos: Vector3,
+    fogColor?: Color3,
+    fogDensity?: number,
+    horizonColor?: Color3,
+  ) => void;
   dispose: () => void;
 }
 
 /**
- * Computes a fast GPU shore-depth & Euclidean bank-distance map across the creek bounds
+ * Computes a fast GPU shore-depth & Euclidean bank-distance map across the playable creek bounds
  * so animated white foam hugs EVERY bank curve, island edge, and river boulder with zero runtime raycasts!
  */
 export function bakeWaterShoreMap(
@@ -294,8 +339,8 @@ export function bakeWaterShoreMap(
     }
   }
 
-  // Pack into smooth bilinear RGBA texture: R = depth01, G = shoreDist01 (0 at bank .. 1 at 3.8m offshore)
-  const maxFoamBandM = 3.8;
+  // Pack into smooth bilinear RGBA texture: R = depth01, G = shoreDist01 (0 at bank .. 1 at 2.6m offshore for tight crisp waterline!)
+  const maxFoamBandM = 2.6;
   const rgba = new Uint8Array(N * N * 4);
   for (let i = 0; i < N * N; i++) {
     const d01 = Math.max(0, Math.min(1, depthNorm[i]));
@@ -325,9 +370,9 @@ export function bakeWaterShoreMap(
 export function createStylizedWater(
   scene: Scene,
   center: Vector3,
-  width: number,
-  depth: number,
-  subdivisions = 44,
+  width = 2400,
+  depth = 2400,
+  subdivisions = 40,
 ): StylizedWaterRig {
   Effect.ShadersStore['wallaceWaterVertexShader'] = WATER_VERTEX_SHADER;
   Effect.ShadersStore['wallaceWaterFragmentShader'] = WATER_FRAGMENT_SHADER;
@@ -341,7 +386,6 @@ export function createStylizedWater(
   mesh.isPickable = false;
   mesh.receiveShadows = false;
 
-  // Safe 1x1 fallback shore texture until baked shore map is attached
   const fallbackTex = RawTexture.CreateRGBATexture(
     new Uint8Array([220, 255, 0, 255]),
     1,
@@ -370,6 +414,7 @@ export function createStylizedWater(
         'uFoamColor',
         'uFogColor',
         'uFogDensity',
+        'uHorizonColor',
         'uRippleOrigin',
         'uRippleAge',
         'uShoreMinXZ',
@@ -380,19 +425,20 @@ export function createStylizedWater(
     },
   );
   mat.backFaceCulling = false;
-  mat.setColor3('uShallowColor', Color3.FromHexString('#34c6f2'));
-  mat.setColor3('uDeepColor', Color3.FromHexString('#0d76b8'));
-  mat.setColor3('uFoamColor', Color3.FromHexString('#e4fcff'));
-  mat.setColor3('uFogColor', Color3.FromHexString('#8bd3fa'));
-  mat.setFloat('uFogDensity', 0.00095);
+  mat.setColor3('uShallowColor', Color3.FromHexString('#34bee8'));
+  mat.setColor3('uDeepColor', Color3.FromHexString('#1273ad'));
+  mat.setColor3('uFoamColor', Color3.FromHexString('#e8fcff'));
+  mat.setColor3('uFogColor', Color3.FromHexString('#d6e5f0'));
+  mat.setColor3('uHorizonColor', Color3.FromHexString('#dce7ef'));
+  mat.setFloat('uFogDensity', 0);
   mat.setFloat('uTime', 0);
   mat.setVector3('uSunDir', new Vector3(0, -1, 0));
   mat.setVector3('uCameraPos', Vector3.Zero());
   mat.setVector3('uRippleOrigin', Vector3.Zero());
   mat.setFloat('uRippleAge', -1);
   mat.setTexture('uShoreTex', fallbackTex);
-  mat.setVector2('uShoreMinXZ', new Vector2(center.x - width * 0.5, center.z - depth * 0.5));
-  mat.setVector2('uShoreSizeXZ', new Vector2(width, depth));
+  mat.setVector2('uShoreMinXZ', new Vector2(center.x - 100, center.z - 120));
+  mat.setVector2('uShoreSizeXZ', new Vector2(200, 240));
   mat.setFloat('uHasShoreMap', 0);
 
   mesh.material = mat;
@@ -442,13 +488,21 @@ export function createStylizedWater(
         droplets[i].mesh.isVisible = true;
       }
     },
-    update: (timeSec: number, sunDir: Vector3, cameraPos: Vector3, fogColor?: Color3, fogDensity?: number) => {
+    update: (
+      timeSec: number,
+      sunDir: Vector3,
+      cameraPos: Vector3,
+      fogColor?: Color3,
+      fogDensity?: number,
+      horizonColor?: Color3,
+    ) => {
       lastTimeSec = timeSec;
       mat.setFloat('uTime', timeSec);
       mat.setVector3('uSunDir', sunDir);
       mat.setVector3('uCameraPos', cameraPos);
       if (fogColor) mat.setColor3('uFogColor', fogColor);
       if (fogDensity !== undefined) mat.setFloat('uFogDensity', fogDensity);
+      if (horizonColor) mat.setColor3('uHorizonColor', horizonColor);
 
       const age = timeSec - splashStartTime;
       if (age >= 0 && age < 3.9) {

@@ -29,6 +29,7 @@ import {
   SceneLoader,
   ShaderMaterial,
   ShadowGenerator,
+  SSAO2RenderingPipeline,
   StandardMaterial,
   Texture,
   TransformNode,
@@ -37,6 +38,13 @@ import {
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
+import { ContactShadowSystem } from './contactShadows';
+import {
+  createPlayerCustomizer,
+  DEFAULT_PLAYER_APPEARANCE,
+  type PlayerAppearanceSettings,
+  type PlayerCustomizerRig,
+} from './playerCustomizer';
 import {
   classifyMaterialToSurface,
   SURFACE_PHYSICS,
@@ -153,18 +161,18 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPresetConfig[] = [
   {
     id: 'puresky_2k',
     label: 'Midday PureSky (2K)',
-    clockLabel: '12:30',
+    clockLabel: '10:30',
     hdrUrl: '/assets/hdri/wallace_puresky_2k.hdr',
-    fogHex: '#c2d8ea',
+    fogHex: '#dbe8f2',
     settings: {
       hdriPreset: 'puresky_2k',
-      timeOfDayHour: 12.5,
-      sunAzimuthDeg: 172,
-      sunElevationDeg: 40,
-      sunIntensity: 2.45,
-      hdriIntensity: 0.72,
-      exposure: 0.96,
-      fogDensity: 0.0038,
+      timeOfDayHour: 10.5,
+      sunAzimuthDeg: 126,
+      sunElevationDeg: 27,
+      sunIntensity: 2.55,
+      hdriIntensity: 0.68,
+      exposure: 1.0,
+      fogDensity: 0.0034,
       skyCloudScale: 0.62,
     },
   },
@@ -380,6 +388,7 @@ export interface GameHudSnapshot {
   roughGrass: RoughGrassSettings;
   bankMaterial: BankMaterialSettings;
   bunkerSand: BunkerSandSettings;
+  playerAppearance: PlayerAppearanceSettings;
   sceneMaterials: SceneMaterialItem[];
   selectedMaterialId: string | null;
   objectPickMode: boolean;
@@ -441,6 +450,7 @@ export class WallaceCreekEngine {
   private skyDomeMat: ShaderMaterial | null = null;
   private skyDriftRad = 0;
   private pipeline: DefaultRenderingPipeline | null = null;
+  private ssaoPipeline: SSAO2RenderingPipeline | null = null;
   private pixelArtPostProcess: PostProcess | null = null;
   private sunFlareEmitter: PointLight | null = null;
   private sunCoronaMesh: Mesh | null = null;
@@ -464,6 +474,8 @@ export class WallaceCreekEngine {
   private roughGrass: RoughGrassSettings = { ...DEFAULT_ROUGH_GRASS };
   private bankMaterial: BankMaterialSettings = { ...DEFAULT_BANK_MATERIAL };
   private bunkerSand: BunkerSandSettings = { ...DEFAULT_BUNKER_SAND };
+  private playerAppearance: PlayerAppearanceSettings = { ...DEFAULT_PLAYER_APPEARANCE };
+  private playerCustomizer: PlayerCustomizerRig | null = null;
   private materialInspector = new SceneMaterialInspector();
   private selectedMaterialId: string | null = null;
   private objectPickMode = false;
@@ -501,11 +513,14 @@ export class WallaceCreekEngine {
   private heightArrowRoot: TransformNode;
   private heightArrowPivot: TransformNode;
   private heightArrowMat!: PBRMaterial;
+  private glowArrowShaderMat: ShaderMaterial | null = null;
+  private compassGlowTex: DynamicTexture | null = null;
   private tracerMesh: Mesh | null = null;
   private tracerMat: StandardMaterial;
   private tracerPoints: Vector3[] = [];
   private greenGrid: GreenBreakGrid;
   private turfImpactFx: TurfImpactFxSystem;
+  private contactShadows!: ContactShadowSystem;
   private stylizedWater: StylizedWaterRig | null = null;
   private waterLevelY = -16.65;
   private hasWaterPlane = false;
@@ -647,16 +662,17 @@ export class WallaceCreekEngine {
     this.heightArrowPivot.parent = this.heightArrowRoot;
     this.buildAaaAimAndHeightArrows();
 
-    // Arcade glowing shot tracer material (sleek bright beam narrower than the golf ball!)
+    // Warm luminous golden-cream glowing arcade shot tracer matching reference!
     this.tracerMat = new StandardMaterial('shotTracerMat', this.scene);
-    this.tracerMat.emissiveColor = new Color3(0.35, 0.98, 1.0);
-    this.tracerMat.diffuseColor = Color3.Black();
+    this.tracerMat.emissiveColor = Color3.FromHexString('#ffe07a');
+    this.tracerMat.diffuseColor = Color3.FromHexString('#fff4c4');
     this.tracerMat.disableLighting = true;
     this.tracerMat.backFaceCulling = false;
-    this.tracerMat.alpha = 0.94;
+    this.tracerMat.alpha = 0.88;
 
     this.greenGrid = new GreenBreakGrid(this.scene);
     this.turfImpactFx = new TurfImpactFxSystem(this.scene);
+    this.contactShadows = new ContactShadowSystem(this.scene);
 
     this.bindInputEvents();
 
@@ -707,23 +723,25 @@ export class WallaceCreekEngine {
     this.sunLight.shadowMaxZ = 220;
 
     this.hemiLight = new HemisphericLight('skyFill', new Vector3(0, 1, 0), this.scene);
-    this.hemiLight.diffuse = new Color3(0.74, 0.88, 1.0);
-    this.hemiLight.groundColor = new Color3(0.22, 0.31, 0.14);
-    this.hemiLight.intensity = 0.24;
+    this.hemiLight.diffuse = new Color3(0.76, 0.89, 1.0);
+    this.hemiLight.groundColor = new Color3(0.24, 0.3, 0.14);
+    this.hemiLight.intensity = 0.28;
 
     try {
-      // Adaptive AAA Cascaded PCF shadows: crisp 2048px 3-cascade on desktop, super-fast 1024px 2-cascade on mobile!
+      // AAA Contact-Focused Cascaded PCF Shadows:
+      // High lambda (0.72) packs Cascade 0 tightly around the golfer, tee box & nearby props for razor-sharp contact shadows,
+      // while tighter bias (0.00055 / 0.012) eliminates Peter-Panning so shoes, logs, trees & rocks sit firmly grounded!
       const csm = new CascadedShadowGenerator(this.isMobile ? 1024 : 2048, this.sunLight);
       csm.numCascades = this.isMobile ? 2 : 3;
-      csm.shadowMaxZ = this.isMobile ? 140 : 165;
-      csm.lambda = 0.56;
-      csm.cascadeBlendPercentage = 0.14;
+      csm.shadowMaxZ = this.isMobile ? 135 : 160;
+      csm.lambda = this.isMobile ? 0.68 : 0.72;
+      csm.cascadeBlendPercentage = 0.12;
       csm.stabilizeCascades = true;
       csm.autoCalcDepthBounds = true;
       csm.depthClamp = true;
-      csm.bias = 0.0014;
-      csm.normalBias = 0.025;
-      csm.darkness = 0.24;
+      csm.bias = 0.00055;
+      csm.normalBias = 0.012;
+      csm.darkness = 0.18;
       csm.usePercentageCloserFiltering = true;
       csm.filteringQuality = this.isMobile ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_HIGH;
       this.shadowGen = csm;
@@ -734,7 +752,33 @@ export class WallaceCreekEngine {
     // Load crisp 2K PureSky HDRI dome + IBL reflections, tracking full GPU readiness before reveal!
     this.loadHdriPreset(this.lighting.hdriPreset);
 
-    // Neutral hue-preserving tone mapping (keeps Blender's exact bright sunny lime-yellow greens instead of ACES olive!)
+    // Real-Time Screen-Space Ambient Occlusion (SSAO2) on desktop for gorgeous soft crevice shading
+    // across pine tiers, rocks, HOLE 7 sign, mountain facets & golfer (skipped on mobile for 90+ FPS!)
+    if (!this.isMobile) {
+      try {
+        const ssao = new SSAO2RenderingPipeline(
+          'wallaceSsao2',
+          this.scene,
+          { ssaoRatio: 0.5, blurRatio: 0.5 },
+          [this.camera],
+          false,
+        );
+        ssao.radius = 1.45;
+        ssao.totalStrength = 1.08;
+        ssao.samples = 12;
+        ssao.maxZ = 210;
+        ssao.minZAspect = 0.45;
+        ssao.expensiveBlur = false;
+        ssao.bilateralSamples = 6;
+        ssao.bilateralSoften = 0.2;
+        ssao.bilateralTolerance = 1.0;
+        this.ssaoPipeline = ssao;
+      } catch {
+        this.ssaoPipeline = null;
+      }
+    }
+
+    // Warm, balanced neutral PBR tone mapping matching the sunlit alpine reference!
     try {
       const pipe = new DefaultRenderingPipeline('wallacePipe', true, this.scene, [this.camera]);
       pipe.fxaaEnabled = !this.isMobile;
@@ -742,10 +786,10 @@ export class WallaceCreekEngine {
       pipe.imageProcessing.toneMappingEnabled = true;
       pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_KHR_PBR_NEUTRAL;
       pipe.imageProcessing.exposure = this.lighting.exposure;
-      pipe.imageProcessing.contrast = 1.06;
+      pipe.imageProcessing.contrast = 1.08;
       pipe.imageProcessing.colorCurvesEnabled = true;
       if (pipe.imageProcessing.colorCurves) {
-        pipe.imageProcessing.colorCurves.globalSaturation = 6;
+        pipe.imageProcessing.colorCurves.globalSaturation = 2;
       }
       // All post-processing effects start OFF by default — controllable live in Dev Zone!
       pipe.bloomEnabled = false;
@@ -932,6 +976,12 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  public updatePlayerAppearance(partial: Partial<PlayerAppearanceSettings>): void {
+    this.playerAppearance = { ...this.playerAppearance, ...partial };
+    this.playerCustomizer?.update(this.playerAppearance);
+    this.pushHudSnapshot(true);
+  }
+
   public updateCameraSettings(partial: Partial<CameraSettings>): void {
     this.cameraSettings = { ...this.cameraSettings, ...partial };
     this.updateAdaptiveCameraFov();
@@ -970,6 +1020,7 @@ export class WallaceCreekEngine {
       roughGrass: this.roughGrass,
       bankMaterial: this.bankMaterial,
       bunkerSand: this.bunkerSand,
+      playerAppearance: this.playerAppearance,
     });
   }
 
@@ -1190,132 +1241,191 @@ export class WallaceCreekEngine {
   }
 
   /**
-   * Builds clean, simple, straight-ahead 3D Aim Direction & 1:1 Launch Height arrows with crisp glossy PBR.
-   * Both arrows point 100% straight forward along aimDirXZ; the Height Arrow has ZERO curve bend so its
-   * pitch matches computeActualLaunchDeg() 1:1 truthfully (e.g. high Lob Wedge ~51° vs flat Driver ~11°)!
+   * Builds the reference-matched Golden Glowing 4-Point Compass Ring (parented around ball/player)
+   * AND the Luminous Translucent Golden-Amber Aim/Loft Arrow with glowing cream-gold edges!
    */
   private buildAaaAimAndHeightArrows(): void {
+    // 1. Crisp Emissive Golden Compass Material (rich warm sunlit gold ring + 4 cardinal ticks!)
     this.directionArrowMat = new PBRMaterial('aaaDirArrowMat', this.scene);
-    this.directionArrowMat.albedoColor = Color3.FromHexString('#52f227');
-    this.directionArrowMat.emissiveColor = Color3.FromHexString('#1e7a0d');
-    this.directionArrowMat.metallic = 0.08;
-    this.directionArrowMat.roughness = 0.22;
-    this.directionArrowMat.clearCoat.isEnabled = true;
-    this.directionArrowMat.clearCoat.intensity = 0.85;
-    this.directionArrowMat.clearCoat.roughness = 0.12;
+    this.directionArrowMat.albedoColor = Color3.FromHexString('#ffd652');
+    this.directionArrowMat.emissiveColor = Color3.FromHexString('#ffb824');
+    this.directionArrowMat.emissiveIntensity = 1.1;
+    this.directionArrowMat.metallic = 0.05;
+    this.directionArrowMat.roughness = 0.28;
 
-    const rimMat = new PBRMaterial('aaaArrowRimMat', this.scene);
-    rimMat.albedoColor = Color3.FromHexString('#f4faff');
-    rimMat.emissiveColor = Color3.FromHexString('#294978');
-    rimMat.metallic = 0.35;
-    rimMat.roughness = 0.18;
-    rimMat.clearCoat.isEnabled = true;
-    rimMat.clearCoat.intensity = 0.9;
+    // 2. Soft Warm Radial Golden Ground Halo beneath the compass ring
+    const haloTex = new DynamicTexture('wallaceCompassHaloTex', 256, this.scene, true);
+    const hCtx = haloTex.getContext();
+    hCtx.clearRect(0, 0, 256, 256);
+    const rGrad = hCtx.createRadialGradient(128, 128, 42, 128, 128, 126);
+    rGrad.addColorStop(0.0, 'rgba(255, 224, 110, 0.08)');
+    rGrad.addColorStop(0.55, 'rgba(255, 220, 102, 0.28)');
+    rGrad.addColorStop(0.76, 'rgba(255, 232, 138, 0.36)');
+    rGrad.addColorStop(0.92, 'rgba(255, 210, 82, 0.12)');
+    rGrad.addColorStop(1.0, 'rgba(255, 210, 82, 0.0)');
+    hCtx.fillStyle = rGrad;
+    hCtx.fillRect(0, 0, 256, 256);
+    haloTex.hasAlpha = true;
+    haloTex.update();
+    this.compassGlowTex = haloTex;
 
-    const darkBaseMat = new PBRMaterial('aaaArrowDarkBaseMat', this.scene);
-    darkBaseMat.albedoColor = Color3.FromHexString('#132854');
-    darkBaseMat.metallic = 0.15;
-    darkBaseMat.roughness = 0.35;
+    const haloMat = new StandardMaterial('aaaCompassHaloMat', this.scene);
+    haloMat.diffuseTexture = haloTex;
+    haloMat.opacityTexture = haloTex;
+    haloMat.useAlphaFromDiffuseTexture = true;
+    haloMat.emissiveColor = Color3.FromHexString('#ffd860');
+    haloMat.diffuseColor = Color3.Black();
+    haloMat.specularColor = Color3.Black();
+    haloMat.disableLighting = true;
+    haloMat.disableDepthWrite = true;
+    haloMat.alphaMode = Engine.ALPHA_ADD;
+    haloMat.alpha = 0.72;
+    haloMat.zOffset = -1.5;
 
     const registerArrowMesh = (m: Mesh) => {
       m.isPickable = false;
-      m.receiveShadows = true;
+      m.receiveShadows = false;
     };
 
-    // Subtle Ball Compass Ring around ball (toggled cleanly by Ball Grid)
-    const ballRing = MeshBuilder.CreateTorus(
-      'aaaAimCompassRing',
-      { diameter: 0.64, thickness: 0.036, tessellation: 28 },
+    const compassHalo = MeshBuilder.CreateGround(
+      'aaaCompassGlowDisc',
+      { width: 2.05, height: 2.05, subdivisions: 1 },
       this.scene,
     );
-    ballRing.position.set(0, 0.05, 0);
-    ballRing.material = rimMat;
+    compassHalo.position.set(0, 0.032, 0);
+    compassHalo.material = haloMat;
+    compassHalo.parent = this.directionArrowRoot;
+    registerArrowMesh(compassHalo);
+
+    // Sleek Glowing Golden Compass Ring circling the golf ball (exact reference geometry!)
+    const ballRing = MeshBuilder.CreateTorus(
+      'aaaAimCompassRing',
+      { diameter: 1.48, thickness: 0.055, tessellation: 48 },
+      this.scene,
+    );
+    ballRing.scaling.y = 0.35;
+    ballRing.position.set(0, 0.045, 0);
+    ballRing.material = this.directionArrowMat;
     ballRing.parent = this.directionArrowRoot;
     this.ballCompassRing = ballRing;
     registerArrowMesh(ballRing);
 
-    // === 1. SIMPLE STRAIGHT-AHEAD 3D DIRECTION ARROW (pointing dead straight along +Z!) ===
+    // 4 Crisp Cardinal Compass Pointer Triangles (N = larger hero aim pointer, E/S/W = sleek compass ticks!)
     this.directionChevrons = [];
-    const shaft = MeshBuilder.CreateBox(
-      'aaaDirShaftSimple',
-      { width: 0.17, height: 0.06, depth: 2.35 },
-      this.scene,
-    );
-    shaft.position.set(0, 0.09, 1.55);
-    shaft.material = this.directionArrowMat;
-    shaft.parent = this.directionArrowRoot;
-    registerArrowMesh(shaft);
-
-    const shaftOutline = MeshBuilder.CreateBox(
-      'aaaDirShaftBase',
-      { width: 0.23, height: 0.04, depth: 2.42 },
-      this.scene,
-    );
-    shaftOutline.position.set(0, 0.055, 1.55);
-    shaftOutline.material = darkBaseMat;
-    shaftOutline.parent = this.directionArrowRoot;
-    registerArrowMesh(shaftOutline);
-
-    // Clean flat straight-ahead triangle arrowhead (pointed strictly along +Z!)
-    const headTri = MeshBuilder.CreateCylinder(
-      'aaaDirHeadSimple',
-      { height: 0.78, diameterTop: 0.01, diameterBottom: 0.64, tessellation: 3 },
-      this.scene,
-    );
-    headTri.rotation.x = Math.PI / 2;
-    headTri.scaling.set(1.0, 1.0, 0.22);
-    headTri.position.set(0, 0.09, 3.08);
-    headTri.material = this.directionArrowMat;
-    headTri.parent = this.directionArrowRoot;
-    registerArrowMesh(headTri);
-
-    const headTriBase = MeshBuilder.CreateCylinder(
-      'aaaDirHeadSimpleBase',
-      { height: 0.86, diameterTop: 0.02, diameterBottom: 0.74, tessellation: 3 },
-      this.scene,
-    );
-    headTriBase.rotation.x = Math.PI / 2;
-    headTriBase.scaling.set(1.0, 1.0, 0.16);
-    headTriBase.position.set(0, 0.055, 3.06);
-    headTriBase.material = darkBaseMat;
-    headTriBase.parent = this.directionArrowRoot;
-    registerArrowMesh(headTriBase);
+    const cardinals = [
+      { angle: 0, dist: 0.87, len: 0.32, width: 0.28 },
+      { angle: Math.PI / 2, dist: 0.82, len: 0.21, width: 0.2 },
+      { angle: Math.PI, dist: 0.82, len: 0.21, width: 0.2 },
+      { angle: -Math.PI / 2, dist: 0.82, len: 0.21, width: 0.2 },
+    ];
+    cardinals.forEach((c, idx) => {
+      const tick = MeshBuilder.CreateCylinder(
+        `aaaCompassTick_${idx}`,
+        { height: c.len, diameterTop: 0.006, diameterBottom: c.width, tessellation: 3 },
+        this.scene,
+      );
+      tick.rotation.x = Math.PI / 2;
+      tick.rotation.y = c.angle;
+      tick.scaling.set(1.0, 1.0, 0.22);
+      tick.position.set(Math.sin(c.angle) * c.dist, 0.048, Math.cos(c.angle) * c.dist);
+      tick.material = this.directionArrowMat;
+      tick.parent = this.directionArrowRoot;
+      registerArrowMesh(tick);
+      this.directionChevrons.push(tick);
+    });
 
     this.directionArrowRoot.setEnabled(false);
 
-    // === 2. SIMPLE 100% STRAIGHT 3D LAUNCH HEIGHT ARROW (ZERO CURVE — EXACT 1:1 LAUNCH PITCH!) ===
-    this.heightArrowPivot.position.set(0, 0.14, 0.28);
+    // === 2. LUMINOUS TRANSLUCENT GOLDEN-AMBER AIM & LOFT ARROW (Exact Reference Style + 1:1 Launch Pitch!) ===
+    this.heightArrowPivot.position.set(0, 0.08, 0.22);
 
     this.heightArrowMat = new PBRMaterial('aaaHeightArrowMat', this.scene);
-    this.heightArrowMat.albedoColor = Color3.FromHexString('#ffd929');
-    this.heightArrowMat.emissiveColor = Color3.FromHexString('#9e6808');
-    this.heightArrowMat.metallic = 0.12;
-    this.heightArrowMat.roughness = 0.2;
-    this.heightArrowMat.clearCoat.isEnabled = true;
-    this.heightArrowMat.clearCoat.intensity = 0.9;
-    this.heightArrowMat.clearCoat.roughness = 0.1;
+    this.heightArrowMat.albedoColor = Color3.FromHexString('#ffe682');
+    this.heightArrowMat.emissiveColor = Color3.FromHexString('#ffca42');
 
-    // Straight cylindrical shaft extending purely along local +Z (so pivot.rotation.x = -actualLaunchRad is 100% exact!)
-    const hShaft = MeshBuilder.CreateCylinder(
-      'aaaHeightShaftSimple',
-      { height: 2.05, diameter: 0.11, tessellation: 12 },
+    if (!Effect.ShadersStore['wallaceGlowArrowVertexShader']) {
+      Effect.ShadersStore['wallaceGlowArrowVertexShader'] = `
+        precision highp float;
+        attribute vec3 position;
+        attribute vec3 normal;
+        attribute vec2 uv;
+        uniform mat4 world;
+        uniform mat4 worldViewProjection;
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying float vAxialZ;
+        void main() {
+          vUv = uv;
+          vAxialZ = position.z;
+          vec4 wp = world * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(world) * normal);
+          gl_Position = worldViewProjection * vec4(position, 1.0);
+        }
+      `;
+      Effect.ShadersStore['wallaceGlowArrowFragmentShader'] = `
+        precision highp float;
+        uniform vec3 uBaseColor;
+        uniform vec3 uRimColor;
+        uniform vec3 uCameraPos;
+        uniform float uArrowLen;
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying float vAxialZ;
+        void main() {
+          // Smooth luminous axial gradient: soft translucent amber base -> crisp bright cream-gold tip!
+          float t = clamp(vAxialZ / max(0.1, uArrowLen), 0.0, 1.0);
+          vec3 viewDir = normalize(uCameraPos - vWorldPos);
+          float ndotv = abs(dot(normalize(vWorldNormal), viewDir));
+          float fresnelRim = pow(1.0 - ndotv, 1.6);
+
+          float tipBoost = smoothstep(0.58, 0.96, t);
+          vec3 col = mix(uBaseColor, uRimColor, clamp(fresnelRim * 0.65 + tipBoost * 0.55, 0.0, 1.0));
+          float alpha = mix(0.16, 0.78, smoothstep(0.0, 0.78, t)) + fresnelRim * 0.24 + tipBoost * 0.16;
+          gl_FragColor = vec4(col, clamp(alpha, 0.12, 0.94));
+        }
+      `;
+    }
+
+    const glowMat = new ShaderMaterial(
+      'wallaceGlowArrowMat',
+      this.scene,
+      { vertex: 'wallaceGlowArrow', fragment: 'wallaceGlowArrow' },
+      {
+        attributes: ['position', 'normal', 'uv'],
+        uniforms: ['world', 'worldViewProjection', 'uBaseColor', 'uRimColor', 'uCameraPos', 'uArrowLen'],
+        needAlphaBlending: true,
+      },
+    );
+    glowMat.setColor3('uBaseColor', Color3.FromHexString('#ffbd33'));
+    glowMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
+    glowMat.setVector3('uCameraPos', this.camera.position);
+    glowMat.setFloat('uArrowLen', 2.48);
+    glowMat.backFaceCulling = false;
+    glowMat.needDepthPrePass = false;
+    this.glowArrowShaderMat = glowMat;
+
+    const hShaft = MeshBuilder.CreateBox(
+      'aaaGlowArrowShaft',
+      { width: 0.24, height: 0.08, depth: 1.82 },
       this.scene,
     );
-    hShaft.rotation.x = Math.PI / 2;
-    hShaft.position.set(0, 0, 1.025);
-    hShaft.material = this.heightArrowMat;
+    hShaft.position.set(0, 0, 0.91);
+    hShaft.material = glowMat;
     hShaft.parent = this.heightArrowPivot;
     registerArrowMesh(hShaft);
 
-    // Crisp clean straight cone arrowhead at exact tip along local +Z
     const hHead = MeshBuilder.CreateCylinder(
-      'aaaHeightHeadSimple',
-      { height: 0.56, diameterTop: 0.01, diameterBottom: 0.38, tessellation: 12 },
+      'aaaGlowArrowHead',
+      { height: 0.68, diameterTop: 0.01, diameterBottom: 0.76, tessellation: 3 },
       this.scene,
     );
     hHead.rotation.x = Math.PI / 2;
-    hHead.position.set(0, 0, 2.3);
-    hHead.material = this.heightArrowMat;
+    hHead.scaling.set(1.0, 1.0, 0.22);
+    hHead.position.set(0, 0, 2.12);
+    hHead.material = glowMat;
     hHead.parent = this.heightArrowPivot;
     registerArrowMesh(hHead);
 
@@ -1644,6 +1754,8 @@ export class WallaceCreekEngine {
       const bunkerMeshes: AbstractMesh[] = [];
       const teeMarkerLogMeshes: AbstractMesh[] = [];
       const teeSignMeshes: AbstractMesh[] = [];
+      const golferMeshes: AbstractMesh[] = [];
+      let waterShoreBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
       let teeBallSource: AbstractMesh | null = null;
       let flagMesh: AbstractMesh | null = null;
       let armatureNode: TransformNode | AbstractMesh | null = null;
@@ -1701,6 +1813,7 @@ export class WallaceCreekEngine {
         if (mesh.skeleton || lowerName.includes('man_low') || lowerName.includes('mixamo') || lowerName.includes('beta_')) {
           mesh.isPickable = false;
           mesh.receiveShadows = true;
+          golferMeshes.push(mesh);
           if (this.shadowGen) this.shadowGen.addShadowCaster(mesh, false);
           continue;
         }
@@ -1826,34 +1939,37 @@ export class WallaceCreekEngine {
             const bb = mesh.getBoundingInfo().boundingBox;
 
             if (surface === 'water') {
-              // Hide old static water plane; use our VISIBLE stylized water mesh as the real water collider + exact waterline guard!
+              // Hide old static water plane; stretch our next-gen LOD water plane 2400m seamlessly to infinity!
               mesh.isVisible = false;
               mesh.isPickable = false;
               this.waterLevelY = bb.maximumWorld.y;
               this.hasWaterPlane = true;
+              const waterCenter = bb.centerWorld.clone();
+              waterShoreBounds = {
+                minX: bb.minimumWorld.x - 45,
+                maxX: bb.maximumWorld.x + 45,
+                minZ: bb.minimumWorld.z - 55,
+                maxZ: bb.maximumWorld.z + 55,
+              };
               if (!this.stylizedWater) {
-                const waterCenter = bb.centerWorld.clone();
-                const waterW = Math.max(180, bb.maximumWorld.x - bb.minimumWorld.x + 80);
-                const waterD = Math.max(240, bb.maximumWorld.z - bb.minimumWorld.z + 100);
                 this.stylizedWater = createStylizedWater(
                   this.scene,
                   new Vector3(waterCenter.x, this.waterLevelY, waterCenter.z),
-                  waterW,
-                  waterD,
-                  this.isMobile ? 20 : 44,
+                  2400,
+                  2400,
+                  this.isMobile ? 22 : 44,
                 );
                 this.stylizedWater.mesh.computeWorldMatrix(true);
                 this.stylizedWater.mesh.refreshBoundingInfo();
                 this.stylizedWater.mesh.freezeWorldMatrix();
                 this.stylizedWater.mesh.isPickable = true;
-                const wbb = this.stylizedWater.mesh.getBoundingInfo().boundingBox;
                 this.pickableSurfaces.push({
                   mesh: this.stylizedWater.mesh,
                   surface: 'water',
-                  minX: wbb.minimumWorld.x - 2,
-                  maxX: wbb.maximumWorld.x + 2,
-                  minZ: wbb.minimumWorld.z - 2,
-                  maxZ: wbb.maximumWorld.z + 2,
+                  minX: waterShoreBounds.minX - 60,
+                  maxX: waterShoreBounds.maxX + 60,
+                  minZ: waterShoreBounds.minZ - 60,
+                  maxZ: waterShoreBounds.maxZ + 60,
                 });
               }
             } else {
@@ -1904,21 +2020,34 @@ export class WallaceCreekEngine {
         this.bunkerSandRig = createStylizedBunkerSandMaterial(this.scene, bunkerMeshes, this.bunkerSand);
       }
 
-      // Bake real world-space bank/island/boulder shoreline foam map for our animated stylized water!
-      if (this.stylizedWater) {
-        const wbb = this.stylizedWater.mesh.getBoundingInfo().boundingBox;
+      // Bake real world-space bank/island/boulder shoreline foam map tightly across the playable creek!
+      if (this.stylizedWater && waterShoreBounds) {
         const shoreCfg = bakeWaterShoreMap(
           this.scene,
-          wbb.minimumWorld.x,
-          wbb.maximumWorld.x,
-          wbb.minimumWorld.z,
-          wbb.maximumWorld.z,
+          waterShoreBounds.minX,
+          waterShoreBounds.maxX,
+          waterShoreBounds.minZ,
+          waterShoreBounds.maxZ,
           this.waterLevelY,
           (x, z) => this.sampleLandHeightY(x, z),
-          this.isMobile ? 96 : 128,
+          this.isMobile ? 112 : 160,
         );
         this.stylizedWater.setShoreMap(shoreCfg);
       }
+
+      // Attach reference-matched Red Golf Cap (parented to mixamorig:Head bone!) + live Player Outfit Color plugin!
+      const headBoneNode =
+        result.transformNodes.find((n) => n.name === 'mixamorig:Head') ??
+        result.transformNodes.find((n) => n.name.toLowerCase().includes('head') && !n.name.toLowerCase().includes('top')) ??
+        null;
+      this.playerCustomizer?.dispose();
+      this.playerCustomizer = createPlayerCustomizer(
+        this.scene,
+        golferMeshes,
+        headBoneNode,
+        this.shadowGen,
+        this.playerAppearance,
+      );
 
       // Index all scene trees, rocks, props, signs & environment meshes for Dev Zone live material editor!
       this.materialInspector.indexSceneMeshes(result.meshes);
@@ -1937,6 +2066,9 @@ export class WallaceCreekEngine {
       for (const signMesh of teeSignMeshes) {
         this.groundMeshToTerrain(signMesh, 0.035);
       }
+
+      // Bake ultra-fast 1-draw-call GPU grounded contact AO shadows under EVERY tree, bush, rock, log, HOLE 7 & flag!
+      this.contactShadows.bakeStaticSceneContacts(result.meshes, this.sampleTerrain);
 
       // Locate Armature transform node
       for (const tn of result.transformNodes) {
@@ -2361,7 +2493,11 @@ export class WallaceCreekEngine {
     if (toPin.lengthSquared() > 0.05) this.aimDirXZ = toPin.normalize();
     this.golfBallMesh.position.copyFrom(this.teePos);
     this.golfBallMesh.scaling.setAll(1);
-    this.alignGolferToBallAndAim();
+    const gMenu = this.sampleTerrain(this.teePos.x, this.teePos.z, this.teePos.y + 4);
+    this.currentBallGroundY = gMenu.hit ? gMenu.y : this.teePos.y - BALL_RADIUS_M;
+    this.currentBallNormal = gMenu.hit && gMenu.normal.lengthSquared() > 0.1 ? gMenu.normal.normalize() : Vector3.Up();
+    this.contactShadows.updateBallContactShadow(this.teePos, this.currentBallGroundY, this.currentBallNormal, true);
+    this.alignGolferToBallAndAim(true);
     this.scrubGolferToSeconds(MIXAMO_T_ADDRESS);
 
     this.phase = 'menu';
@@ -2511,9 +2647,15 @@ export class WallaceCreekEngine {
     this.currentBallNormal =
       gBall.hit && gBall.normal.lengthSquared() > 0.1 ? gBall.normal.normalize() : Vector3.Up();
 
-    // Update golf ball & golfer stance
+    // Update golf ball, ball grounded contact shadow & golfer stance + shoe contact shadows
     this.golfBallMesh.position.copyFrom(this.ballState.pos);
     this.golfBallMesh.scaling.setAll(1);
+    this.contactShadows.updateBallContactShadow(
+      this.ballState.pos,
+      this.currentBallGroundY,
+      this.currentBallNormal,
+      true,
+    );
     this.alignGolferToBallAndAim(true);
     this.scrubGolferToSeconds(MIXAMO_T_ADDRESS);
 
@@ -2651,6 +2793,10 @@ export class WallaceCreekEngine {
 
     this.golferPivot.position.set(this.ballState.pos.x, pivotY, this.ballState.pos.z);
     this.golferPivot.rotation.set(tiltX, yaw, tiltZ);
+
+    // Sync crisp grounded shoe & stance contact AO shadows right under the golfer's soles!
+    const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
+    this.contactShadows.updateGolferContactShadow(footWorldX, footGroundY, footWorldZ, aimYaw, slopeN, true);
   }
 
   /**
@@ -2734,21 +2880,24 @@ export class WallaceCreekEngine {
     const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
     const baseY = this.currentBallGroundY;
 
-    // 1. Clean Straight-Ahead 3D Direction Arrow right in front of the ball
-    const showDirArrow = this.isInSetupPhase();
-    this.directionArrowRoot.setEnabled(showDirArrow);
-    if (showDirArrow) {
+    // 1. Reference-Matched Glowing Golden 4-Point Compass Ring parented cleanly around ball/player!
+    const showCompass = this.isInSetupPhase();
+    this.directionArrowRoot.setEnabled(showCompass);
+    if (showCompass) {
       this.directionArrowRoot.position.set(this.ballState.pos.x, baseY, this.ballState.pos.z);
       this.directionArrowRoot.rotation.y = aimYaw;
       if (this.ballCompassRing) {
         this.ballCompassRing.isVisible = this.ballGridVisible;
       }
-      this.directionArrowMat.alpha = 0.92;
-      this.directionArrowMat.albedoColor = Color3.FromHexString('#52f227');
-      this.directionArrowMat.emissiveColor = Color3.FromHexString('#1e7a0d');
+      for (const tick of this.directionChevrons) {
+        tick.isVisible = this.ballGridVisible;
+      }
+      this.directionArrowMat.alpha = 0.96;
+      this.directionArrowMat.albedoColor = Color3.FromHexString('#ffd652');
+      this.directionArrowMat.emissiveColor = Color3.FromHexString('#ffb824');
     }
 
-    // 2. Clean 100% Straight 3D Launch Height Arrow pitched to EXACT computeActualLaunchDeg() (1:1 truthful!)
+    // 2. Reference-Matched Luminous Translucent Golden Aim & Loft Arrow pitched 1:1 to computeActualLaunchDeg()!
     const club = PGA_TOUR_CLUBS[this.clubIndex];
     const showHeightArrow = club.category !== 'putter' && this.isInSetupPhase();
     this.heightArrowRoot.setEnabled(showHeightArrow);
@@ -2757,16 +2906,17 @@ export class WallaceCreekEngine {
       this.heightArrowRoot.rotation.y = aimYaw;
       const actualLaunchDeg = computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape);
       this.heightArrowPivot.rotation.x = -(actualLaunchDeg * Math.PI) / 180;
-      this.heightArrowMat.alpha = 0.94;
-      if (this.launchHeightDeltaDeg >= 1.5) {
-        this.heightArrowMat.albedoColor = Color3.FromHexString('#ff5238');
-        this.heightArrowMat.emissiveColor = Color3.FromHexString('#9e200e');
-      } else if (this.launchHeightDeltaDeg <= -1.5) {
-        this.heightArrowMat.albedoColor = Color3.FromHexString('#2bb8ff');
-        this.heightArrowMat.emissiveColor = Color3.FromHexString('#0d599e');
-      } else {
-        this.heightArrowMat.albedoColor = Color3.FromHexString('#ffd929');
-        this.heightArrowMat.emissiveColor = Color3.FromHexString('#9e6808');
+      if (this.glowArrowShaderMat) {
+        if (this.launchHeightDeltaDeg >= 1.5) {
+          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ff7d3b'));
+          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff0b8'));
+        } else if (this.launchHeightDeltaDeg <= -1.5) {
+          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#5cd6ff'));
+          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#ebfcff'));
+        } else {
+          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbd33'));
+          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
+        }
       }
     }
   }
@@ -2908,16 +3058,17 @@ export class WallaceCreekEngine {
     const absAcc = Math.abs(clampedAcc);
     if (absAcc <= 0.1) {
       this.lastShotQuality = 'PERFECT SHOT!';
-      this.tracerMat.emissiveColor = new Color3(0.18, 0.96, 1.0);
+      // Warm luminous golden-cream glowing energy tracer matching reference!
+      this.tracerMat.emissiveColor = Color3.FromHexString('#ffe47a');
     } else if (absAcc <= 0.28) {
       this.lastShotQuality = clampedAcc < 0 ? 'NICE DRAW' : 'NICE FADE';
-      this.tracerMat.emissiveColor = new Color3(0.45, 1.0, 0.42);
+      this.tracerMat.emissiveColor = Color3.FromHexString('#d6ff78');
     } else if (absAcc <= 0.58) {
       this.lastShotQuality = clampedAcc < 0 ? 'PULL LEFT' : 'PUSH RIGHT';
-      this.tracerMat.emissiveColor = new Color3(1.0, 0.82, 0.22);
+      this.tracerMat.emissiveColor = Color3.FromHexString('#ffb647');
     } else {
       this.lastShotQuality = clampedAcc < 0 ? 'HOOK!' : 'SLICE!';
-      this.tracerMat.emissiveColor = new Color3(1.0, 0.32, 0.28);
+      this.tracerMat.emissiveColor = Color3.FromHexString('#ff6d4a');
     }
 
     const club = PGA_TOUR_CLUBS[this.clubIndex];
@@ -3104,6 +3255,9 @@ export class WallaceCreekEngine {
     this.syncSunFlareToCamera();
     this.turfImpactFx.update(dt, this.sunLight.direction, this.camera.position, this.getWindVecXZ());
     this.roughGrassRig?.tick(this.elapsedTotal);
+    if (this.glowArrowShaderMat) {
+      this.glowArrowShaderMat.setVector3('uCameraPos', this.camera.position);
+    }
     // Constant smooth slow HDRI sky cloud drift loop across ALL HDRI presets (sun shadows stay rock-solid!)
     this.skyDriftRad = (this.skyDriftRad + dt * 0.0085) % (Math.PI * 2);
     if (this.skybox) {
@@ -3116,6 +3270,7 @@ export class WallaceCreekEngine {
         this.camera.position,
         this.scene.fogColor,
         this.postProcess.fogEnabled ? this.postProcess.fogDensity : 0,
+        this.computeAutoFogColor(),
       );
     }
 
@@ -3260,11 +3415,11 @@ export class WallaceCreekEngine {
       this.updateShotPreview();
     }
 
-    // Subtle AAA pulsing wave along the 3D Direction Arrow chevrons!
+    // Gentle pulse on the 4 golden compass cardinal ticks
     if (this.directionArrowRoot.isEnabled()) {
+      const pulse = 1.0 + Math.sin(this.elapsedTotal * 3.4) * 0.06;
       for (let i = 0; i < this.directionChevrons.length; i++) {
-        const wave = 1.0 + Math.sin(this.elapsedTotal * 5.2 - i * 0.9) * 0.16;
-        this.directionChevrons[i].scaling.setAll(wave);
+        this.directionChevrons[i].scaling.set(pulse, pulse, 0.22);
       }
     }
 
@@ -3424,6 +3579,18 @@ export class WallaceCreekEngine {
     }
 
     this.golfBallMesh.position.copyFrom(this.ballState.pos);
+
+    // Update live height-reactive golf ball ground contact shadow (fades cleanly when high, crisp on landing & roll!)
+    if (!this.ballState.inWater && !this.ballState.outOfBounds) {
+      const gUnder = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 4);
+      if (gUnder.hit && gUnder.surface !== 'water') {
+        this.contactShadows.updateBallContactShadow(this.ballState.pos, gUnder.y, gUnder.normal, true);
+      } else {
+        this.contactShadows.updateBallContactShadow(this.ballState.pos, -100, Vector3.Up(), false);
+      }
+    } else {
+      this.contactShadows.updateBallContactShadow(this.ballState.pos, -100, Vector3.Up(), false);
+    }
 
     // Slight visual visibility boost at long camera distances so ball stays super readable
     const camDist = Vector3.Distance(this.camera.position, this.ballState.pos);
@@ -3685,19 +3852,19 @@ export class WallaceCreekEngine {
       const t = (cx * segX + cy * segY + cz * segZ) * invSegLenSq;
 
       let targetVis = 1.0;
-      // Only fade props situated BETWEEN camera and ball (or wrapping right around the camera/ball!)
-      if (t > -0.08 && t < 1.06) {
-        const clampedT = Math.max(0, Math.min(1, t));
-        const px = camPos.x + segX * clampedT;
-        const py = camPos.y + segY * clampedT;
-        const pz = camPos.z + segZ * clampedT;
+      // Only fade props situated DIRECTLY between camera and ball in the center sightline (never side trees!)
+      if (t > 0.1 && t < 0.95) {
+        const px = camPos.x + segX * t;
+        const py = camPos.y + segY * t;
+        const pz = camPos.z + segZ * t;
         const dx = p.center.x - px;
         const dy = p.center.y - py;
         const dz = p.center.z - pz;
         const distSq = dx * dx + dy * dy + dz * dz;
-        const threshold = p.radius + 0.85;
+        // Tight center-corridor radius prevents large peripheral trees on the left/right edges from turning translucent!
+        const threshold = Math.min(1.55, p.radius * 0.52 + 0.35);
         if (distSq < threshold * threshold) {
-          targetVis = 0.12;
+          targetVis = 0.15;
         }
       }
 
@@ -4077,6 +4244,7 @@ export class WallaceCreekEngine {
       roughGrass: { ...this.roughGrass },
       bankMaterial: { ...this.bankMaterial },
       bunkerSand: { ...this.bunkerSand },
+      playerAppearance: { ...this.playerAppearance },
       sceneMaterials: this.materialInspector.getCatalog(),
       selectedMaterialId: this.selectedMaterialId,
       objectPickMode: this.objectPickMode,
@@ -4102,6 +4270,10 @@ export class WallaceCreekEngine {
     window.removeEventListener('blur', this.onWindowBlur);
     this.greenGrid.dispose();
     this.turfImpactFx.dispose();
+    this.contactShadows.dispose();
+    this.ssaoPipeline?.dispose();
+    this.glowArrowShaderMat?.dispose();
+    this.compassGlowTex?.dispose();
     this.greenTurfRig?.dispose();
     this.teeInnerTurfRig?.dispose();
     this.teeOuterTurfRig?.dispose();
@@ -4109,6 +4281,7 @@ export class WallaceCreekEngine {
     this.roughGrassRig?.dispose();
     this.bankMatRig?.dispose();
     this.bunkerSandRig?.dispose();
+    this.playerCustomizer?.dispose();
     this.stylizedWater?.dispose();
     this.lensFlareSystem?.dispose();
     this.lensFlareTex?.dispose();

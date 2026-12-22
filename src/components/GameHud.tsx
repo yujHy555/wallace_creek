@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { SURFACE_PHYSICS, WALLACE_CREEK_COURSE } from '../golf/courseManifest';
 import type { GamepadStatusInfo } from '../golf/gamepadController';
+import type { PlayerAppearanceSettings } from '../golf/playerCustomizer';
 import type { EditableMaterialParams } from '../golf/sceneMaterialInspector';
 import type {
   BankMaterialSettings,
@@ -84,6 +85,7 @@ interface GameHudProps {
   onUpdateRoughGrass: (partial: Partial<RoughGrassSettings>) => void;
   onUpdateBankMaterial: (partial: Partial<BankMaterialSettings>) => void;
   onUpdateBunkerSand: (partial: Partial<BunkerSandSettings>) => void;
+  onUpdatePlayerAppearance: (partial: Partial<PlayerAppearanceSettings>) => void;
   onSetObjectPickMode: (enabled: boolean) => void;
   onSelectSceneMaterial: (id: string | null) => void;
   onUpdateSceneMaterial: (id: string, partial: Partial<EditableMaterialParams>) => void;
@@ -166,6 +168,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUpdateRoughGrass,
   onUpdateBankMaterial,
   onUpdateBunkerSand,
+  onUpdatePlayerAppearance,
   onSetObjectPickMode,
   onSelectSceneMaterial,
   onUpdateSceneMaterial,
@@ -211,6 +214,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     roughGrass,
     bankMaterial,
     bunkerSand,
+    playerAppearance,
     sceneMaterials,
     selectedMaterialId,
     objectPickMode,
@@ -284,6 +288,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         roughGrass={roughGrass}
         bankMaterial={bankMaterial}
         bunkerSand={bunkerSand}
+        playerAppearance={playerAppearance}
         sceneMaterials={sceneMaterials}
         selectedMaterialId={selectedMaterialId}
         objectPickMode={objectPickMode}
@@ -302,6 +307,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         onUpdateRoughGrass={onUpdateRoughGrass}
         onUpdateBankMaterial={onUpdateBankMaterial}
         onUpdateBunkerSand={onUpdateBunkerSand}
+        onUpdatePlayerAppearance={onUpdatePlayerAppearance}
         onSetObjectPickMode={onSetObjectPickMode}
         onSelectSceneMaterial={onSelectSceneMaterial}
         onUpdateSceneMaterial={onUpdateSceneMaterial}

@@ -12,9 +12,14 @@ import {
   Sliders,
   Sparkles,
   Sun,
+  User,
   Wind,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_PLAYER_APPEARANCE,
+  type PlayerAppearanceSettings,
+} from '../golf/playerCustomizer';
 import type { EditableMaterialParams, SceneMaterialItem } from '../golf/sceneMaterialInspector';
 import {
   BANK_MATERIAL_PRESETS,
@@ -57,6 +62,7 @@ interface DevZonePanelProps {
   roughGrass: RoughGrassSettings;
   bankMaterial: BankMaterialSettings;
   bunkerSand: BunkerSandSettings;
+  playerAppearance: PlayerAppearanceSettings;
   sceneMaterials: SceneMaterialItem[];
   selectedMaterialId: string | null;
   objectPickMode: boolean;
@@ -75,6 +81,7 @@ interface DevZonePanelProps {
   onUpdateRoughGrass: (partial: Partial<RoughGrassSettings>) => void;
   onUpdateBankMaterial: (partial: Partial<BankMaterialSettings>) => void;
   onUpdateBunkerSand: (partial: Partial<BunkerSandSettings>) => void;
+  onUpdatePlayerAppearance: (partial: Partial<PlayerAppearanceSettings>) => void;
   onSetObjectPickMode: (enabled: boolean) => void;
   onSelectSceneMaterial: (id: string | null) => void;
   onUpdateSceneMaterial: (id: string, partial: Partial<EditableMaterialParams>) => void;
@@ -119,6 +126,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   roughGrass,
   bankMaterial,
   bunkerSand,
+  playerAppearance,
   sceneMaterials,
   selectedMaterialId,
   objectPickMode,
@@ -137,6 +145,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   onUpdateRoughGrass,
   onUpdateBankMaterial,
   onUpdateBunkerSand,
+  onUpdatePlayerAppearance,
   onSetObjectPickMode,
   onSelectSceneMaterial,
   onUpdateSceneMaterial,
@@ -146,7 +155,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   onUpdateWind,
 }) => {
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<'sky' | 'post' | 'turf' | 'obj' | 'cam'>('sky');
+  const [tab, setTab] = useState<'sky' | 'post' | 'turf' | 'obj' | 'player' | 'cam'>('sky');
   const [turfZone, setTurfZone] = useState<'green' | 'tee_inner' | 'tee_outer' | 'fringe' | 'rough' | 'bank' | 'bunker'>('green');
   const [objCat, setObjCat] = useState<'All' | SceneMaterialItem['category']>('All');
   const [copiedJson, setCopiedJson] = useState(false);
@@ -220,8 +229,9 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 
   const filteredMaterials =
     objCat === 'All' ? sceneMaterials : sceneMaterials.filter((m) => m.category === objCat);
-  const selectedMat =
-    sceneMaterials.find((m) => m.id === selectedMaterialId) ?? filteredMaterials[0] ?? null;
+  const selectedMat = selectedMaterialId
+    ? (sceneMaterials.find((m) => m.id === selectedMaterialId) ?? null)
+    : null;
 
   const anyPostOn =
     postProcess.fogEnabled ||
@@ -324,11 +334,11 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </div>
           </div>
 
-          {/* 5-Tab Switcher: SKY | FX | TURF | OBJ | CAM */}
-          <div className="grid grid-cols-5 gap-1 mb-3">
+          {/* 6-Tab Switcher: SKY | FX | TURF | OBJ | PLYR | CAM */}
+          <div className="grid grid-cols-6 gap-1 mb-3">
             <button
               onClick={() => setTab('sky')}
-              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-0.5 rounded-xl text-[9px] font-black flex items-center justify-center gap-0.5 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'sky' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
@@ -337,7 +347,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </button>
             <button
               onClick={() => setTab('post')}
-              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-0.5 rounded-xl text-[9px] font-black flex items-center justify-center gap-0.5 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'post' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
@@ -346,7 +356,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </button>
             <button
               onClick={() => setTab('turf')}
-              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-0.5 rounded-xl text-[9px] font-black flex items-center justify-center gap-0.5 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'turf' ? 'arcade-btn-green' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
@@ -355,7 +365,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
             </button>
             <button
               onClick={() => setTab('obj')}
-              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-0.5 rounded-xl text-[9px] font-black flex items-center justify-center gap-0.5 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'obj' ? 'arcade-btn-gold' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
@@ -363,8 +373,17 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
               OBJ
             </button>
             <button
+              onClick={() => setTab('player')}
+              className={`py-1.5 px-0.5 rounded-xl text-[9px] font-black flex items-center justify-center gap-0.5 cursor-pointer transition text-white arcade-text-shadow ${
+                tab === 'player' ? 'arcade-btn-red' : 'arcade-pill opacity-85 hover:opacity-100'
+              }`}
+            >
+              <User className="w-3 h-3 shrink-0" />
+              PLYR
+            </button>
+            <button
               onClick={() => setTab('cam')}
-              className={`py-1.5 px-1 rounded-xl text-[9.5px] font-black flex items-center justify-center gap-1 cursor-pointer transition text-white arcade-text-shadow ${
+              className={`py-1.5 px-0.5 rounded-xl text-[9px] font-black flex items-center justify-center gap-0.5 cursor-pointer transition text-white arcade-text-shadow ${
                 tab === 'cam' ? 'arcade-btn-blue' : 'arcade-pill opacity-85 hover:opacity-100'
               }`}
             >
@@ -1834,12 +1853,20 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     <span className="text-[10.5px] font-black text-yellow-300 truncate">
                       {selectedMat.label}
                     </span>
-                    <button
-                      onClick={() => onResetSceneMaterial(selectedMat.id)}
-                      className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer shrink-0"
-                    >
-                      RESET
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => onSelectSceneMaterial(null)}
+                        className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-[9.5px] font-black cursor-pointer"
+                      >
+                        DESELECT
+                      </button>
+                      <button
+                        onClick={() => onResetSceneMaterial(selectedMat.id)}
+                        className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                      >
+                        RESET
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -1999,6 +2026,164 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   </label>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* ==================== PLAYER OUTFIT & HEAD-PARENTED GOLF CAP TAB ==================== */}
+          {tab === 'player' && (
+            <div className="space-y-3 text-[11px] font-bold">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black tracking-widest text-rose-300 uppercase">
+                  PLAYER OUTFIT & GOLF CAP
+                </span>
+                <button
+                  onClick={() => onUpdatePlayerAppearance({ ...DEFAULT_PLAYER_APPEARANCE })}
+                  className="px-2.5 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-[9.5px] font-black cursor-pointer"
+                >
+                  RESET
+                </button>
+              </div>
+
+              {/* Hat Toggle + Cap Fit & Colors */}
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-rose-300/35 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-rose-200">Sporty Golf Cap (Head Bone)</span>
+                  <button
+                    onClick={() => onUpdatePlayerAppearance({ hatEnabled: !playerAppearance.hatEnabled })}
+                    className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
+                      playerAppearance.hatEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {playerAppearance.hatEnabled ? 'HAT: ON' : 'HAT: OFF'}
+                  </button>
+                </div>
+
+                {playerAppearance.hatEnabled && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                      >
+                        <span className="text-[10px] font-black">Cap Crown</span>
+                        <input
+                          type="color"
+                          value={playerAppearance.hatColorHex}
+                          onInput={(e) =>
+                            onUpdatePlayerAppearance({ hatColorHex: (e.target as HTMLInputElement).value })
+                          }
+                          onChange={(e) => onUpdatePlayerAppearance({ hatColorHex: e.target.value })}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          className="w-7 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                        />
+                      </label>
+
+                      <label
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                      >
+                        <span className="text-[10px] font-black">Cap Brim</span>
+                        <input
+                          type="color"
+                          value={playerAppearance.hatBrimHex}
+                          onInput={(e) =>
+                            onUpdatePlayerAppearance({ hatBrimHex: (e.target as HTMLInputElement).value })
+                          }
+                          onChange={(e) => onUpdatePlayerAppearance({ hatBrimHex: e.target.value })}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          className="w-7 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                        />
+                      </label>
+                    </div>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Cap Height (Y)</span>
+                        <span>{playerAppearance.hatOffsetY.toFixed(3)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.08}
+                        max={0.22}
+                        step={0.002}
+                        value={playerAppearance.hatOffsetY}
+                        onChange={(e) => onUpdatePlayerAppearance({ hatOffsetY: Number(e.target.value) })}
+                        className="w-full accent-rose-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Cap Forward / Back (Z)</span>
+                        <span>{playerAppearance.hatOffsetZ.toFixed(3)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-0.06}
+                        max={0.08}
+                        step={0.002}
+                        value={playerAppearance.hatOffsetZ}
+                        onChange={(e) => onUpdatePlayerAppearance({ hatOffsetZ: Number(e.target.value) })}
+                        className="w-full accent-rose-400 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Cap Scale</span>
+                        <span>{playerAppearance.hatScale.toFixed(2)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.75}
+                        max={1.35}
+                        step={0.02}
+                        value={playerAppearance.hatScale}
+                        onChange={(e) => onUpdatePlayerAppearance({ hatScale: Number(e.target.value) })}
+                        className="w-full accent-rose-400 cursor-pointer"
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+
+              {/* Player Garment Color Pickers */}
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/35 space-y-2.5">
+                <div className="text-[10px] font-black text-sky-200 uppercase">
+                  GOLFER OUTFIT COLORS
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { key: 'shirtHex', label: 'Sweater / Shirt' },
+                      { key: 'pantsHex', label: 'Trousers / Pants' },
+                      { key: 'shoesHex', label: 'Golf Shoes' },
+                      { key: 'hairHex', label: 'Hair' },
+                    ] as const
+                  ).map((item) => (
+                    <label
+                      key={item.key}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl bg-slate-800/90 border border-white/25 cursor-pointer"
+                    >
+                      <span className="text-[10px] font-black">{item.label}</span>
+                      <input
+                        type="color"
+                        value={playerAppearance[item.key]}
+                        onInput={(e) =>
+                          onUpdatePlayerAppearance({ [item.key]: (e.target as HTMLInputElement).value })
+                        }
+                        onChange={(e) => onUpdatePlayerAppearance({ [item.key]: e.target.value })}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="w-7 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 

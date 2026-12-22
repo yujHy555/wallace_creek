@@ -67,34 +67,34 @@ export const DEFAULT_GREEN_TURF: GreenTurfSettings = {
   darkHex: '#56941b',
 };
 
-/** Manicured emerald diamond-cut Inner Tee Box (user-calibrated default — matte, zero shine!) */
+/** Manicured emerald diamond-cut Inner Tee Box (warm sunlit balanced default — matte, zero shine!) */
 export const DEFAULT_TEE_INNER_TURF: GreenTurfSettings = {
   pattern: 'diamond',
   stripeWidthM: 0.85,
   mowAngleDeg: 38,
-  stripeContrast: 0.78,
-  crossCutBlend: 0.06,
+  stripeContrast: 0.72,
+  crossCutBlend: 0.08,
   edgeSoftness: 0.04,
-  bladeGrain: 0.55,
-  sheenNormalStrength: 0.25,
+  bladeGrain: 0.52,
+  sheenNormalStrength: 0.22,
   roughness: 0.95,
-  lightHex: '#96d44f',
-  darkHex: '#61a733',
+  lightHex: '#7ebd3d',
+  darkHex: '#4e8a26',
 };
 
-/** Manicured sunlit lime-meadow Outer Tee Box with wider mower passes (matte, zero shine!) */
+/** Manicured sunlit olive-emerald Outer Tee Box with wider mower passes (matte, zero shine!) */
 export const DEFAULT_TEE_OUTER_TURF: GreenTurfSettings = {
   pattern: 'stripes',
-  stripeWidthM: 1.45,
-  mowAngleDeg: 23,
-  stripeContrast: 0.72,
+  stripeWidthM: 1.55,
+  mowAngleDeg: 28,
+  stripeContrast: 0.62,
   crossCutBlend: 0.06,
   edgeSoftness: 0.045,
-  bladeGrain: 0.58,
-  sheenNormalStrength: 0.25,
+  bladeGrain: 0.55,
+  sheenNormalStrength: 0.22,
   roughness: 0.95,
-  lightHex: '#aad02c',
-  darkHex: '#7da317',
+  lightHex: '#89b326',
+  darkHex: '#688e17',
 };
 
 export const DEFAULT_FRINGE_TURF: FringeTurfSettings = {
@@ -605,15 +605,15 @@ export interface RoughGrassSettings {
 
 export const DEFAULT_ROUGH_GRASS: RoughGrassSettings = {
   style: 'thick_tufted',
-  tuftScaleM: 0.75,
-  bladeDensity: 0.76,
-  thicknessDepth: 0.72,
-  windSwayStrength: 0.48,
-  patchVariation: 0.58,
+  tuftScaleM: 0.78,
+  bladeDensity: 0.72,
+  thicknessDepth: 0.68,
+  windSwayStrength: 0.44,
+  patchVariation: 0.54,
   roughness: 0.96,
-  tipHex: '#8ec425',
-  baseHex: '#4b7812',
-  accentHex: '#b4c934',
+  tipHex: '#7fb522',
+  baseHex: '#466f14',
+  accentHex: '#9cb028',
 };
 
 export interface RoughGrassPreset {
