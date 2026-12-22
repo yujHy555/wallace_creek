@@ -1,5 +1,6 @@
 import React from 'react';
 import { LogOut, Maximize2, Minimize2, Settings } from 'lucide-react';
+import { golfAudio } from '../golf/golfAudio';
 
 interface MainMenuProps {
   holeDistanceM: number;
@@ -20,6 +21,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onOpenSettings,
   onQuitGame,
 }) => {
+  const playMenuSfx = (freq: number) => {
+    golfAudio.unlockAndPreload();
+    golfAudio.playUiClick(freq);
+  };
+
   return (
     <div className="fixed inset-0 z-30 pointer-events-none safe-hud flex flex-col justify-between overflow-hidden">
       {/* Subtle scenic vignette for menu legibility without obscuring the live 3D Hole 1 backdrop */}
@@ -31,19 +37,19 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         }}
       />
 
-      {/* TOP ROW: P1: WALLACE badge top-right (clears compact FPS/DEV pill cleanly on mobile portrait!) */}
-      <div className="relative z-10 flex items-start justify-end w-full mt-7 sm:mt-0">
-        <div className="arcade-pill rounded-2xl px-3 py-1.5 flex items-center gap-2.5 text-white pointer-events-auto">
+      {/* TOP ROW: P1: WALLACE badge top-right */}
+      <div className="relative z-10 flex items-start justify-end w-full mt-7 sm:mt-0 [@media(max-height:500px)]:mt-0">
+        <div className="arcade-pill rounded-2xl px-2.5 sm:px-3 py-1 sm:py-1.5 flex items-center gap-2 text-white pointer-events-auto">
           <div className="text-right leading-tight">
-            <div className="text-xs sm:text-sm font-black tracking-wide arcade-text-shadow">
+            <div className="text-[11px] sm:text-sm font-black tracking-wide arcade-text-shadow">
               P1: WALLACE
             </div>
-            <div className="text-[10px] font-extrabold text-yellow-300 tracking-wider">
+            <div className="text-[9px] sm:text-[10px] font-extrabold text-yellow-300 tracking-wider">
               HOLE 1 READY
             </div>
           </div>
           <div
-            className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl overflow-hidden bg-sky-200 shrink-0"
+            className="w-8 h-8 sm:w-11 sm:h-11 rounded-xl overflow-hidden bg-sky-200 shrink-0"
             style={{ border: '2.5px solid #13254f' }}
           >
             <img
@@ -55,27 +61,30 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         </div>
       </div>
 
-      {/* CENTER + MENU PANEL (Adaptive: Left sidebar on desktop/landscape, Centered lower panel on portrait mobile!) */}
-      <div className="relative z-10 flex-1 flex flex-col md:flex-row items-center md:items-end justify-between md:justify-start gap-4 sm:gap-6 py-2 md:py-4">
+      {/* CENTER + MENU PANEL (Adaptive: Left sidebar on desktop & landscape phones, zero clipping!) */}
+      <div className="relative z-10 flex-1 flex flex-col sm:flex-row items-center sm:items-end justify-between sm:justify-start gap-2 sm:gap-6 py-1 sm:py-3">
         {/* Centered Floating Wallace Creek Logo */}
-        <div className="md:fixed md:top-6 md:left-1/2 md:-translate-x-1/2 flex flex-col items-center pointer-events-none">
+        <div className="sm:fixed sm:top-5 [@media(max-height:500px)]:top-2 sm:left-1/2 sm:-translate-x-1/2 flex flex-col items-center pointer-events-none">
           <img
             src="/assets/ui/wallace-logo.png"
             alt="Wallace Creek Golf"
-            className="w-[min(78vw,320px)] sm:w-[min(56vw,410px)] md:w-[min(42vw,470px)] drop-shadow-[0_12px_24px_rgba(0,0,0,0.52)] select-none"
+            className="w-[min(68vw,280px)] sm:w-[min(44vw,410px)] md:w-[min(42vw,470px)] [@media(max-height:500px)]:w-[min(34vw,220px)] drop-shadow-[0_12px_24px_rgba(0,0,0,0.52)] select-none"
           />
         </div>
 
         {/* Glossy Blue Vertical Arcade Menu Panel matching reference image */}
-        <div className="arcade-menu-panel pointer-events-auto rounded-3xl p-3 sm:p-4 w-full max-w-[320px] sm:max-w-[330px] md:ml-4 md:mb-4 flex flex-col gap-2.5 sm:gap-3">
+        <div className="arcade-menu-panel pointer-events-auto rounded-3xl p-2.5 sm:p-4 [@media(max-height:500px)]:p-2 w-full max-w-[260px] sm:max-w-[300px] md:max-w-[330px] [@media(max-height:500px)]:max-w-[235px] sm:ml-2 md:ml-4 sm:mb-2 md:mb-4 flex flex-col gap-2 sm:gap-3 [@media(max-height:500px)]:gap-1.5">
           {/* 1. PLAY HOLE 1 (Giant Green Glossy Button with Golf Ball Icon) */}
           <button
-            onClick={onPlayHole1}
-            className="arcade-btn-green w-full rounded-2xl px-4 py-3.5 sm:py-4 flex items-center gap-3.5 text-white cursor-pointer hover:brightness-105 transition"
+            onClick={() => {
+              playMenuSfx(720);
+              onPlayHole1();
+            }}
+            className="arcade-btn-green w-full rounded-2xl px-3 sm:px-4 py-2.5 sm:py-4 [@media(max-height:500px)]:py-2 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
           >
             {/* Crisp Cartoon Dimpled Golf Ball Icon */}
-            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-gradient-to-br from-white via-slate-100 to-slate-300 border-[3px] border-[#15360b] shadow-inner flex items-center justify-center shrink-0">
-              <svg viewBox="0 0 36 36" className="w-8 h-8">
+            <div className="w-9 h-9 sm:w-12 sm:h-12 [@media(max-height:500px)]:w-8 [@media(max-height:500px)]:h-8 rounded-full bg-gradient-to-br from-white via-slate-100 to-slate-300 border-[3px] border-[#15360b] shadow-inner flex items-center justify-center shrink-0">
+              <svg viewBox="0 0 36 36" className="w-6 h-6 sm:w-8 sm:h-8">
                 <circle cx="13" cy="12" r="2" fill="#cbd5e1" />
                 <circle cx="20" cy="11" r="2" fill="#cbd5e1" />
                 <circle cx="25" cy="16" r="2" fill="#cbd5e1" />
@@ -85,10 +94,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </svg>
             </div>
             <div className="flex flex-col items-start text-left leading-tight">
-              <span className="text-2xl sm:text-3xl font-black tracking-wide arcade-text-shadow">
+              <span className="text-xl sm:text-3xl [@media(max-height:500px)]:text-lg font-black tracking-wide arcade-text-shadow">
                 PLAY HOLE 1
               </span>
-              <span className="text-[11px] font-black tracking-wider text-lime-100 uppercase">
+              <span className="text-[10px] sm:text-[11px] font-black tracking-wider text-lime-100 uppercase">
                 ALPINE DROP · PAR 3 · {holeDistanceM} M
               </span>
             </div>
@@ -96,48 +105,57 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* 2. FULLSCREEN MODE (Glossy Blue Arcade Button) */}
           <button
-            onClick={onToggleFullscreen}
-            className="arcade-btn-blue w-full rounded-2xl px-4 py-3 flex items-center gap-3.5 text-white cursor-pointer hover:brightness-105 transition"
+            onClick={() => {
+              playMenuSfx(640);
+              onToggleFullscreen();
+            }}
+            className="arcade-btn-blue w-full rounded-2xl px-3 sm:px-4 py-2 sm:py-3 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
             title={
               fullscreenSupported
                 ? 'Toggle Fullscreen Mode'
                 : 'Fullscreen mode (use Add to Home Screen on iOS Safari for full-bleed)'
             }
           >
-            <div className="w-9 h-9 rounded-xl bg-sky-950/35 border border-white/35 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-xl bg-sky-950/35 border border-white/35 flex items-center justify-center shrink-0">
               {isFullscreen ? (
-                <Minimize2 className="w-5 h-5 stroke-[2.8]" />
+                <Minimize2 className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.8]" />
               ) : (
-                <Maximize2 className="w-5 h-5 stroke-[2.8]" />
+                <Maximize2 className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.8]" />
               )}
             </div>
-            <span className="text-lg sm:text-xl font-black tracking-wide arcade-text-shadow">
+            <span className="text-base sm:text-xl [@media(max-height:500px)]:text-sm font-black tracking-wide arcade-text-shadow">
               {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN'}
             </span>
           </button>
 
           {/* 3. SETTINGS (Glossy Slate Button — HDRI/Sun Lighting, Wind & Controls) */}
           <button
-            onClick={onOpenSettings}
-            className="arcade-btn-slate w-full rounded-2xl px-4 py-2.5 flex items-center gap-3.5 text-white cursor-pointer hover:brightness-105 transition"
+            onClick={() => {
+              playMenuSfx(580);
+              onOpenSettings();
+            }}
+            className="arcade-btn-slate w-full rounded-2xl px-3 sm:px-4 py-2 sm:py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
           >
-            <div className="w-9 h-9 rounded-xl bg-slate-950/30 border border-white/30 flex items-center justify-center shrink-0">
-              <Settings className="w-5 h-5 stroke-[2.6]" />
+            <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-xl bg-slate-950/30 border border-white/30 flex items-center justify-center shrink-0">
+              <Settings className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.6]" />
             </div>
-            <span className="text-base sm:text-lg font-black tracking-wide arcade-text-shadow">
+            <span className="text-sm sm:text-lg [@media(max-height:500px)]:text-sm font-black tracking-wide arcade-text-shadow">
               SETTINGS
             </span>
           </button>
 
           {/* 4. QUIT GAME (Glossy Vibrant Red Button) */}
           <button
-            onClick={onQuitGame}
-            className="arcade-btn-red w-full rounded-2xl px-4 py-2.5 flex items-center gap-3.5 text-white cursor-pointer hover:brightness-105 transition"
+            onClick={() => {
+              playMenuSfx(430);
+              onQuitGame();
+            }}
+            className="arcade-btn-red w-full rounded-2xl px-3 sm:px-4 py-2 sm:py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center gap-2.5 sm:gap-3.5 text-white cursor-pointer hover:brightness-105 active:scale-95 transition"
           >
-            <div className="w-9 h-9 rounded-xl bg-rose-950/35 border border-white/30 flex items-center justify-center shrink-0">
-              <LogOut className="w-5 h-5 stroke-[2.6]" />
+            <div className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-xl bg-rose-950/35 border border-white/30 flex items-center justify-center shrink-0">
+              <LogOut className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.6]" />
             </div>
-            <span className="text-base sm:text-lg font-black tracking-wide arcade-text-shadow">
+            <span className="text-sm sm:text-lg [@media(max-height:500px)]:text-sm font-black tracking-wide arcade-text-shadow">
               QUIT GAME
             </span>
           </button>

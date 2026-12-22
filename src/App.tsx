@@ -309,6 +309,7 @@ export function App() {
         onLockCurve={(v?: number) => engineRef.current?.lockShotCurve(v)}
         onToggleScout={() => engineRef.current?.toggleCameraScout()}
         onTogglePullback={() => engineRef.current?.toggleCameraPullback()}
+        onRandomizePin={() => engineRef.current?.randomizePinOnGreen()}
         onToggleFlyover={() => engineRef.current?.toggleFlyover()}
         onToggleGreenGrid={() => engineRef.current?.toggleGreenGrid()}
         onToggleBallGrid={() => engineRef.current?.toggleBallGrid()}

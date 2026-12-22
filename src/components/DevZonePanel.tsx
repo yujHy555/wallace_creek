@@ -44,6 +44,7 @@ import {
   type GreenTurfSettings,
   type RoughGrassSettings,
 } from '../golf/turfMaterials';
+import { golfAudio } from '../golf/golfAudio';
 import {
   DEFAULT_CAMERA_SETTINGS,
   DEFAULT_POST_PROCESS,
@@ -75,6 +76,7 @@ interface DevZonePanelProps {
   windSpeedMs: number;
   windDirDeg: number;
   fps: number;
+  hideTopPill?: boolean;
   onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
   onUpdateCameraSettings: (partial: Partial<CameraSettings>) => void;
@@ -141,6 +143,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   windSpeedMs,
   windDirDeg,
   fps,
+  hideTopPill = false,
   onApplyPreset,
   onUpdateLighting,
   onUpdateCameraSettings,
@@ -164,7 +167,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<'sky' | 'post' | 'turf' | 'obj' | 'player' | 'cam'>('sky');
-  const [turfZone, setTurfZone] = useState<'green' | 'tee_inner' | 'tee_outer' | 'fringe' | 'rough' | 'bank' | 'bunker' | 'bunker_fringe'>('green');
+  const [turfZone, setTurfZone] = useState<'green' | 'tee_outer' | 'fringe' | 'rough' | 'bank' | 'bunker' | 'bunker_fringe'>('green');
   const [objCat, setObjCat] = useState<'All' | SceneMaterialItem['category']>('All');
   const [copiedJson, setCopiedJson] = useState(false);
   const [savedJson, setSavedJson] = useState(false);
@@ -273,26 +276,13 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
     window.setTimeout(() => setSavedJson(false), 2400);
   };
 
-  const activeMown =
-    turfZone === 'green' ? greenTurf : turfZone === 'tee_inner' ? teeInnerTurf : teeOuterTurf;
-  const activeMownDefault =
-    turfZone === 'green'
-      ? DEFAULT_GREEN_TURF
-      : turfZone === 'tee_inner'
-        ? DEFAULT_TEE_INNER_TURF
-        : DEFAULT_TEE_OUTER_TURF;
-  const updateActiveMown =
-    turfZone === 'green'
-      ? onUpdateGreenTurf
-      : turfZone === 'tee_inner'
-        ? onUpdateTeeInnerTurf
-        : onUpdateTeeOuterTurf;
-  const activeZoneLabel =
-    turfZone === 'green'
-      ? 'PUTTING GREEN'
-      : turfZone === 'tee_inner'
-        ? 'INNER TEE BOX'
-        : 'OUTER TEE BOX';
+  void teeInnerTurf;
+  void onUpdateTeeInnerTurf;
+  void DEFAULT_TEE_INNER_TURF;
+  const activeMown = turfZone === 'green' ? greenTurf : teeOuterTurf;
+  const activeMownDefault = turfZone === 'green' ? DEFAULT_GREEN_TURF : DEFAULT_TEE_OUTER_TURF;
+  const updateActiveMown = turfZone === 'green' ? onUpdateGreenTurf : onUpdateTeeOuterTurf;
+  const activeZoneLabel = turfZone === 'green' ? 'PUTTING GREEN' : 'TEE BOX';
 
   const filteredMaterials =
     objCat === 'All' ? sceneMaterials : sceneMaterials.filter((m) => m.category === objCat);
@@ -312,37 +302,40 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 
   return (
     <>
-      {/* Always-accessible top-center FPS + DEV ZONE Pill (fixed width prevents any jumping!) */}
-      <div className="fixed top-1.5 sm:top-2 left-1/2 -translate-x-1/2 z-50 pointer-events-auto select-none flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
-        <div
-          className="arcade-pill w-[72px] sm:w-[92px] justify-center py-0.5 sm:py-1 rounded-full flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs font-black tracking-wider arcade-text-shadow tabular-nums whitespace-nowrap"
-          title="Live Real-Time Frame Rate"
-        >
-          <span
-            className={`w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full shrink-0 ${
-              fps >= 90 ? 'bg-lime-400' : fps >= 55 ? 'bg-yellow-300' : 'bg-rose-400'
-            }`}
-          />
-          <span className={fps >= 90 ? 'text-lime-300' : fps >= 55 ? 'text-yellow-300' : 'text-rose-300'}>
-            {fps} FPS
-          </span>
-        </div>
+      {/* Always-accessible top-center FPS + DEV ZONE Pill (hidden during live mobile landscape play for zero clutter!) */}
+      {!hideTopPill && (
+        <div className="fixed top-1.5 sm:top-2 left-1/2 -translate-x-1/2 z-50 pointer-events-auto select-none flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
+          <div
+            className="arcade-pill w-[72px] sm:w-[92px] justify-center py-0.5 sm:py-1 rounded-full flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs font-black tracking-wider arcade-text-shadow tabular-nums whitespace-nowrap"
+            title="Live Real-Time Frame Rate"
+          >
+            <span
+              className={`w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full shrink-0 ${
+                fps >= 90 ? 'bg-lime-400' : fps >= 55 ? 'bg-yellow-300' : 'bg-rose-400'
+              }`}
+            />
+            <span className={fps >= 90 ? 'text-lime-300' : fps >= 55 ? 'text-yellow-300' : 'text-rose-300'}>
+              {fps} FPS
+            </span>
+          </div>
 
-        <button
-          onClick={() => {
-            if (open) handleClose();
-            else setOpen(true);
-          }}
-          className={`px-2.5 sm:px-3.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs font-black tracking-wider text-white arcade-text-shadow cursor-pointer transition whitespace-nowrap ${
-            open ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
-          }`}
-          title="Open Dev Zone Studio — Sky, Post-FX, Turf/Rough/Banks, Objects & Camera"
-        >
-          <Sliders className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-          <span className="sm:hidden">DEV</span>
-          <span className="hidden sm:inline">DEV ZONE</span>
-        </button>
-      </div>
+          <button
+            onClick={() => {
+              golfAudio.playUiClick(open ? 480 : 660);
+              if (open) handleClose();
+              else setOpen(true);
+            }}
+            className={`px-2.5 sm:px-3.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs font-black tracking-wider text-white arcade-text-shadow cursor-pointer transition whitespace-nowrap ${
+              open ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
+            }`}
+            title="Open Dev Zone Studio — Sky, Post-FX, Turf/Rough/Banks, Objects & Camera"
+          >
+            <Sliders className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+            <span className="sm:hidden">DEV</span>
+            <span className="hidden sm:inline">DEV ZONE</span>
+          </button>
+        </div>
+      )}
 
       {/* Active 3D Pick Mode Banner when Dev Mode Object Selection is armed */}
       {open && objectPickMode && (
@@ -1108,13 +1101,12 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 {cameraMode === 'green_inspect' ? 'BACK TO SHOT VIEW' : 'INSPECT GREEN, BANK & WATER'}
               </button>
 
-              {/* 7-Zone Parametric Surface Selector */}
+              {/* 7-Zone Parametric Surface Selector (Unified Tee Box — no separate Inner Tee!) */}
               <div className="grid grid-cols-4 gap-1">
                 {(
                   [
                     { id: 'green', label: 'GREEN' },
-                    { id: 'tee_inner', label: 'IN TEE' },
-                    { id: 'tee_outer', label: 'OUT TEE' },
+                    { id: 'tee_outer', label: 'TEE BOX' },
                     { id: 'fringe', label: 'FRINGE' },
                     { id: 'rough', label: 'ROUGH' },
                     { id: 'bank', label: 'BANK' },
@@ -1136,7 +1128,7 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 ))}
               </div>
 
-              {(turfZone === 'green' || turfZone === 'tee_inner' || turfZone === 'tee_outer') && (
+              {(turfZone === 'green' || turfZone === 'tee_outer') && (
                 <>
                   <div>
                     <div className="flex items-center justify-between mb-1.5">

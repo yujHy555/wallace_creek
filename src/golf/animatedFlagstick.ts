@@ -75,7 +75,7 @@ void main() {
 export interface AnimatedFlagstickRig {
   root: TransformNode;
   setLift: (liftM: number) => void;
-  update: (timeSec: number, windSpeedMs: number, windDirDeg: number) => void;
+  update: (timeSec: number, windSpeedMs: number, windDirDeg: number, cameraPos?: Vector3) => void;
   dispose: () => void;
 }
 
@@ -266,16 +266,24 @@ export function createAnimatedFlagstick(
     setLift: (liftM: number) => {
       targetLift = liftM;
     },
-    update: (timeSec: number, windSpeedMs: number, windDirDeg: number) => {
+    update: (timeSec: number, windSpeedMs: number, windDirDeg: number, cameraPos?: Vector3) => {
       flagMat.setFloat('uTime', timeSec);
       flagMat.setFloat('uWindSpeed', windSpeedMs);
-      // Point the waving pennant smoothly DOWNWIND along exact windVecXZ = (sin(rad), 0, cos(rad))!
-      // Local flag extends along +X -> atan2(-windZ, windX) aligns +X with windVecXZ cleanly!
-      const wRad = (windDirDeg * Math.PI) / 180;
-      const wx = Math.sin(wRad);
-      const wz = Math.cos(wRad);
-      const gentleWander = Math.sin(timeSec * 0.9) * 0.08;
-      flagPivot.rotation.y = Math.atan2(-wz, wx) + gentleWander;
+      const gentleWander = Math.sin(timeSec * 0.85) * 0.055;
+      if (cameraPos) {
+        // Always orient the flag cloth's full front face (-Z) squarely toward the camera
+        // so the full crimson pennant & hole number stay 100% readable from every angle!
+        const dx = cameraPos.x - root.position.x;
+        const dz = cameraPos.z - root.position.z;
+        if (dx * dx + dz * dz > 1e-4) {
+          flagPivot.rotation.y = Math.atan2(-dx, -dz) + gentleWander;
+        }
+      } else {
+        const wRad = (windDirDeg * Math.PI) / 180;
+        const wx = Math.sin(wRad);
+        const wz = Math.cos(wRad);
+        flagPivot.rotation.y = Math.atan2(-wz, wx) + gentleWander;
+      }
 
       // Silky smooth flagstick lift when putting close to the cup
       currentLift += (targetLift - currentLift) * 0.12;

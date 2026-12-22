@@ -128,18 +128,18 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
       {/* === OPTIONAL DRAW / FADE SHOT SHAPE PILLS + 1-CLICK CURVE BAR DIRECTLY ABOVE 3-CLICK SWING ARC === */}
       {canShapeCurve && onSelectCurveMode && (
         <div
-          className="flex flex-col items-center gap-1.5 mb-1.5 w-full"
-          style={{ maxWidth: compact ? 360 : 480 }}
+          className={`flex flex-col items-center w-full ${compact ? 'gap-1 mb-0.5' : 'gap-1.5 mb-1.5'}`}
+          style={{ maxWidth: compact ? 290 : 480 }}
         >
-          <div className="flex items-center justify-center gap-2">
+          <div className="flex items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectCurveMode('draw');
               }}
-              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1.5 ${
-                compact ? 'px-3 py-1 text-[11px]' : 'px-4 py-1.5 text-xs sm:text-sm'
+              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1 ${
+                compact ? 'px-2.5 py-0.5 text-[10px]' : 'px-4 py-1.5 text-xs sm:text-sm'
               } ${
                 shotCurveMode === 'draw'
                   ? 'bg-gradient-to-b from-emerald-400 to-teal-600 text-white border-2 border-emerald-100 shadow-[0_0_16px_rgba(52,245,197,0.7)]'
@@ -161,7 +161,7 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
                   onSelectCurveMode('straight');
                 }}
                 className={`rounded-full font-black uppercase cursor-pointer transition bg-slate-900/85 hover:bg-slate-800 text-slate-200 border border-sky-300/50 ${
-                  compact ? 'px-2.5 py-1 text-[10px]' : 'px-3 py-1 text-[11px]'
+                  compact ? 'px-2 py-0.5 text-[9.5px]' : 'px-3 py-1 text-[11px]'
                 }`}
                 title="Cancel Draw/Fade and hit pure Straight shot"
               >
@@ -175,8 +175,8 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
                 e.stopPropagation();
                 onSelectCurveMode('fade');
               }}
-              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1.5 ${
-                compact ? 'px-3 py-1 text-[11px]' : 'px-4 py-1.5 text-xs sm:text-sm'
+              className={`rounded-full font-black tracking-wider uppercase cursor-pointer transition active:scale-95 arcade-text-shadow flex items-center gap-1 ${
+                compact ? 'px-2.5 py-0.5 text-[10px]' : 'px-4 py-1.5 text-xs sm:text-sm'
               } ${
                 shotCurveMode === 'fade'
                   ? 'bg-gradient-to-b from-amber-400 to-orange-600 text-white border-2 border-amber-100 shadow-[0_0_16px_rgba(255,154,52,0.7)]'
@@ -197,9 +197,9 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
               onClick={handleCurveBarClick}
               className="relative w-full cursor-pointer rounded-full overflow-visible"
               style={{
-                height: compact ? 22 : 28,
+                height: compact ? 18 : 28,
                 background: 'linear-gradient(180deg, rgba(13,26,60,0.95), rgba(8,16,38,0.98))',
-                border: '2.5px solid #9cc8ff',
+                border: compact ? '2px solid #9cc8ff' : '2.5px solid #9cc8ff',
                 boxShadow: '0 0 0 2px #0b1838, 0 8px 20px rgba(0,0,0,0.55)',
               }}
               title={

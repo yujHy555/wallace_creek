@@ -20,6 +20,7 @@ import {
   Matrix,
   Mesh,
   MeshBuilder,
+  MeshoptCompression,
   PBRMaterial,
   PointLight,
   PostProcess,
@@ -42,6 +43,7 @@ import { createAnimatedFlagstick, type AnimatedFlagstickRig } from './animatedFl
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
 import { createCoastalSeaScenery, type CoastalSeaSceneryRig } from './coastalSeaProps';
 import { ContactShadowSystem } from './contactShadows';
+import { createDistantBirdFlocks, type DistantBirdFlocksRig } from './distantBirdFlocks';
 import {
   bakeCourseMaterialSeamUV2,
   createCourseSeamBlendController,
@@ -546,6 +548,7 @@ export class WallaceCreekEngine {
   private occludableProps: OccludableProp[] = [];
   private teePos = new Vector3(0, 0, 0);
   private pinPos = new Vector3(-50, -11.4, -117);
+  private greenPinBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
   private holeDistanceM = 128;
   private minimapData: MinimapData | null = null;
 
@@ -586,6 +589,7 @@ export class WallaceCreekEngine {
   private menuFlybyClouds!: MenuFlybyCloudsRig;
   private stylizedWater: StylizedWaterRig | null = null;
   private coastalSeaScenery: CoastalSeaSceneryRig | null = null;
+  private distantBirdFlocks: DistantBirdFlocksRig | null = null;
   private waterLevelY = -16.65;
   private hasWaterPlane = false;
   private presetLoadingLabel: string | null = null;
@@ -661,6 +665,8 @@ export class WallaceCreekEngine {
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement, onHudUpdate: (snap: GameHudSnapshot) => void) {
+    // Use fast self-hosted Meshopt WASM decoder (25KB local, zero CDN latency) for compressed course GLBs!
+    MeshoptCompression.Configuration.decoder.url = '/assets/decoders/meshopt_decoder.js';
     this.canvas = canvas;
     this.onHudUpdate = onHudUpdate;
     this.isMobile =
@@ -1614,18 +1620,19 @@ export class WallaceCreekEngine {
           vec2 p = vec2(vUv.x - 0.5, vUv.y);
 
           // Smooth curved centerline sweeping outward in uSide (-1 = Draw left, +1 = Fade right)
-          float yClamped = clamp(p.y, 0.08, 0.72);
+          // Extend shaft cleanly INTO the arrowhead base so min(dShaft, dHead) forms ONE seamless unified shape!
+          float yClamped = clamp(p.y, 0.08, 0.78);
           float cx = uSide * uBend * (yClamped * yClamped - 0.44);
           float slope = 2.0 * uSide * uBend * yClamped;
           float perpScale = 1.0 / sqrt(1.0 + slope * slope);
 
-          // Curved shaft SDF with true perpendicular width preservation
+          // Curved shaft SDF overlapping cleanly inside arrowhead base (0.08 .. 0.78 -> zero dividing seam!)
           float shaftHalfW = mix(0.068, 0.092, smoothstep(0.08, 0.68, p.y));
           float dxPerp = (p.x - cx) * perpScale;
-          float dShaft = sdBox2(vec2(dxPerp, p.y - 0.40), vec2(shaftHalfW, 0.30));
+          float dShaft = sdBox2(vec2(dxPerp, p.y - 0.43), vec2(shaftHalfW, 0.35));
 
-          // Tangent-aligned crisp arrowhead at the tip of the curved arc
-          float headY = 0.72;
+          // Tangent-aligned crisp arrowhead seamlessly fused to the shaft tip!
+          float headY = 0.68;
           float headCx = uSide * uBend * (headY * headY - 0.44);
           float headSlope = 2.0 * uSide * uBend * headY;
           float ang = atan(headSlope);
@@ -1634,7 +1641,7 @@ export class WallaceCreekEngine {
           vec2 hp = p - vec2(headCx, headY);
           // Rotate into tangent frame where +Y points forward along the curved tip!
           vec2 rp = vec2(hp.x * ca - hp.y * sa, hp.x * sa + hp.y * ca);
-          float dHead = sdIsosceles(vec2(rp.x, 0.24 - rp.y), vec2(0.21, 0.23));
+          float dHead = sdIsosceles(vec2(rp.x, 0.27 - rp.y), vec2(0.22, 0.26));
 
           float d = min(dShaft, dHead);
 
@@ -1728,7 +1735,7 @@ export class WallaceCreekEngine {
     // 1. Load true 2K/4K floating-point HDRI for physical PBR IBL reflections (256px on mobile for 4x faster GPU startup!)
     let iblReady = Promise.resolve();
     try {
-      const hdr = new HDRCubeTexture(url, this.scene, this.isMobile ? 256 : 512, false, true, false, true);
+      const hdr = new HDRCubeTexture(url, this.scene, this.isMobile ? 128 : 256, false, true, false, true);
       this.hdrTex = hdr;
       iblReady = new Promise<void>((resolve) => {
         if (hdr.isReady()) {
@@ -2348,9 +2355,8 @@ export class WallaceCreekEngine {
             const lowerMat = matName.toLowerCase();
             if (lowerMat === 'green') {
               greenMeshes.push(mesh);
-            } else if (lowerMat === 'tee_box_inner') {
-              teeInnerMeshes.push(mesh);
-            } else if (lowerMat === 'tee_box_outer') {
+            } else if (lowerMat === 'tee_box_inner' || lowerMat === 'tee_box_outer') {
+              // Unified seamless Tee Box material (no separate inner pad or bevel drop-off!)
               teeOuterMeshes.push(mesh);
             } else if (lowerMat === 'fringe') {
               fringeMeshes.push(mesh);
@@ -2433,14 +2439,29 @@ export class WallaceCreekEngine {
         tee_outer: teeOuterMeshes,
       });
 
-      // Build Parametric Mown Putting Green, Inner/Outer Tee Boxes, 1K Fringe, Stylized Rough Grass, Creek Bank, Bunker & Bunker Lip PBR!
+      // Build Parametric Mown Putting Green, Unified Tee Box, 1K Fringe, Stylized Rough Grass, Creek Bank, Bunker & Bunker Lip PBR!
       if (greenMeshes.length > 0) {
+        let gMinX = Infinity;
+        let gMaxX = -Infinity;
+        let gMinZ = Infinity;
+        let gMaxZ = -Infinity;
+        for (const gm of greenMeshes) {
+          gm.computeWorldMatrix(true);
+          const bb = gm.getBoundingInfo().boundingBox;
+          gMinX = Math.min(gMinX, bb.minimumWorld.x);
+          gMaxX = Math.max(gMaxX, bb.maximumWorld.x);
+          gMinZ = Math.min(gMinZ, bb.minimumWorld.z);
+          gMaxZ = Math.max(gMaxZ, bb.maximumWorld.z);
+        }
+        if (Number.isFinite(gMinX) && gMaxX > gMinX && gMaxZ > gMinZ) {
+          this.greenPinBounds = { minX: gMinX, maxX: gMaxX, minZ: gMinZ, maxZ: gMaxZ };
+        }
         this.greenTurfRig?.dispose();
         this.greenTurfRig = createParametricGreenMaterial(this.scene, greenMeshes, this.greenTurf, 'green');
       }
       if (teeInnerMeshes.length > 0) {
         this.teeInnerTurfRig?.dispose();
-        this.teeInnerTurfRig = createParametricGreenMaterial(this.scene, teeInnerMeshes, this.teeInnerTurf, 'tee_inner');
+        this.teeInnerTurfRig = null;
       }
       if (teeOuterMeshes.length > 0) {
         this.teeOuterTurfRig?.dispose();
@@ -2481,6 +2502,7 @@ export class WallaceCreekEngine {
       // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
       if (this.stylizedWater && waterShoreBounds) {
         this.coastalSeaScenery?.dispose();
+    this.distantBirdFlocks?.dispose();
         const approxTee = teeBallSource
           ? teeBallSource.getBoundingInfo().boundingBox.centerWorld.clone()
           : this.teePos;
@@ -2493,6 +2515,14 @@ export class WallaceCreekEngine {
           approxPin,
           this.waterLevelY,
           (x, z) => this.sampleLandHeightY(x, z),
+        );
+        this.distantBirdFlocks?.dispose();
+        this.distantBirdFlocks = createDistantBirdFlocks(
+          this.scene,
+          approxTee,
+          approxPin,
+          this.waterLevelY,
+          this.isMobile,
         );
         const footprints = this.coastalSeaScenery.rockFootprints;
         let sMinX = waterShoreBounds.minX - 65;
@@ -2525,7 +2555,7 @@ export class WallaceCreekEngine {
             }
             return bestY;
           },
-          this.isMobile ? 144 : 240,
+          this.isMobile ? 96 : 224,
         );
         this.stylizedWater.setShoreMap(shoreCfg);
       }
@@ -3969,6 +3999,93 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  public randomizePinOnGreen(): void {
+    if (this.phase === 'loading' || this.phase === 'flight' || this.phase === 'downswing' || this.phase === 'settling') {
+      return;
+    }
+    const b = this.greenPinBounds;
+    if (!b) return;
+
+    const spanX = b.maxX - b.minX;
+    const spanZ = b.maxZ - b.minZ;
+    let bestPos: Vector3 | null = null;
+
+    // Try up to 90 candidates keeping a clean USGA collar buffer (>= 1.25m inside the putting green!)
+    for (let attempt = 0; attempt < 90; attempt++) {
+      const collarMargin = attempt < 55 ? 1.25 : 0.7;
+      const rx = b.minX + Math.random() * spanX;
+      const rz = b.minZ + Math.random() * spanZ;
+
+      // Require visible movement from current pin (>= 2.4m) and clear of the golf ball (>= 1.6m)
+      if (Math.hypot(rx - this.pinPos.x, rz - this.pinPos.z) < 2.4) continue;
+      if (Math.hypot(rx - this.ballState.pos.x, rz - this.ballState.pos.z) < 1.6) continue;
+
+      const c = this.sampleTerrain(rx, rz, 30);
+      if (!c.hit || c.surface !== 'green') continue;
+
+      let allGreen = true;
+      for (const [ox, oz] of [
+        [collarMargin, 0],
+        [-collarMargin, 0],
+        [0, collarMargin],
+        [0, -collarMargin],
+      ] as const) {
+        const s = this.sampleTerrain(rx + ox, rz + oz, c.y + 4);
+        if (!s.hit || s.surface !== 'green') {
+          allGreen = false;
+          break;
+        }
+      }
+      if (!allGreen) continue;
+
+      bestPos = new Vector3(rx, c.y, rz);
+      break;
+    }
+
+    if (!bestPos) return;
+
+    this.pinPos.copyFrom(bestPos);
+    this.flagBasePos.copyFrom(bestPos);
+    if (this.animatedFlagstick) {
+      this.animatedFlagstick.root.position.copyFrom(bestPos);
+    } else if (this.flagNode) {
+      this.flagNode.position.copyFrom(bestPos);
+    }
+
+    this.holeDistanceM = Math.round(
+      Math.hypot(this.pinPos.x - this.teePos.x, this.pinPos.z - this.teePos.z),
+    );
+
+    if (this.minimapData) {
+      this.minimapData = {
+        ...this.minimapData,
+        pinPos: { x: this.pinPos.x, z: this.pinPos.z },
+      };
+    }
+
+    // Re-aim golfer & setup arrows cleanly toward the fresh tournament pin location
+    if (this.isInSetupPhase()) {
+      const toPin = new Vector3(
+        this.pinPos.x - this.ballState.pos.x,
+        0,
+        this.pinPos.z - this.ballState.pos.z,
+      );
+      const distM = toPin.length();
+      if (distM > 0.1) {
+        this.aimDirXZ = toPin.scale(1 / distM);
+      }
+      this.alignGolferToBallAndAim(true);
+      if (this.greenGrid.isVisible() || PGA_TOUR_CLUBS[this.clubIndex].category === 'putter') {
+        this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
+      }
+      this.updateShotPreview();
+      this.updateSetupArrows();
+    }
+
+    golfAudio.playUiClick(740);
+    this.pushHudSnapshot(true);
+  }
+
   public adjustAimDeg(deltaDeg: number, fastDrag = true): void {
     if (this.phase !== 'setup_direction' && this.phase !== 'aiming') return;
     const rad = (deltaDeg * Math.PI) / 180;
@@ -4198,6 +4315,7 @@ export class WallaceCreekEngine {
     if (this.stylizedWater) {
       const autoHoriz = this.computeAutoFogColor();
       this.coastalSeaScenery?.updateHorizonColor(autoHoriz);
+      this.distantBirdFlocks?.update(dt, this.camera.position);
       this.stylizedWater.update(
         this.elapsedTotal,
         this.sunLight.direction,
@@ -4217,7 +4335,7 @@ export class WallaceCreekEngine {
       const distToPin = Math.hypot(this.pinPos.x - this.ballState.pos.x, this.pinPos.z - this.ballState.pos.z);
       const lift = this.cameraMode === 'putting' && distToPin < 3.5 ? 2.4 : 0;
       this.animatedFlagstick.setLift(lift);
-      this.animatedFlagstick.update(this.elapsedTotal, this.windSpeedMs, this.windDirDeg);
+      this.animatedFlagstick.update(this.elapsedTotal, this.windSpeedMs, this.windDirDeg, this.camera.position);
     } else if (this.flagNode) {
       const distToPin = Math.hypot(this.pinPos.x - this.ballState.pos.x, this.pinPos.z - this.ballState.pos.z);
       const lift = this.cameraMode === 'putting' && distToPin < 3.5 ? 2.2 : 0;
@@ -5404,6 +5522,7 @@ export class WallaceCreekEngine {
     this.playerCustomizer?.dispose();
     this.animatedFlagstick?.dispose();
     this.coastalSeaScenery?.dispose();
+    this.distantBirdFlocks?.dispose();
     this.pineForestScatter?.dispose();
     this.materialInspector.dispose();
     this.stylizedWater?.dispose();

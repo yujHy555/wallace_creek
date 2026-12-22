@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { SURFACE_PHYSICS, type SurfaceType } from '../golf/courseManifest';
+import { golfAudio } from '../golf/golfAudio';
 import type { GameHudSnapshot, MinimapData } from '../golf/WallaceCreekEngine';
 
 interface HoleMinimapProps {
@@ -165,20 +166,23 @@ export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRa
 
       <button
         type="button"
-        onClick={onRandomizeWind}
+        onClick={() => {
+          golfAudio.playUiClick(620);
+          onRandomizeWind?.();
+        }}
         className={`arcade-pill flex items-center text-white cursor-pointer hover:brightness-110 active:scale-95 transition ${
-          compact ? 'px-3.5 py-1.5 gap-2.5 rounded-xl' : 'px-5 py-2.5 gap-3.5 rounded-2xl'
+          compact ? 'px-2.5 py-1 gap-1.5 rounded-xl' : 'px-5 py-2.5 gap-3.5 rounded-2xl'
         }`}
         title="Click to randomize wind speed & direction"
       >
         <span
           className={`${
-            compact ? 'text-xs sm:text-sm' : 'text-base sm:text-lg lg:text-xl'
+            compact ? 'text-[11px]' : 'text-base sm:text-lg lg:text-xl'
           } font-black tracking-wide arcade-text-shadow whitespace-nowrap tabular-nums`}
         >
           {compact ? (
             <>
-              <span className="text-sky-200">WIND </span>
+              <span className="text-sky-200">W </span>
               <span className="text-yellow-300">{windSpeedMs.toFixed(1)}</span>
               <span className="text-white/90"> M/S</span>
             </>
@@ -192,14 +196,14 @@ export const HoleMinimap: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRa
         </span>
         <div
           className={`${
-            compact ? 'w-7 h-7 border-2' : 'w-11 h-11 sm:w-12 sm:h-12 border-[2.5px]'
+            compact ? 'w-6 h-6 border-2' : 'w-11 h-11 sm:w-12 sm:h-12 border-[2.5px]'
           } rounded-full flex items-center justify-center bg-sky-950/75 border-yellow-300/80 shadow-inner shrink-0`}
           title={`Wind direction relative to aim (${Math.round(windRelativeDeg)}°)`}
         >
           <svg
             viewBox="0 0 24 24"
             className={`${
-              compact ? 'w-5 h-5' : 'w-7 h-7 sm:w-8 sm:h-8'
+              compact ? 'w-4 h-4' : 'w-7 h-7 sm:w-8 sm:h-8'
             } text-yellow-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]`}
             style={{ transform: `rotate(${windRelativeDeg}deg)`, transition: 'transform 160ms ease-out' }}
           >
