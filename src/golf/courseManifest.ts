@@ -163,6 +163,7 @@ export interface HoleDefinition {
   /** Nominal metric distance (auto-overridden by exact GLB tee→pin measurement!) */
   distanceM: number;
   glbUrl: string | null;
+  mobileGlbUrl?: string | null;
   ready: boolean;
   defaultWindSpeedMs: number;
   defaultWindDirDeg: number;
@@ -176,6 +177,7 @@ export const WALLACE_CREEK_COURSE: HoleDefinition[] = [
     par: 3,
     distanceM: 128,
     glbUrl: '/assets/models/wallace_hole_01_01.glb',
+    mobileGlbUrl: '/assets/models/wallace_hole_01_mobile.glb',
     ready: true,
     defaultWindSpeedMs: 3.2,
     defaultWindDirDeg: 135,

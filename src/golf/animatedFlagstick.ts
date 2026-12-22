@@ -153,7 +153,6 @@ export function createAnimatedFlagstick(
   pole.material = poleMat;
   pole.isPickable = false;
   pole.parent = stickPivot;
-  if (shadowGen) shadowGen.addShadowCaster(pole, false);
 
   // Gleaming brass-gold top finial cap
   const finialMat = new PBRMaterial('wallaceFlagFinialMat', scene);
@@ -166,7 +165,6 @@ export function createAnimatedFlagstick(
   finial.material = finialMat;
   finial.isPickable = false;
   finial.parent = stickPivot;
-  if (shadowGen) shadowGen.addShadowCaster(finial, false);
 
   // === 3. LIVE WIND-WAVING TOUR CLOTH FLAG (Rotates into exact live wind direction!) ===
   const flagPivot = new TransformNode('wallaceFlagWindPivot', scene);
@@ -256,7 +254,7 @@ export function createAnimatedFlagstick(
   flagCloth.material = flagMat;
   flagCloth.isPickable = false;
   flagCloth.parent = flagPivot;
-  if (shadowGen) shadowGen.addShadowCaster(flagCloth, false);
+  void shadowGen;
 
   let currentLift = 0;
   let targetLift = 0;
