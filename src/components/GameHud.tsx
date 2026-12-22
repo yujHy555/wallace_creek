@@ -429,6 +429,119 @@ export const GameHud: React.FC<GameHudProps> = ({
         ]
       : []),
   ];
+  const showBackspinBar = phase === 'flight' && backspinEligible && backspinWindowActive;
+  const setBackspinFromPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const target01 = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    onAdjustBackspin(target01 - userBackspin01);
+  };
+
+  const renderBottomBackspinBar = (compact: boolean) =>
+    phase === 'flight' && backspinEligible ? (
+      <div
+        className={`absolute inset-x-0 bottom-0 z-30 flex justify-center transition-all duration-250 ease-out ${
+          backspinWindowActive
+            ? 'opacity-100 translate-y-0 pointer-events-auto'
+            : 'opacity-0 translate-y-2 pointer-events-none'
+        }`}
+      >
+        <div
+          className={`w-full rounded-2xl bg-slate-950/76 backdrop-blur-sm border-2 border-yellow-300/75 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex flex-col ${
+            compact ? 'max-w-[330px] px-2.5 py-1.5 gap-1' : 'max-w-[440px] px-4 py-2 gap-1.5'
+          }`}
+          title="Scroll mouse wheel backward (+) or forward (−), or slide bar to dial optimal backspin — locks on landing!"
+        >
+          <div className="flex items-center justify-between gap-2 text-white font-black tracking-wide arcade-text-shadow">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`${compact ? 'text-sm' : 'text-lg'} leading-none text-yellow-300 animate-spin shrink-0`}
+                style={{ animationDuration: '2.2s' }}
+              >
+                ↻
+              </span>
+              <span className={`${compact ? 'text-[10px]' : 'text-xs'} uppercase whitespace-nowrap`}>
+                BACKSPIN
+              </span>
+              <span className={`${compact ? 'text-[8.5px]' : 'text-[10px]'} font-bold text-sky-200/90 uppercase truncate`}>
+                {compact ? `· ${Math.round(distanceToPinM)}M · LOCKS ON LAND` : `· SCROLL / SLIDE · ${Math.round(distanceToPinM)}M`}
+              </span>
+            </div>
+            <span className={`${compact ? 'text-xs' : 'text-base'} font-black text-yellow-300 tabular-nums shrink-0`}>
+              {Math.round(userBackspin01 * 100)}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 w-full">
+            <button
+              type="button"
+              onPointerDown={onFastTap(() => onAdjustBackspin(-0.1))}
+              className={`arcade-pill rounded-full flex items-center justify-center text-white font-black cursor-pointer active:scale-90 shrink-0 touch-none ${
+                compact ? 'w-7 h-7 text-sm' : 'w-8 h-8 text-base'
+              }`}
+              title="Reduce Backspin (−10%)"
+            >
+              −
+            </button>
+            <div
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  /* ignore */
+                }
+                setBackspinFromPointer(e);
+              }}
+              onPointerMove={(e) => {
+                if ((e.buttons & 1) === 0 && e.pointerType === 'mouse') return;
+                if (!e.currentTarget.hasPointerCapture(e.pointerId) && e.pointerType === 'mouse') return;
+                e.preventDefault();
+                e.stopPropagation();
+                setBackspinFromPointer(e);
+              }}
+              className={`relative flex-1 rounded-full overflow-hidden cursor-pointer touch-none ${
+                compact ? 'h-3.5' : 'h-4'
+              }`}
+              style={{
+                background: 'rgba(8, 18, 44, 0.92)',
+                border: '2px solid rgba(156, 200, 255, 0.85)',
+                boxShadow: 'inset 0 2px 5px rgba(0,0,0,0.65)',
+              }}
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-75 ease-out"
+                style={{
+                  width: `${Math.max(4, Math.round(userBackspin01 * 100))}%`,
+                  background:
+                    userBackspin01 >= 0.75
+                      ? 'linear-gradient(90deg, #38ef7d 0%, #ffd43b 50%, #ff5722 100%)'
+                      : userBackspin01 > 0
+                        ? 'linear-gradient(90deg, #22d3ee 0%, #34f5a8 60%, #fde047 100%)'
+                        : 'linear-gradient(90deg, rgba(56,189,248,0.45), rgba(253,224,71,0.55))',
+                  boxShadow: userBackspin01 > 0 ? '0 0 10px rgba(253, 224, 71, 0.75)' : 'none',
+                }}
+              />
+              <div className="absolute inset-y-0 left-1/4 w-[1.5px] bg-white/35 pointer-events-none" />
+              <div className="absolute inset-y-0 left-1/2 w-[2px] bg-white/55 pointer-events-none" />
+              <div className="absolute inset-y-0 left-3/4 w-[1.5px] bg-white/35 pointer-events-none" />
+            </div>
+            <button
+              type="button"
+              onPointerDown={onFastTap(() => onAdjustBackspin(0.1))}
+              className={`arcade-btn-gold rounded-full flex items-center justify-center text-white font-black cursor-pointer active:scale-90 shrink-0 touch-none ${
+                compact ? 'w-7 h-7 text-sm' : 'w-8 h-8 text-base'
+              }`}
+              title="Add Backspin (+10%)"
+            >
+              +
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
   const handleHighClick = () => {
     clickSfx(680);
     onAdjustLaunchHeightDeg(0.5);
@@ -1008,102 +1121,6 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* ==================== IN-FLIGHT 50M BACKSPIN LIVE SCROLL METER BAR (SMOOTH TRANSITION IN & OUT, ZERO OBSTRUCTION!) ==================== */}
-          {phase === 'flight' && backspinEligible && (
-            <div
-              className={`fixed top-[32%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 flex flex-col items-center px-4 transition-all duration-300 ease-out ${
-                backspinWindowActive
-                  ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
-                  : 'opacity-0 scale-90 -translate-y-3 pointer-events-none'
-              }`}
-            >
-              <div
-                className="arcade-card rounded-3xl px-4 sm:px-6 py-3 sm:py-3.5 flex flex-col items-center gap-2 shadow-[0_14px_38px_rgba(0,0,0,0.6)] ring-2 ring-yellow-300/80"
-                style={{ minWidth: vp.isShortLandscape ? 265 : 355 }}
-                title="Scroll mouse wheel backward (+) or forward (−) to dial optimal backspin — locks on landing!"
-              >
-                <div className="flex items-center justify-between w-full gap-3">
-                  <div className="flex items-center gap-2 text-white font-black tracking-wide arcade-text-shadow">
-                    <span className="text-xl sm:text-2xl leading-none text-yellow-300 animate-spin" style={{ animationDuration: '2.2s' }}>
-                      ↻
-                    </span>
-                    <span className="text-xs sm:text-base uppercase whitespace-nowrap">
-                      {userBackspin01 > 0 ? 'BACKSPIN METER' : 'SCROLL FOR BACKSPIN!'}
-                    </span>
-                  </div>
-                  <span className="text-sm sm:text-xl font-black text-yellow-300 arcade-text-shadow tabular-nums">
-                    {Math.round(userBackspin01 * 100)}%
-                  </span>
-                </div>
-
-                {/* Live Bidirectional Scroll-to-Backspin Progress Bar (0% .. 100%) + Instant Touch − / + Controls */}
-                <div className="flex items-center gap-2 w-full">
-                  <button
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onAdjustBackspin(-0.1);
-                    }}
-                    className="arcade-pill w-8 h-8 rounded-full flex items-center justify-center text-white font-black text-base cursor-pointer active:scale-90 shrink-0"
-                    title="Reduce Backspin (−10%)"
-                  >
-                    −
-                  </button>
-                  <div
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const target01 = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                      onAdjustBackspin(target01 - userBackspin01);
-                    }}
-                    className="relative flex-1 h-4 sm:h-5 rounded-full overflow-hidden cursor-pointer touch-none"
-                    style={{
-                      background: 'rgba(8, 18, 44, 0.92)',
-                      border: '2px solid rgba(156, 200, 255, 0.85)',
-                      boxShadow: 'inset 0 2px 6px rgba(0,0,0,0.65)',
-                    }}
-                  >
-                    <div
-                      className="h-full rounded-full transition-all duration-100 ease-out"
-                      style={{
-                        width: `${Math.max(4, Math.round(userBackspin01 * 100))}%`,
-                        background:
-                          userBackspin01 >= 0.75
-                            ? 'linear-gradient(90deg, #38ef7d 0%, #ffd43b 50%, #ff5722 100%)'
-                            : userBackspin01 > 0
-                              ? 'linear-gradient(90deg, #22d3ee 0%, #34f5a8 60%, #fde047 100%)'
-                              : 'linear-gradient(90deg, rgba(56,189,248,0.45), rgba(253,224,71,0.55))',
-                        boxShadow: userBackspin01 > 0 ? '0 0 14px rgba(253, 224, 71, 0.8)' : 'none',
-                      }}
-                    />
-                    {/* Crisp 25% / 50% / 75% measurement ticks */}
-                    <div className="absolute inset-y-0 left-1/4 w-[1.5px] bg-white/35 pointer-events-none" />
-                    <div className="absolute inset-y-0 left-1/2 w-[2px] bg-white/55 pointer-events-none" />
-                    <div className="absolute inset-y-0 left-3/4 w-[1.5px] bg-white/35 pointer-events-none" />
-                  </div>
-                  <button
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onAdjustBackspin(0.1);
-                    }}
-                    className="arcade-btn-gold w-8 h-8 rounded-full flex items-center justify-center text-white font-black text-base cursor-pointer active:scale-90 shrink-0"
-                    title="Add Backspin (+10%)"
-                  >
-                    +
-                  </button>
-                </div>
-
-                <div className="text-[10px] sm:text-xs font-extrabold tracking-wider text-sky-100/95 uppercase text-center">
-                  {`SCROLL BACK (+) / FWD (−) · LOCKS ON LANDING · ${Math.round(distanceToPinM)} M`}
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* ==================== CENTER SHOT CALLOUT BANNER ==================== */}
           {banner && phase !== 'holed' && (
             <div className="fixed top-24 sm:top-28 left-1/2 -translate-x-1/2 pointer-events-none z-30 flex flex-col items-center">
@@ -1170,39 +1187,46 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
 
-              {/* Clean Zero-Overlap Center Swing Mechanic with Responsive Scaling */}
-              <div className="flex-1 min-w-0 flex items-end justify-center gap-1 max-w-[360px] mb-0.5 pointer-events-auto">
-                <button
-                  type="button"
-                  onPointerDown={onFastTap(() => {
-                    clickSfx(540);
-                    onAdjustAimDeg(-0.5);
-                  })}
-                  className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0 touch-none"
-                  title="Fine Aim Left (-0.5°)"
+              {/* Clean Zero-Overlap Center Swing Mechanic (swaps cleanly to compact Backspin Bar at bottom during flight!) */}
+              <div className="relative flex-1 min-w-0 flex items-end justify-center gap-1 max-w-[360px] mb-0.5 pointer-events-auto">
+                <div
+                  className={`w-full flex items-end justify-center gap-1 transition-opacity duration-200 ${
+                    showBackspinBar ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                  }`}
                 >
-                  <ChevronLeft className="w-5.5 h-5.5 stroke-[3.5]" />
-                </button>
-                <div className="flex-1 min-w-0 max-w-[285px]">
-                  <SwingMeter
-                    snap={snap}
-                    compact
-                    onSwingClick={onSwingClick}
-                    onSelectCurveMode={onSelectCurveMode}
-                    onLockCurve={onLockCurve}
-                  />
+                  <button
+                    type="button"
+                    onPointerDown={onFastTap(() => {
+                      clickSfx(540);
+                      onAdjustAimDeg(-0.5);
+                    })}
+                    className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0 touch-none"
+                    title="Fine Aim Left (-0.5°)"
+                  >
+                    <ChevronLeft className="w-5.5 h-5.5 stroke-[3.5]" />
+                  </button>
+                  <div className="flex-1 min-w-0 max-w-[285px]">
+                    <SwingMeter
+                      snap={snap}
+                      compact
+                      onSwingClick={onSwingClick}
+                      onSelectCurveMode={onSelectCurveMode}
+                      onLockCurve={onLockCurve}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onPointerDown={onFastTap(() => {
+                      clickSfx(580);
+                      onAdjustAimDeg(0.5);
+                    })}
+                    className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0 touch-none"
+                    title="Fine Aim Right (+0.5°)"
+                  >
+                    <ChevronRight className="w-5.5 h-5.5 stroke-[3.5]" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onPointerDown={onFastTap(() => {
-                    clickSfx(580);
-                    onAdjustAimDeg(0.5);
-                  })}
-                  className="arcade-pill w-9 h-10 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-90 shrink-0 touch-none"
-                  title="Fine Aim Right (+0.5°)"
-                >
-                  <ChevronRight className="w-5.5 h-5.5 stroke-[3.5]" />
-                </button>
+                {renderBottomBackspinBar(true)}
               </div>
 
               <div className="flex items-center gap-1 pointer-events-auto shrink-0">
@@ -1276,36 +1300,43 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
 
-              {/* BOTTOM-CENTER: Extra-Large 3-Click Swing Arc lifted slightly with proportional spacing across all screens */}
-              <div className="flex-1 flex items-end justify-center gap-3 max-w-[780px] mb-[3.2dvh] pointer-events-auto">
-                <button
-                  onClick={() => {
-                    clickSfx(540);
-                    onAdjustAimDeg(-0.5);
-                  }}
-                  className="arcade-pill w-14 h-14 mb-7 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
-                  title="Fine Aim Left -0.5° (A / ◀)"
+              {/* BOTTOM-CENTER: Extra-Large 3-Click Swing Arc (swaps cleanly to slim bottom Backspin Bar during flight so view is NEVER blocked!) */}
+              <div className="relative flex-1 flex items-end justify-center gap-3 max-w-[780px] mb-[3.2dvh] pointer-events-auto">
+                <div
+                  className={`w-full flex items-end justify-center gap-3 transition-opacity duration-200 ${
+                    showBackspinBar ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                  }`}
                 >
-                  <ChevronLeft className="w-9 h-9 stroke-[3.6]" />
-                </button>
-                <div className="flex-1 max-w-[660px]">
-                  <SwingMeter
-                    snap={snap}
-                    onSwingClick={onSwingClick}
-                    onSelectCurveMode={onSelectCurveMode}
-                    onLockCurve={onLockCurve}
-                  />
+                  <button
+                    onClick={() => {
+                      clickSfx(540);
+                      onAdjustAimDeg(-0.5);
+                    }}
+                    className="arcade-pill w-14 h-14 mb-7 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
+                    title="Fine Aim Left -0.5° (A / ◀)"
+                  >
+                    <ChevronLeft className="w-9 h-9 stroke-[3.6]" />
+                  </button>
+                  <div className="flex-1 max-w-[660px]">
+                    <SwingMeter
+                      snap={snap}
+                      onSwingClick={onSwingClick}
+                      onSelectCurveMode={onSelectCurveMode}
+                      onLockCurve={onLockCurve}
+                    />
+                  </div>
+                  <button
+                    onClick={() => {
+                      clickSfx(580);
+                      onAdjustAimDeg(0.5);
+                    }}
+                    className="arcade-pill w-14 h-14 mb-7 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
+                    title="Fine Aim Right +0.5° (D / ▶)"
+                  >
+                    <ChevronRight className="w-9 h-9 stroke-[3.6]" />
+                  </button>
                 </div>
-                <button
-                  onClick={() => {
-                    clickSfx(580);
-                    onAdjustAimDeg(0.5);
-                  }}
-                  className="arcade-pill w-14 h-14 mb-7 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
-                  title="Fine Aim Right +0.5° (D / ▶)"
-                >
-                  <ChevronRight className="w-9 h-9 stroke-[3.6]" />
-                </button>
+                {renderBottomBackspinBar(false)}
               </div>
 
               {/* BOTTOM-RIGHT: Large Direct SWING! + Club Picker + Red/Blue Loft Arrows */}
