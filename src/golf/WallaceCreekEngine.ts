@@ -261,13 +261,13 @@ export interface CameraSettings {
 }
 
 export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
-  shotBackDist: 9.4,
-  shotHeightM: 3.15,
+  shotBackDist: 9.6,
+  shotHeightM: 3.2,
   shotSideOffsetM: 0.35,
-  shotTargetY: -2.25,
-  puttBackDist: 3.4,
-  puttHeightM: 1.55,
-  puttTargetY: -0.65,
+  shotTargetY: -2.7,
+  puttBackDist: 3.5,
+  puttHeightM: 1.6,
+  puttTargetY: -0.75,
   fovDeg: 45,
 };
 

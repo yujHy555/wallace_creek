@@ -95,17 +95,17 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
         </div>
       )}
 
-      {/* Large Prominent Smiling Glowing Arcade 3-Click Swing Arc */}
+      {/* Extra-Large Prominent Smiling Glowing Arcade 3-Click Swing Arc (consistent proportional scale!) */}
       <div
         onClick={onSwingClick}
         className="relative cursor-pointer w-full opacity-100"
         style={{
-          maxWidth: compact ? 420 : 580,
-          aspectRatio: '420 / 122',
+          maxWidth: compact ? 450 : 680,
+          aspectRatio: '420 / 126',
         }}
         title="Tap or press Space for 3-Click Swing"
       >
-        <svg viewBox="0 0 420 124" className="w-full h-full overflow-visible">
+        <svg viewBox="0 0 420 128" className="w-full h-full overflow-visible">
           <defs>
             <linearGradient id="smileArcGrad" x1="0%" y1="50%" x2="100%" y2="50%">
               <stop offset="0%" stopColor="#1de856" />
@@ -128,9 +128,9 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
             d="M 69 39 A 282 282 0 0 0 351 39"
             fill="none"
             stroke="#56f0ff"
-            strokeWidth="28"
+            strokeWidth="33"
             strokeLinecap="round"
-            opacity="0.42"
+            opacity="0.44"
             filter="url(#cyanGlow)"
           />
 
@@ -139,7 +139,7 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
             d="M 69 39 A 282 282 0 0 0 351 39"
             fill="none"
             stroke="#102247"
-            strokeWidth="26"
+            strokeWidth="30"
             strokeLinecap="round"
           />
 
@@ -148,16 +148,16 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
             d="M 69 39 A 282 282 0 0 0 351 39"
             fill="none"
             stroke="url(#smileArcGrad)"
-            strokeWidth="19"
+            strokeWidth="22.5"
             strokeLinecap="round"
           />
 
           {/* Gloss specular strip along top edge */}
           <path
-            d="M 73 36 A 282 282 0 0 0 347 36"
+            d="M 73 35.5 A 282 282 0 0 0 347 35.5"
             fill="none"
-            stroke="rgba(255,255,255,0.48)"
-            strokeWidth="5.5"
+            stroke="rgba(255,255,255,0.50)"
+            strokeWidth="6.5"
             strokeLinecap="round"
           />
 
@@ -208,16 +208,16 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({ snap, compact = false, o
             </g>
           )}
 
-          {/* Crisp Glossy Green Downward Triangle Pointer (matching clean reference!) */}
+          {/* Crisp Glossy Green Downward Triangle Pointer (larger & ultra-readable!) */}
           <g transform={`translate(${pointer.x}, ${pointer.y}) rotate(${pointer.angleDeg})`}>
             <polygon
-              points="0,8 -11,-17 11,-17"
+              points="0,10 -13,-19 13,-19"
               fill="#6af035"
               stroke="#102914"
-              strokeWidth="2.8"
+              strokeWidth="3"
               strokeLinejoin="round"
             />
-            <polygon points="0,3 -6,-13 6,-13" fill="#c7ff78" opacity="0.6" />
+            <polygon points="0,4 -7,-14 7,-14" fill="#c7ff78" opacity="0.62" />
           </g>
 
           {/* Curved Labels: POWER (left) and ACCURACY (right) matching reference */}

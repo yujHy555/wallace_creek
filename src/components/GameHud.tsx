@@ -687,24 +687,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
 
-              {/* Larger Prominent Center-Bottom Swing Mechanic + Tactile Aim Nudgers */}
-              <div className="flex-1 flex items-end justify-center gap-1.5 max-w-[460px] pointer-events-auto">
+              {/* Larger Prominent Center-Bottom Swing Mechanic lifted slightly with consistent proportional spacing */}
+              <div className="flex-1 flex items-end justify-center gap-2 max-w-[520px] mb-[2.8dvh] pointer-events-auto">
                 <button
                   onClick={() => onAdjustAimDeg(-0.5)}
-                  className="arcade-pill w-10 h-11 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95 shrink-0"
+                  className="arcade-pill w-11 h-12 mb-4 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95 shrink-0"
                   title="Fine Aim Left (-0.5°)"
                 >
-                  <ChevronLeft className="w-6 h-6 stroke-[3.4]" />
+                  <ChevronLeft className="w-7 h-7 stroke-[3.5]" />
                 </button>
-                <div className="flex-1 max-w-[380px]">
+                <div className="flex-1 max-w-[440px]">
                   <SwingMeter snap={snap} compact onSwingClick={onSwingClick} />
                 </div>
                 <button
                   onClick={() => onAdjustAimDeg(0.5)}
-                  className="arcade-pill w-10 h-11 mb-3 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95 shrink-0"
+                  className="arcade-pill w-11 h-12 mb-4 rounded-xl flex items-center justify-center text-white cursor-pointer active:scale-95 shrink-0"
                   title="Fine Aim Right (+0.5°)"
                 >
-                  <ChevronRight className="w-6 h-6 stroke-[3.4]" />
+                  <ChevronRight className="w-7 h-7 stroke-[3.5]" />
                 </button>
               </div>
 
@@ -773,24 +773,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
 
-              {/* BOTTOM-CENTER: MUCH BIGGER 3-Click Swing Arc + Bold Flanking Aim Nudgers (NO 1-4 Stepper Clutter!) */}
-              <div className="flex-1 flex items-end justify-center gap-2.5 max-w-[660px] pointer-events-auto">
+              {/* BOTTOM-CENTER: Extra-Large 3-Click Swing Arc lifted slightly with proportional spacing across all screens */}
+              <div className="flex-1 flex items-end justify-center gap-3 max-w-[780px] mb-[3.2dvh] pointer-events-auto">
                 <button
                   onClick={() => onAdjustAimDeg(-0.5)}
-                  className="arcade-pill w-13 h-13 mb-6 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
+                  className="arcade-pill w-14 h-14 mb-7 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
                   title="Fine Aim Left -0.5° (A / ◀)"
                 >
-                  <ChevronLeft className="w-8 h-8 stroke-[3.6]" />
+                  <ChevronLeft className="w-9 h-9 stroke-[3.6]" />
                 </button>
-                <div className="flex-1 max-w-[560px]">
+                <div className="flex-1 max-w-[660px]">
                   <SwingMeter snap={snap} onSwingClick={onSwingClick} />
                 </div>
                 <button
                   onClick={() => onAdjustAimDeg(0.5)}
-                  className="arcade-pill w-13 h-13 mb-6 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
+                  className="arcade-pill w-14 h-14 mb-7 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-115 active:scale-95 shrink-0"
                   title="Fine Aim Right +0.5° (D / ▶)"
                 >
-                  <ChevronRight className="w-8 h-8 stroke-[3.6]" />
+                  <ChevronRight className="w-9 h-9 stroke-[3.6]" />
                 </button>
               </div>
 
