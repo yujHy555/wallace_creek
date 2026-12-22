@@ -898,6 +898,38 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 </div>
               </div>
 
+              {/* Real-Time SSAO Ambient Occlusion (Optional Desktop Boost — Contact Shadows Always Active!) */}
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-sky-300/30 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-amber-200">SSAO Ambient Occlusion (Desktop)</span>
+                  <button
+                    onClick={() => onUpdatePostProcess({ ssaoEnabled: !postProcess.ssaoEnabled })}
+                    className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
+                      postProcess.ssaoEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {postProcess.ssaoEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                {postProcess.ssaoEnabled && (
+                  <label className="block">
+                    <div className="flex justify-between mb-0.5">
+                      <span>AO Crevice Strength</span>
+                      <span>{postProcess.ssaoStrength.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.2}
+                      step={0.05}
+                      value={postProcess.ssaoStrength}
+                      onChange={(e) => onUpdatePostProcess({ ssaoStrength: Number(e.target.value) })}
+                      className="w-full accent-amber-300 cursor-pointer"
+                    />
+                  </label>
+                )}
+              </div>
+
               {/* Pixel Art Mode */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-fuchsia-300/40 space-y-2">
                 <div className="flex items-center justify-between">

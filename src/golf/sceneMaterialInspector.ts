@@ -1,11 +1,13 @@
 import {
   AbstractMesh,
   Color3,
+  HighlightLayer,
   Material,
+  Mesh,
   PBRMaterial,
   StandardMaterial,
 } from '@babylonjs/core';
-import '@babylonjs/core/Rendering/outlineRenderer';
+import '@babylonjs/core/Layers/effectLayerSceneComponent';
 
 export interface EditableMaterialParams {
   albedoHex: string;
@@ -160,30 +162,43 @@ function applyParamsToMaterial(mat: Material, p: EditableMaterialParams): void {
 export class SceneMaterialInspector {
   private records = new Map<string, InternalMaterialRecord>();
   private meshToId = new Map<AbstractMesh, string>();
-  private outlinedMeshes: AbstractMesh[] = [];
+  private highlightLayer: HighlightLayer | null = null;
 
   public setHighlightOutline(id: string | null): void {
-    // Clear previous selection outline cleanly
-    for (const m of this.outlinedMeshes) {
-      if (!m.isDisposed()) {
-        m.renderOutline = false;
-      }
+    if (this.highlightLayer) {
+      this.highlightLayer.removeAllMeshes();
+      this.highlightLayer.isEnabled = false;
     }
-    this.outlinedMeshes = [];
-
     if (!id) return;
     const rec = this.records.get(id);
-    if (!rec) return;
+    if (!rec || rec.meshes.length === 0) return;
+
+    const firstValid = rec.meshes.find((m) => !m.isDisposed());
+    if (!firstValid) return;
+
+    if (!this.highlightLayer) {
+      const hl = new HighlightLayer('wallaceDevSelectHighlight', firstValid.getScene(), {
+        mainTextureRatio: 0.5,
+        blurHorizontalSize: 1.0,
+        blurVerticalSize: 1.0,
+      });
+      hl.innerGlow = false;
+      hl.outerGlow = true;
+      this.highlightLayer = hl;
+    }
 
     const outlineCol = Color3.FromHexString('#ffe14d');
+    this.highlightLayer.isEnabled = true;
     for (const m of rec.meshes) {
-      if (m.isDisposed() || !m.isVisible) continue;
-      const radius = m.getBoundingInfo()?.boundingSphere?.radiusWorld ?? 1.5;
-      m.outlineColor = outlineCol;
-      m.outlineWidth = Math.max(0.03, Math.min(0.16, radius * 0.028));
-      m.renderOutline = true;
-      this.outlinedMeshes.push(m);
+      if (m instanceof Mesh && !m.isDisposed() && m.isVisible) {
+        this.highlightLayer.addMesh(m, outlineCol);
+      }
     }
+  }
+
+  public dispose(): void {
+    this.highlightLayer?.dispose();
+    this.highlightLayer = null;
   }
 
   public indexSceneMeshes(meshes: AbstractMesh[]): void {

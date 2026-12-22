@@ -67,19 +67,19 @@ export const DEFAULT_GREEN_TURF: GreenTurfSettings = {
   darkHex: '#56941b',
 };
 
-/** Manicured emerald diamond-cut Inner Tee Box (warm sunlit balanced default — matte, zero shine!) */
+/** Manicured emerald diamond-cut Inner Tee Box (user-calibrated bright sunlit diamond — matte, zero shine!) */
 export const DEFAULT_TEE_INNER_TURF: GreenTurfSettings = {
   pattern: 'diamond',
   stripeWidthM: 0.85,
   mowAngleDeg: 38,
-  stripeContrast: 0.72,
-  crossCutBlend: 0.08,
+  stripeContrast: 0.78,
+  crossCutBlend: 0.06,
   edgeSoftness: 0.04,
-  bladeGrain: 0.52,
-  sheenNormalStrength: 0.22,
+  bladeGrain: 0.55,
+  sheenNormalStrength: 0.25,
   roughness: 0.95,
-  lightHex: '#7ebd3d',
-  darkHex: '#4e8a26',
+  lightHex: '#96d44f',
+  darkHex: '#61a733',
 };
 
 /** Manicured sunlit olive-emerald Outer Tee Box with wider mower passes (matte, zero shine!) */
@@ -419,6 +419,9 @@ class ParametricMownTurfPlugin extends MaterialPluginBase {
             float grainMod = 1.0 + fineBlade + microBlade + macroPatch;
 
             surfaceAlbedo = clamp(mix(cDark, cLight, passVal) * grainMod, vec3(0.01), vec3(1.0));
+            #ifdef VERTEXCOLOR
+              surfaceAlbedo *= vColor.rgb;
+            #endif
 
             // Subtle directional mower-lay normal tilt so alternating stripes catch diffuse sunlight authentically!
             vec3 mowT = vec3(mCos, 0.0, -mSin);
@@ -458,6 +461,10 @@ export function createParametricGreenMaterial(
   mat.twoSidedLighting = false;
 
   const plugin = new ParametricMownTurfPlugin(mat);
+
+  if (tag === 'tee_inner') {
+    applyInnerTeePerimeterBevel(turfMeshes);
+  }
 
   for (const m of turfMeshes) {
     m.material = mat;
@@ -1545,4 +1552,131 @@ export function createStylizedBunkerSandMaterial(
       mat.dispose();
     },
   };
+}
+
+/**
+ * Sculpts a manicured 2.8cm raised bevel drop-off + soft mowed-edge AO crease around the exact
+ * perimeter of the Inner Tee Box so it separates cleanly from the Outer Tee Box with zero seams!
+ */
+function applyInnerTeePerimeterBevel(meshes: AbstractMesh[]): void {
+  for (const mesh of meshes) {
+    const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+    const indices = mesh.getIndices();
+    if (!pos || !indices || pos.length < 9) continue;
+
+    if (mesh instanceof Mesh) {
+      mesh.makeGeometryUnique();
+    }
+    const wasFrozen = mesh.isWorldMatrixFrozen;
+    if (wasFrozen) mesh.unfreezeWorldMatrix();
+    mesh.computeWorldMatrix(true);
+    const wm = mesh.getWorldMatrix();
+    const invWm = wm.clone().invert();
+
+    const vertCount = pos.length / 3;
+    const worldPts: Vector3[] = new Array(vertCount);
+    const posKeys: string[] = new Array(vertCount);
+    for (let i = 0; i < vertCount; i++) {
+      const wp = Vector3.TransformCoordinates(new Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]), wm);
+      worldPts[i] = wp;
+      posKeys[i] = `${Math.round(wp.x * 100)},${Math.round(wp.z * 100)}`;
+    }
+
+    // Detect true outer perimeter edges (edges shared by only 1 triangle after position-welding!)
+    const edgeCount = new Map<string, { count: number; a: number; b: number }>();
+    const addEdge = (ia: number, ib: number) => {
+      const ka = posKeys[ia];
+      const kb = posKeys[ib];
+      if (ka === kb) return;
+      const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const existing = edgeCount.get(key);
+      if (existing) existing.count++;
+      else edgeCount.set(key, { count: 1, a: ia, b: ib });
+    };
+
+    for (let t = 0; t < indices.length; t += 3) {
+      const i0 = indices[t];
+      const i1 = indices[t + 1];
+      const i2 = indices[t + 2];
+      addEdge(i0, i1);
+      addEdge(i1, i2);
+      addEdge(i2, i0);
+    }
+
+    const boundaryPts: Array<{ x: number; z: number }> = [];
+    const seenB = new Set<string>();
+    for (const entry of edgeCount.values()) {
+      if (entry.count === 1) {
+        for (const idx of [entry.a, entry.b]) {
+          const k = posKeys[idx];
+          if (!seenB.has(k)) {
+            seenB.add(k);
+            boundaryPts.push({ x: worldPts[idx].x, z: worldPts[idx].z });
+          }
+        }
+      }
+    }
+
+    if (boundaryPts.length < 4) {
+      if (wasFrozen) mesh.freezeWorldMatrix();
+      continue;
+    }
+
+    const updatedPos = new Float32Array(pos);
+    const colors = new Float32Array(vertCount * 4);
+    const bevelWidthM = 0.42;
+
+    for (let i = 0; i < vertCount; i++) {
+      const p = worldPts[i];
+      let minDistSq = Infinity;
+      for (let j = 0; j < boundaryPts.length; j++) {
+        const dx = p.x - boundaryPts[j].x;
+        const dz = p.z - boundaryPts[j].z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDistSq) minDistSq = dSq;
+      }
+      const distM = Math.sqrt(minDistSq);
+      const tRaw = Math.max(0, Math.min(1, distM / bevelWidthM));
+      // Smooth S-curve bevel rise (0 right on perimeter seam -> +2.8cm manicured inner pad!)
+      const bevelT = tRaw * tRaw * (3 - 2 * tRaw);
+      const liftY = bevelT * 0.028;
+
+      const liftedLocal = Vector3.TransformCoordinates(new Vector3(p.x, p.y + liftY, p.z), invWm);
+      updatedPos[i * 3] = liftedLocal.x;
+      updatedPos[i * 3 + 1] = liftedLocal.y;
+      updatedPos[i * 3 + 2] = liftedLocal.z;
+
+      // Subtle manicured mowed-edge drop-off shadow along outer perimeter (0.64 at seam -> 1.0 inside!)
+      const edgeAo = 0.64 + 0.36 * Math.pow(bevelT, 0.72);
+      colors[i * 4] = edgeAo;
+      colors[i * 4 + 1] = edgeAo;
+      colors[i * 4 + 2] = edgeAo * 0.96;
+      colors[i * 4 + 3] = 1.0;
+    }
+
+    mesh.setVerticesData(VertexBuffer.PositionKind, updatedPos, false);
+    mesh.setVerticesData(VertexBuffer.ColorKind, colors, false);
+    mesh.useVertexColors = true;
+    // Preserve original glTF handedness-correct normals (never invert normals under __root__ negative-Z scale!)
+    // and ensure every normal points strictly skyward in world space so sunlight illuminates the tee pad cleanly!
+    const existingNormals = mesh.getVerticesData(VertexBuffer.NormalKind);
+    if (existingNormals && existingNormals.length === updatedPos.length) {
+      const fixedNormals = new Float32Array(existingNormals);
+      for (let i = 0; i < vertCount; i++) {
+        const wn = Vector3.TransformNormal(
+          new Vector3(fixedNormals[i * 3], fixedNormals[i * 3 + 1], fixedNormals[i * 3 + 2]),
+          wm,
+        );
+        if (wn.y < 0) {
+          fixedNormals[i * 3] = -fixedNormals[i * 3];
+          fixedNormals[i * 3 + 1] = -fixedNormals[i * 3 + 1];
+          fixedNormals[i * 3 + 2] = -fixedNormals[i * 3 + 2];
+        }
+      }
+      mesh.setVerticesData(VertexBuffer.NormalKind, fixedNormals, false);
+    }
+    mesh.refreshBoundingInfo({});
+    mesh.computeWorldMatrix(true);
+    if (wasFrozen) mesh.freezeWorldMatrix();
+  }
 }
