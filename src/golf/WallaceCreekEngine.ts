@@ -616,6 +616,14 @@ export class WallaceCreekEngine {
   private treeMeshColliders: TreeMeshCollider[] = [];
   private glbTreeMinimapMarkers: MinimapTreeMarker[] = [];
   private occludableProps: OccludableProp[] = [];
+  private cameraSolidBoxes: Array<{
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+  }> = [];
   private teePos = new Vector3(0, 0, 0);
   private pinPos = new Vector3(-50, -11.4, -117);
   private greenPinBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
@@ -2361,6 +2369,7 @@ export class WallaceCreekEngine {
       this.treeMeshColliders = [];
       this.glbTreeMinimapMarkers = [];
       this.occludableProps = [];
+      this.cameraSolidBoxes = [];
       this.cloudMeshes = [];
       const greenMeshes: AbstractMesh[] = [];
       const teeInnerMeshes: AbstractMesh[] = [];
@@ -2941,6 +2950,16 @@ export class WallaceCreekEngine {
       }
       for (const signMesh of teeSignMeshes) {
         this.groundMeshToTerrain(signMesh, 0.035);
+        signMesh.computeWorldMatrix(true);
+        const sbb = signMesh.getBoundingInfo().boundingBox;
+        this.cameraSolidBoxes.push({
+          minX: sbb.minimumWorld.x,
+          maxX: sbb.maximumWorld.x,
+          minY: sbb.minimumWorld.y,
+          maxY: sbb.maximumWorld.y,
+          minZ: sbb.minimumWorld.z,
+          maxZ: sbb.maximumWorld.z,
+        });
       }
       this.groundFloatingTreesToTerrain(result.meshes);
 
@@ -3927,10 +3946,13 @@ export class WallaceCreekEngine {
       this.waterSplashPos = null;
       const ideal = this.computeIdealCamera();
       this.camPosCurrent.copyFrom(ideal.pos);
+      this.enforceCameraNoClip(this.camPosCurrent, this.ballState.pos, false);
       if (wasActivePhase) {
         golfAudio.playCameraZoom('in');
       }
       this.camTargetCurrent.copyFrom(ideal.target);
+      this.camera.position.copyFrom(this.camPosCurrent);
+      this.camera.setTarget(this.camTargetCurrent);
     }
 
     this.updateShotPreview();
@@ -5188,6 +5210,7 @@ export class WallaceCreekEngine {
 
     const k = Math.min(1, dt * 2.4);
     Vector3.LerpToRef(this.camPosCurrent, desiredPos, k, this.camPosCurrent);
+    this.enforceCameraNoClip(this.camPosCurrent, desiredTarget, true);
     Vector3.LerpToRef(this.camTargetCurrent, desiredTarget, k, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -5209,6 +5232,7 @@ export class WallaceCreekEngine {
     const b = Vector3.Lerp(midHover, idealTee.pos, ease);
     this.camPosCurrent.copyFrom(Vector3.Lerp(a, b, ease));
     this.camTargetCurrent.copyFrom(Vector3.Lerp(this.pinPos, idealTee.target, ease));
+    this.enforceCameraNoClip(this.camPosCurrent, this.camTargetCurrent, true);
 
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -5645,6 +5669,7 @@ export class WallaceCreekEngine {
       this.pinPos.z + Math.sin(angle) * 4.2,
     );
     Vector3.LerpToRef(this.camPosCurrent, targetCamPos, Math.min(1, dt * 3), this.camPosCurrent);
+    this.enforceCameraNoClip(this.camPosCurrent, this.pinPos, false);
     Vector3.LerpToRef(this.camTargetCurrent, this.pinPos.add(new Vector3(0, 0.25, 0)), Math.min(1, dt * 4), this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -5727,15 +5752,206 @@ export class WallaceCreekEngine {
   private updateCameraSmooth(dt: number): void {
     const ideal = this.computeIdealCamera();
     const isOrbit = this.cameraMode === 'green_orbit';
-    const safePos = isOrbit ? ideal.pos : this.applyTerrainSpringArm(this.ballState.pos, ideal.pos);
+    const focusPt = isOrbit ? this.pinPos : this.ballState.pos;
+    const safePos = isOrbit ? ideal.pos.clone() : this.applyTerrainSpringArm(focusPt, ideal.pos);
+    this.enforceCameraNoClip(safePos, focusPt, isOrbit);
     // Super-responsive 1:1 camera glide during touch aiming on mobile (zero sluggish rubber-band lag!)
     const trackRate = isOrbit ? 3.6 : this.isTouchDrag && this.isDragging ? 24.0 : this.isDragging ? 14.0 : 7.5;
     const k = 1 - Math.exp(-trackRate * dt);
+    const prevX = this.camPosCurrent.x;
+    const prevY = this.camPosCurrent.y;
+    const prevZ = this.camPosCurrent.z;
     Vector3.LerpToRef(this.camPosCurrent, safePos, k, this.camPosCurrent);
+    // Enforce hard no-clip AFTER lerp so the moving camera can NEVER slice through hills, banks, water, trees, or rocks!
+    this.enforceCameraNoClip(this.camPosCurrent, focusPt, isOrbit, prevX, prevY, prevZ);
     Vector3.LerpToRef(this.camTargetCurrent, ideal.target, k, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
-    this.updateCameraObstacleFade(dt, isOrbit ? this.pinPos : this.ballState.pos);
+    this.updateCameraObstacleFade(dt, focusPt);
+  }
+
+  /**
+   * Universal Hard 3D Camera No-Clip Collision Guard:
+   * Guarantees the camera lens NEVER flies through terrain, steep banks, water surface, boulders,
+   * coastal rocks, trees, scattered hillside pines, or 3D course signs (even when chasing a ball into water!).
+   */
+  private enforceCameraNoClip(
+    pos: Vector3,
+    focusPos?: Vector3,
+    highClearance = false,
+    prevX?: number,
+    prevY?: number,
+    prevZ?: number,
+  ): void {
+    const isPuttCam = !highClearance && this.cameraMode === 'putting';
+    const groundClear = highClearance ? 1.95 : isPuttCam ? 0.65 : 1.05;
+    const waterClear = highClearance ? 2.45 : 1.85;
+    const footRad = highClearance ? 1.35 : 0.9;
+
+    // 1. 5-Point Camera Footprint Terrain + Hard Water Floor Check (center + 4 compass offsets around lens)
+    let highestSurfY = this.hasWaterPlane ? this.waterLevelY + waterClear - groundClear : -Infinity;
+    const probes: Array<[number, number]> = [
+      [pos.x, pos.z],
+      [pos.x + footRad, pos.z],
+      [pos.x - footRad, pos.z],
+      [pos.x, pos.z + footRad],
+      [pos.x, pos.z - footRad],
+    ];
+    for (let i = 0; i < probes.length; i++) {
+      const [px, pz] = probes[i];
+      const g = this.sampleTerrain(px, pz, Math.max(pos.y + 24, 42));
+      if (g.hit) {
+        const surfMinY = g.surface === 'water' ? g.y + waterClear : g.y + groundClear;
+        if (surfMinY - groundClear > highestSurfY) {
+          highestSurfY = surfMinY - groundClear;
+        }
+      }
+    }
+
+    // 2. Sweep midpoint check from previous frame camera pos so fast swoops never tunnel through a bank/ridge!
+    if (prevX !== undefined && prevY !== undefined && prevZ !== undefined) {
+      const mx = (prevX + pos.x) * 0.5;
+      const mz = (prevZ + pos.z) * 0.5;
+      const gm = this.sampleTerrain(mx, mz, Math.max(Math.max(prevY, pos.y) + 24, 42));
+      if (gm.hit) {
+        const midMinY = gm.surface === 'water' ? gm.y + waterClear : gm.y + groundClear;
+        if (midMinY - groundClear > highestSurfY) {
+          highestSurfY = midMinY - groundClear;
+        }
+      }
+    }
+
+    const minFloorY = highestSurfY + groundClear;
+    if (Number.isFinite(minFloorY) && pos.y < minFloorY) {
+      pos.y = minFloorY;
+    }
+
+    // 3. Solid 3D Prop / Tree / Boulder / Sign AABB Collision Repulsion (smoothly glides around or over every solid object!)
+    const objPad = highClearance ? 1.45 : 0.85;
+    const pushOutOfBox = (minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number) => {
+      const bMinX = minX - objPad;
+      const bMaxX = maxX + objPad;
+      const bMinY = minY - 0.4;
+      const bMaxY = maxY + objPad * 0.75;
+      const bMinZ = minZ - objPad;
+      const bMaxZ = maxZ + objPad;
+
+      if (
+        pos.x > bMinX &&
+        pos.x < bMaxX &&
+        pos.y > bMinY &&
+        pos.y < bMaxY &&
+        pos.z > bMinZ &&
+        pos.z < bMaxZ
+      ) {
+        const dUp = bMaxY - pos.y;
+        const dLeft = pos.x - bMinX;
+        const dRight = bMaxX - pos.x;
+        const dBack = pos.z - bMinZ;
+        const dFwd = bMaxZ - pos.z;
+        const minHoriz = Math.min(dLeft, dRight, dBack, dFwd);
+        // Prefer lifting cleanly over low rocks/signs/canopies, or sliding smoothly around tall trunks!
+        if (dUp <= minHoriz + 1.1 || dUp < 2.2) {
+          pos.y = bMaxY;
+        } else if (minHoriz === dLeft) {
+          pos.x = bMinX;
+        } else if (minHoriz === dRight) {
+          pos.x = bMaxX;
+        } else if (minHoriz === dBack) {
+          pos.z = bMinZ;
+        } else {
+          pos.z = bMaxZ;
+        }
+      }
+    };
+
+    // Guard against ALL GLB boulders, rocks, fences, trees & bushes
+    for (let i = 0; i < this.occludableProps.length; i++) {
+      const p = this.occludableProps[i];
+      // Skip giant merged multi-rock bounding boxes (> 14m radius) here — their exact rock meshes are already guarded by 5-point sampleTerrain!
+      if (p.isRock && p.radius > 14) continue;
+      pushOutOfBox(p.minX, p.maxX, p.minY, p.maxY, p.minZ, p.maxZ);
+    }
+
+    // Guard against 3D HOLE 7 sign & any other solid boxes
+    for (let i = 0; i < this.cameraSolidBoxes.length; i++) {
+      const b = this.cameraSolidBoxes[i];
+      pushOutOfBox(b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
+    }
+
+    // Guard against ALL scattered hillside pine trees (trunks + boughs)
+    if (this.pineForestScatter) {
+      const bases = this.pineForestScatter.treeBases;
+      for (let i = 0; i < bases.length; i++) {
+        const tb = bases[i];
+        const safeR = Math.max(1.8, tb.radius * 0.85) + (highClearance ? 1.1 : 0.65);
+        const dx = pos.x - tb.x;
+        const dz = pos.z - tb.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < safeR * safeR && pos.y < tb.refY + 12.5 && pos.y > tb.refY - 1.5) {
+          const dist = Math.sqrt(distSq);
+          if (pos.y > tb.refY + 9.0) {
+            pos.y = tb.refY + 12.6;
+          } else if (dist > 1e-3) {
+            const push = safeR / dist;
+            pos.x = tb.x + dx * push;
+            pos.z = tb.z + dz * push;
+          } else {
+            pos.x += safeR;
+          }
+        }
+      }
+    }
+
+    // Guard against ALL procedural coastal sea rocks
+    if (this.coastalSeaScenery) {
+      const rocks = this.coastalSeaScenery.rockFootprints;
+      for (let i = 0; i < rocks.length; i++) {
+        const rf = rocks[i];
+        const safeR = rf.radius + (highClearance ? 1.8 : 1.1);
+        const dx = pos.x - rf.x;
+        const dz = pos.z - rf.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < safeR * safeR && pos.y < rf.topY + 1.8) {
+          if (rf.topY + 1.8 - pos.y < 3.5) {
+            pos.y = rf.topY + 1.85;
+          } else {
+            const dist = Math.sqrt(distSq) || 0.001;
+            const push = safeR / dist;
+            pos.x = rf.x + dx * push;
+            pos.z = rf.z + dz * push;
+          }
+        }
+      }
+    }
+
+    // 4. Final post-repulsion ground + water safety re-clamp (if pushed sideways onto a higher bank!)
+    const gFinal = this.sampleTerrain(pos.x, pos.z, Math.max(pos.y + 24, 42));
+    if (gFinal.hit) {
+      const finalMinY = gFinal.surface === 'water' ? gFinal.y + waterClear : gFinal.y + groundClear;
+      if (pos.y < finalMinY) pos.y = finalMinY;
+    }
+    if (this.hasWaterPlane && pos.y < this.waterLevelY + waterClear) {
+      pos.y = this.waterLevelY + waterClear;
+    }
+
+    // 5. Sightline ridge clearance between camera and focus point (never let a hill crest slice between camera & ball/water!)
+    if (focusPos && highClearance) {
+      let extraLift = 0;
+      for (const t of [0.25, 0.5, 0.75]) {
+        const sx = pos.x + (focusPos.x - pos.x) * t;
+        const sz = pos.z + (focusPos.z - pos.z) * t;
+        const lineY = pos.y + (focusPos.y + 0.4 - pos.y) * t;
+        const gs = this.sampleTerrain(sx, sz, Math.max(lineY + 20, 36));
+        if (gs.hit && gs.surface !== 'water' && gs.y + 1.15 > lineY) {
+          const needed = (gs.y + 1.15 - lineY) / Math.max(0.25, 1 - t);
+          if (needed > extraLift) extraLift = needed;
+        }
+      }
+      if (extraLift > 0) {
+        pos.y += Math.min(14, extraLift);
+      }
+    }
   }
 
   /**
@@ -5913,10 +6129,15 @@ export class WallaceCreekEngine {
       const lockedFwd = this.aimDirXZ.lengthSquared() > 0.01 ? this.aimDirXZ : new Vector3(0, 0, -1);
       const midTarget = Vector3.Lerp(ball, this.pinPos, 0.28);
       const idealPos = ball.subtract(lockedFwd.scale(5.4)).add(new Vector3(0, 2.65, 0));
+      this.enforceCameraNoClip(idealPos, ball, false);
       const idealTarget = new Vector3(midTarget.x, ball.y + 0.12, midTarget.z);
       const posSmooth = 1 - Math.exp(-2.6 * dt);
       const tgtSmooth = 1 - Math.exp(-4.4 * dt);
+      const prevX = this.camPosCurrent.x;
+      const prevY = this.camPosCurrent.y;
+      const prevZ = this.camPosCurrent.z;
       Vector3.LerpToRef(this.camPosCurrent, idealPos, posSmooth, this.camPosCurrent);
+      this.enforceCameraNoClip(this.camPosCurrent, ball, false, prevX, prevY, prevZ);
       Vector3.LerpToRef(this.camTargetCurrent, idealTarget, tgtSmooth, this.camTargetCurrent);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
@@ -5967,28 +6188,8 @@ export class WallaceCreekEngine {
       idealPos = sightFocus.add(pushDir.scale(minDist));
     }
 
-    // Keep camera safely above terrain surface AND clear of any hills/mounds/banks concealing the ball!
-    const camGround = this.sampleTerrain(idealPos.x, idealPos.z, Math.max(idealPos.y + 18, 30));
-    const minSafeY = camGround.hit ? camGround.y + 2.0 : Math.min(this.teePos.y, this.pinPos.y) + 2.4;
-    if (idealPos.y < minSafeY) {
-      idealPos.y = minSafeY;
-    }
-
-    // 3-point terrain sightline ridge clearance check: lifts broadcast camera cleanly over any blocking ridge/bank!
-    if (this.flightElapsed >= 0.38) {
-      let extraLift = 0;
-      for (const t of [0.25, 0.5, 0.75]) {
-        const px = idealPos.x + (sightFocus.x - idealPos.x) * t;
-        const pz = idealPos.z + (sightFocus.z - idealPos.z) * t;
-        const lineY = idealPos.y + (sightFocus.y + 0.35 - idealPos.y) * t;
-        const gMid = this.sampleTerrain(px, pz, Math.max(lineY + 18, 32));
-        if (gMid.hit && gMid.surface !== 'water' && gMid.y + 1.1 > lineY) {
-          const neededAtCam = (gMid.y + 1.1 - lineY) / Math.max(0.25, 1 - t);
-          if (neededAtCam > extraLift) extraLift = neededAtCam;
-        }
-      }
-      idealPos.y += Math.min(12, extraLift);
-    }
+    // Enforce full 3D terrain, water, tree, rock & ridge no-clip on BOTH the ideal target AND the live lerped camera!
+    this.enforceCameraNoClip(idealPos, sightFocus, true);
 
     if (!this.ballState.inWater && idealTarget.y < Math.min(this.teePos.y, this.pinPos.y) - 6) {
       idealTarget.y = Math.min(this.teePos.y, this.pinPos.y);
@@ -5998,7 +6199,11 @@ export class WallaceCreekEngine {
     const onGreenRoll = this.ballState.hasBounced || this.ballState.rolling;
     const posK = 1 - Math.exp(-(onGreenRoll ? 2.4 : 3.8) * dt);
     const tgtK = 1 - Math.exp(-(onGreenRoll ? 4.8 : 6.5) * dt);
+    const prevX = this.camPosCurrent.x;
+    const prevY = this.camPosCurrent.y;
+    const prevZ = this.camPosCurrent.z;
     Vector3.LerpToRef(this.camPosCurrent, idealPos, posK, this.camPosCurrent);
+    this.enforceCameraNoClip(this.camPosCurrent, sightFocus, true, prevX, prevY, prevZ);
     Vector3.LerpToRef(this.camTargetCurrent, idealTarget, tgtK, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -6439,6 +6644,7 @@ export class WallaceCreekEngine {
     this.pickableSurfaces = [];
     this.treeMeshColliders = [];
     this.occludableProps = [];
+    this.cameraSolidBoxes = [];
     this.cloudMeshes = [];
     this.scene.dispose();
     this.engine.dispose();
