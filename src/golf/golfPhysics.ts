@@ -54,6 +54,8 @@ export interface BallSimState {
   startPos: Vector3;
   launchSpeedMs: number;
   launchSpinRpm: number;
+  /** Magnitude of user-selected Draw/Fade curve (0 = straight .. 1 = max extreme Draw/Fade) */
+  shotCurveMag01: number;
   userBackspin01: number;
   restTimer: number;
   bounceCount: number;
@@ -88,6 +90,7 @@ export function createIdleBallState(pos: Vector3, surface: SurfaceType): BallSim
     startPos: pos.clone(),
     launchSpeedMs: 0,
     launchSpinRpm: 0,
+    shotCurveMag01: 0,
     userBackspin01: 0,
     restTimer: 0,
     bounceCount: 0,
@@ -166,6 +169,7 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
       startPos: input.startPos.clone(),
       launchSpeedMs: puttSpeed,
       launchSpinRpm: 120,
+      shotCurveMag01: 0,
       userBackspin01: 0,
       restTimer: 0,
       bounceCount: 0,
@@ -258,6 +262,7 @@ export function launchGolfBall(input: ShotLaunchInput): BallSimState {
     startPos: input.startPos.clone(),
     launchSpeedMs: ballSpeed,
     launchSpinRpm: Math.round(backspinRpm),
+    shotCurveMag01: absCurve,
     userBackspin01: extraBackspin01,
     restTimer: 0,
     bounceCount: 0,
@@ -318,9 +323,12 @@ export function stepGolfBall(
     if (!state.rolling) {
       // === AERODYNAMIC FLIGHT PHASE (Drag + Magnus Lift & Curve + Gravity + Altitude-Gradient 3D Wind) ===
       // Wind blows stronger higher above the trees & valley floor (makes Low Punch shots cut through wind!)
+      // Large/extreme Draw & Fade shots (>35% curve) cut through wind slightly steadier (up to -32% wind sensitivity at 100% curve)
       const altAboveStart = Math.max(0, state.pos.y - state.startPos.y);
       const altWindScale = 0.85 + 0.45 * Math.min(1.2, altAboveStart / 22);
-      const effectiveWind = windVecXZ.scale(altWindScale);
+      const largeCurve01 = Math.max(0, (state.shotCurveMag01 - 0.35) / 0.65);
+      const curveWindDamp = 1.0 - largeCurve01 * 0.32;
+      const effectiveWind = windVecXZ.scale(altWindScale * curveWindDamp);
 
       const vRel = state.vel.subtract(effectiveWind);
       const speed = vRel.length();
