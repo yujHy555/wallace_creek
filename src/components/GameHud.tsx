@@ -12,6 +12,7 @@ import {
   Home,
   Maximize2,
   Minimize2,
+  Orbit,
   Pause,
   Plane,
   RefreshCw,
@@ -74,6 +75,7 @@ interface GameHudProps {
   onSelectCurveMode: (mode: ShotCurveMode) => void;
   onLockCurve: (explicit01?: number) => void;
   onToggleScout: () => void;
+  onToggleGreenOrbit: () => void;
   onTogglePullback: () => void;
   onRandomizePin: () => void;
   onToggleFlyover: () => void;
@@ -162,6 +164,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSelectCurveMode,
   onLockCurve,
   onToggleScout,
+  onToggleGreenOrbit,
   onTogglePullback,
   onRandomizePin,
   onToggleFlyover,
@@ -497,6 +500,18 @@ export const GameHud: React.FC<GameHudProps> = ({
                     </button>
                     <button
                       onClick={() => {
+                        clickSfx(690);
+                        onToggleGreenOrbit();
+                      }}
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer active:scale-95 text-white ${
+                        cameraMode === 'green_orbit' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill'
+                      }`}
+                      title="360° Continuous Green Fly-Around"
+                    >
+                      <Orbit className="w-4.5 h-4.5" strokeWidth={2.4} />
+                    </button>
+                    <button
+                      onClick={() => {
                         clickSfx(600);
                         onToggleGreenGrid();
                       }}
@@ -622,6 +637,18 @@ export const GameHud: React.FC<GameHudProps> = ({
                             title={phase === 'flyover' ? 'Cancel Flythrough (V)' : 'Hole Flythrough (V)'}
                           >
                             <Plane className={topIconCls} strokeWidth={2.35} />
+                          </button>
+                          <button
+                            onClick={() => {
+                              clickSfx(690);
+                              onToggleGreenOrbit();
+                            }}
+                            className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
+                              cameraMode === 'green_orbit' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
+                            }`}
+                            title="360° Continuous Green Fly-Around"
+                          >
+                            <Orbit className={topIconCls} strokeWidth={2.35} />
                           </button>
                           <button
                             onClick={() => {
@@ -796,28 +823,73 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* ==================== IN-FLIGHT 50M BACKSPIN CALLOUT (LARGE CENTER-SCREEN, ZERO UI OBSTRUCTION!) ==================== */}
+          {/* ==================== IN-FLIGHT 50M BACKSPIN LIVE SCROLL METER BAR (SMOOTH TRANSITION IN & OUT, ZERO OBSTRUCTION!) ==================== */}
           {phase === 'flight' && backspinEligible && (
-            <div className="fixed top-[36%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-auto flex flex-col items-center px-4">
-              {backspinWindowActive ? (
-                <button
-                  onClick={() => onAdjustBackspin(0.5)}
-                  className="arcade-btn-gold px-7 sm:px-9 py-3 sm:py-4 rounded-3xl text-white font-black tracking-wide arcade-text-shadow flex items-center gap-3 cursor-pointer animate-pulse shadow-[0_12px_36px_rgba(0,0,0,0.55)] ring-4 ring-yellow-200/80"
-                >
-                  <span className="text-2xl sm:text-3xl leading-none">↻</span>
-                  <span className="text-base sm:text-xl lg:text-2xl whitespace-nowrap">
-                    {userBackspin01 > 0
-                      ? `BACKSPIN ${Math.round(userBackspin01 * 100)}% — SCROLL BACK!`
-                      : `SCROLL BACK FOR BACKSPIN! (${Math.round(distanceToPinM)} M)`}
+            <div
+              className={`fixed top-[32%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 flex flex-col items-center px-4 transition-all duration-300 ease-out ${
+                backspinWindowActive
+                  ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
+                  : 'opacity-0 scale-90 -translate-y-3 pointer-events-none'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  clickSfx(740);
+                  onAdjustBackspin(0.25);
+                }}
+                className="arcade-card rounded-3xl px-5 sm:px-7 py-3 sm:py-3.5 flex flex-col items-center gap-2 cursor-pointer shadow-[0_14px_38px_rgba(0,0,0,0.6)] ring-2 ring-yellow-300/80 active:scale-95 transition-transform"
+                style={{ minWidth: vp.isShortLandscape ? 250 : 340 }}
+                title="Scroll mouse wheel back, pull left stick down, or tap to dial in backspin!"
+              >
+                <div className="flex items-center justify-between w-full gap-4">
+                  <div className="flex items-center gap-2 text-white font-black tracking-wide arcade-text-shadow">
+                    <span className="text-xl sm:text-2xl leading-none text-yellow-300 animate-spin" style={{ animationDuration: '2.2s' }}>
+                      ↻
+                    </span>
+                    <span className="text-xs sm:text-base uppercase whitespace-nowrap">
+                      {userBackspin01 > 0 ? 'BACKSPIN METER' : 'SCROLL BACK FOR BACKSPIN!'}
+                    </span>
+                  </div>
+                  <span className="text-sm sm:text-xl font-black text-yellow-300 arcade-text-shadow tabular-nums">
+                    {Math.round(userBackspin01 * 100)}%
                   </span>
-                </button>
-              ) : (
-                <div className="arcade-pill px-5 sm:px-6 py-2 rounded-full text-xs sm:text-base font-black text-sky-100 arcade-text-shadow opacity-92 shadow-xl whitespace-nowrap">
-                  {userBackspin01 > 0
-                    ? `↻ BACKSPIN ENGAGED (${Math.round(userBackspin01 * 100)}%)`
-                    : `↻ BACKSPIN OPENS AT 50 M (${Math.round(distanceToPinM)} M)`}
                 </div>
-              )}
+
+                {/* Live Measured Scroll-to-Backspin Progress Bar (0% .. 100%) */}
+                <div
+                  className="relative w-full h-4 sm:h-5 rounded-full overflow-hidden"
+                  style={{
+                    background: 'rgba(8, 18, 44, 0.92)',
+                    border: '2px solid rgba(156, 200, 255, 0.85)',
+                    boxShadow: 'inset 0 2px 6px rgba(0,0,0,0.65)',
+                  }}
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-150 ease-out"
+                    style={{
+                      width: `${Math.max(4, Math.round(userBackspin01 * 100))}%`,
+                      background:
+                        userBackspin01 >= 0.75
+                          ? 'linear-gradient(90deg, #38ef7d 0%, #ffd43b 50%, #ff5722 100%)'
+                          : userBackspin01 > 0
+                            ? 'linear-gradient(90deg, #22d3ee 0%, #34f5a8 60%, #fde047 100%)'
+                            : 'linear-gradient(90deg, rgba(56,189,248,0.45), rgba(253,224,71,0.55))',
+                      boxShadow: userBackspin01 > 0 ? '0 0 14px rgba(253, 224, 71, 0.8)' : 'none',
+                    }}
+                  />
+                  {/* Crisp 25% / 50% / 75% measurement ticks */}
+                  <div className="absolute inset-y-0 left-1/4 w-[1.5px] bg-white/35 pointer-events-none" />
+                  <div className="absolute inset-y-0 left-1/2 w-[2px] bg-white/55 pointer-events-none" />
+                  <div className="absolute inset-y-0 left-3/4 w-[1.5px] bg-white/35 pointer-events-none" />
+                </div>
+
+                <div className="text-[10px] sm:text-xs font-extrabold tracking-wider text-sky-100/95 uppercase">
+                  {userBackspin01 >= 1
+                    ? 'MAX TOUR BACKSPIN LOCKED!'
+                    : `SCROLL BACK / PULL STICK DOWN / TAP · ${Math.round(distanceToPinM)} M TO PIN`}
+                </div>
+              </button>
             </div>
           )}
 

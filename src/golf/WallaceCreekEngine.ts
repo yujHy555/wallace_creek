@@ -44,6 +44,7 @@ import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode }
 import { createCoastalSeaScenery, type CoastalSeaSceneryRig } from './coastalSeaProps';
 import { ContactShadowSystem } from './contactShadows';
 import { createDistantBirdFlocks, type DistantBirdFlocksRig } from './distantBirdFlocks';
+import { createFlyingGolfTee, type FlyingGolfTeeRig } from './flyingGolfTee';
 import {
   bakeCourseMaterialSeamUV2,
   createCourseSeamBlendController,
@@ -128,7 +129,7 @@ export type GamePhase =
   | 'settling'
   | 'holed';
 
-export type CameraMode = 'address' | 'scout' | 'putting' | 'green_inspect';
+export type CameraMode = 'address' | 'scout' | 'putting' | 'green_inspect' | 'green_orbit';
 
 export type ShotCurveMode = 'straight' | 'draw' | 'fade';
 
@@ -594,20 +595,40 @@ export class WallaceCreekEngine {
   private directionArrowMat!: PBRMaterial;
   private directionChevrons: Mesh[] = [];
   private ballCompassRing: Mesh | null = null;
+  private compassHaloMat: StandardMaterial | null = null;
   private heightArrowRoot: TransformNode;
   private heightArrowPivot: TransformNode;
   private heightArrowMat!: PBRMaterial;
+  private mainArrowMesh: Mesh | null = null;
   private glowArrowShaderMat: ShaderMaterial | null = null;
   private drawArrowShaderMat: ShaderMaterial | null = null;
   private fadeArrowShaderMat: ShaderMaterial | null = null;
   private drawArrowMesh: Mesh | null = null;
   private fadeArrowMesh: Mesh | null = null;
   private compassGlowTex: DynamicTexture | null = null;
+  // Elastic wobble-settle animate-in / animate-out state for Compass, Main Arrow, Draw Arrow & Fade Arrow
+  private compassAnimT = 0;
+  private compassWobbleAge = 10;
+  private compassWasOpen = false;
+  private mainArrowAnimT = 0;
+  private mainArrowWobbleAge = 10;
+  private mainArrowWasOpen = false;
+  private mainArrowBasePitchRad = 0;
+  private mainArrowBaseRollRad = 0;
+  private mainArrowBaseScaleX = 1;
+  private mainArrowBaseScaleZ = 1;
+  private drawArrowAnimT = 0;
+  private drawArrowWobbleAge = 10;
+  private drawArrowWasOpen = false;
+  private fadeArrowAnimT = 0;
+  private fadeArrowWobbleAge = 10;
+  private fadeArrowWasOpen = false;
   private tracerMesh: Mesh | null = null;
   private tracerMat: StandardMaterial;
   private tracerPoints: Vector3[] = [];
   private greenGrid: GreenBreakGrid;
   private turfImpactFx: TurfImpactFxSystem;
+  private flyingGolfTee!: FlyingGolfTeeRig;
   private contactShadows!: ContactShadowSystem;
   private menuFlybyClouds!: MenuFlybyCloudsRig;
   private stylizedWater: StylizedWaterRig | null = null;
@@ -777,6 +798,7 @@ export class WallaceCreekEngine {
 
     this.greenGrid = new GreenBreakGrid(this.scene);
     this.turfImpactFx = new TurfImpactFxSystem(this.scene);
+    this.flyingGolfTee = createFlyingGolfTee(this.scene);
     this.contactShadows = new ContactShadowSystem(this.scene);
     this.menuFlybyClouds = createMenuFlybyClouds(this.scene);
 
@@ -1411,54 +1433,104 @@ export class WallaceCreekEngine {
     compassGoldMat.disableLighting = true;
     compassGoldMat.backFaceCulling = false;
 
-    // 2. Crisp Procedural 512x512 Reference Golden 4-Point Compass Halo + Ring Texture (ultra-sharp & soft outer glow!)
+    // 2. Modern Sleek Tactical 512x512 Glowing Golf Compass Texture (segmented dual rings + 36 precision degree ticks + crisp chevron pointer!)
     const haloTex = new DynamicTexture('wallaceCompassHaloTex', 512, this.scene, true);
-    const ctx = haloTex.getContext();
+    const ctx = haloTex.getContext() as unknown as CanvasRenderingContext2D;
     ctx.clearRect(0, 0, 512, 512);
 
-    // Warm translucent golden floor radiance inside & around the compass ring
-    const rGrad = ctx.createRadialGradient(256, 256, 30, 256, 256, 250);
-    rGrad.addColorStop(0.0, 'rgba(255, 226, 102, 0.14)');
-    rGrad.addColorStop(0.56, 'rgba(255, 214, 72, 0.24)');
-    rGrad.addColorStop(0.72, 'rgba(255, 232, 118, 0.45)');
-    rGrad.addColorStop(0.84, 'rgba(255, 200, 54, 0.18)');
+    // Subtle translucent modern floor energy radiance
+    const rGrad = ctx.createRadialGradient(256, 256, 36, 256, 256, 248);
+    rGrad.addColorStop(0.0, 'rgba(255, 240, 160, 0.04)');
+    rGrad.addColorStop(0.54, 'rgba(120, 230, 255, 0.11)');
+    rGrad.addColorStop(0.70, 'rgba(255, 224, 102, 0.34)');
+    rGrad.addColorStop(0.84, 'rgba(255, 198, 62, 0.14)');
     rGrad.addColorStop(1.0, 'rgba(255, 190, 40, 0.0)');
     ctx.fillStyle = rGrad;
     ctx.fillRect(0, 0, 512, 512);
 
-    // Crisp luminous golden compass ring stroke (glowing soft outer bloom + bright cream-gold core!)
     ctx.save();
+    // Sleek segmented outer precision arcs (modern HUD telemetry look!)
+    const arcAngles: Array<[number, number]> = [
+      [-Math.PI * 0.42, -Math.PI * 0.08],
+      [Math.PI * 0.08, Math.PI * 0.42],
+      [Math.PI * 0.58, Math.PI * 0.92],
+      [Math.PI * 1.08, Math.PI * 1.42],
+    ];
+    for (const [a0, a1] of arcAngles) {
+      ctx.beginPath();
+      ctx.arc(256, 256, 194, a0, a1);
+      ctx.strokeStyle = 'rgba(255, 218, 92, 0.42)';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(256, 256, 194, a0, a1);
+      ctx.strokeStyle = 'rgba(255, 248, 210, 0.88)';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    // Crisp inner main luminous ring
     ctx.beginPath();
-    ctx.arc(256, 256, 174, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(255, 204, 52, 0.55)';
-    ctx.lineWidth = 22;
+    ctx.arc(256, 256, 156, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 206, 62, 0.46)';
+    ctx.lineWidth = 14;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(256, 256, 174, 0, Math.PI * 2);
-    ctx.strokeStyle = '#ffeb85';
-    ctx.lineWidth = 9;
+    ctx.arc(256, 256, 156, 0, Math.PI * 2);
+    ctx.strokeStyle = '#fff3b0';
+    ctx.lineWidth = 5;
     ctx.stroke();
 
-    // 4 Crisp Outward-Pointing Golden Compass Cardinal Arrows (N/E/S/W integrated seamlessly with ring!)
-    const drawCardinal = (rotRad: number, tipR: number, baseHalfW: number) => {
+    // 36 fine modern precision degree tick marks around the inner bezel
+    for (let deg = 0; deg < 360; deg += 10) {
+      if (deg % 90 === 0) continue;
+      const rad = (deg * Math.PI) / 180;
+      const isMajor = deg % 30 === 0;
+      const rIn = isMajor ? 162 : 168;
+      const rOut = isMajor ? 182 : 178;
+      ctx.beginPath();
+      ctx.moveTo(256 + Math.sin(rad) * rIn, 256 - Math.cos(rad) * rIn);
+      ctx.lineTo(256 + Math.sin(rad) * rOut, 256 - Math.cos(rad) * rOut);
+      ctx.strokeStyle = isMajor ? 'rgba(255, 248, 205, 0.86)' : 'rgba(255, 224, 128, 0.52)';
+      ctx.lineWidth = isMajor ? 3.5 : 2;
+      ctx.stroke();
+    }
+
+    // Hero modern forward (+Z) sleek glowing chevron dart
+    ctx.save();
+    ctx.translate(256, 256);
+    ctx.beginPath();
+    ctx.moveTo(0, -242);
+    ctx.lineTo(26, -184);
+    ctx.lineTo(0, -198);
+    ctx.lineTo(-26, -184);
+    ctx.closePath();
+    ctx.fillStyle = '#fff9d6';
+    ctx.shadowColor = '#ffc83d';
+    ctx.shadowBlur = 16;
+    ctx.fill();
+    ctx.restore();
+
+    // Minimalist modern E / S / W cardinal precision wedges
+    for (const rotRad of [Math.PI / 2, Math.PI, -Math.PI / 2]) {
       ctx.save();
       ctx.translate(256, 256);
       ctx.rotate(rotRad);
       ctx.beginPath();
-      ctx.moveTo(0, -tipR);
-      ctx.lineTo(baseHalfW, -168);
-      ctx.lineTo(-baseHalfW, -168);
+      ctx.moveTo(0, -222);
+      ctx.lineTo(15, -186);
+      ctx.lineTo(0, -194);
+      ctx.lineTo(-15, -186);
       ctx.closePath();
-      ctx.fillStyle = '#fff09c';
+      ctx.fillStyle = 'rgba(255, 244, 190, 0.92)';
       ctx.shadowColor = '#ffb71c';
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = 10;
       ctx.fill();
       ctx.restore();
-    };
-    drawCardinal(0, 236, 26); // Forward (+Z) hero aim pointer
-    drawCardinal(Math.PI / 2, 224, 22); // East
-    drawCardinal(Math.PI, 224, 22); // South
-    drawCardinal(-Math.PI / 2, 224, 22); // West
+    }
     ctx.restore();
 
     haloTex.hasAlpha = true;
@@ -1476,6 +1548,7 @@ export class WallaceCreekEngine {
     haloMat.disableDepthWrite = true;
     haloMat.alpha = 0.96;
     haloMat.zOffset = -2.0;
+    this.compassHaloMat = haloMat;
 
     const registerArrowMesh = (m: Mesh) => {
       m.isPickable = false;
@@ -1522,6 +1595,7 @@ export class WallaceCreekEngine {
         uniform vec3 uBaseColor;
         uniform vec3 uRimColor;
         uniform float uTime;
+        uniform float uAlphaScale;
         varying vec2 vUv;
 
         // Exact 2D Signed Distance Field of a classic bold arcade arrow (vUv.x in [0..1], vUv.y in [0..1] base->tip!)
@@ -1569,7 +1643,7 @@ export class WallaceCreekEngine {
           // Bright incandescent rim & glowing translucent fill matching reference verbatim!
           vec3 col = mix(uBaseColor, uRimColor, clamp(rimBand * 0.92 + smoothstep(0.58, 0.95, p.y) * 0.38, 0.0, 1.0));
           col *= energyPulse;
-          float alpha = clamp(fillAlpha + rimBand * 0.88 + outerGlow, 0.0, 0.96);
+          float alpha = clamp((fillAlpha + rimBand * 0.88 + outerGlow) * uAlphaScale, 0.0, 0.96);
 
           if (alpha < 0.015) discard;
           gl_FragColor = vec4(col, alpha);
@@ -1583,13 +1657,14 @@ export class WallaceCreekEngine {
       { vertex: 'wallaceSdfArrow', fragment: 'wallaceSdfArrow' },
       {
         attributes: ['position', 'uv'],
-        uniforms: ['worldViewProjection', 'uBaseColor', 'uRimColor', 'uTime'],
+        uniforms: ['worldViewProjection', 'uBaseColor', 'uRimColor', 'uTime', 'uAlphaScale'],
         needAlphaBlending: true,
       },
     );
     glowMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
     glowMat.setColor3('uRimColor', Color3.FromHexString('#fff8d6'));
     glowMat.setFloat('uTime', 0);
+    glowMat.setFloat('uAlphaScale', 1.0);
     glowMat.backFaceCulling = false;
     glowMat.needDepthPrePass = false;
     glowMat.zOffset = -1.5;
@@ -1605,6 +1680,7 @@ export class WallaceCreekEngine {
     arrowPlane.material = glowMat;
     arrowPlane.parent = this.heightArrowPivot;
     registerArrowMesh(arrowPlane);
+    this.mainArrowMesh = arrowPlane;
 
     // === 3. OPTIONAL CURVED DRAW (LEFT) & FADE (RIGHT) SDF GLOWING ARROWS (EXACT SAME LUMINOUS TRANSLUCENT STYLE!) ===
     if (!Effect.ShadersStore['wallaceSdfCurvedArrowVertexShader']) {
@@ -3590,9 +3666,21 @@ export class WallaceCreekEngine {
     this.currentBallNormal =
       gBall.hit && gBall.normal.lengthSquared() > 0.1 ? gBall.normal.normalize() : Vector3.Up();
 
-    // Update golf ball, ball grounded contact shadow & golfer stance + shoe contact shadows
+    // Update golf ball, wooden golf tee (on tee box), ball grounded contact shadow & golfer stance
     this.golfBallMesh.position.copyFrom(this.ballState.pos);
     this.golfBallMesh.scaling.setAll(1);
+    this.flyingGolfTee.placeOnTee(this.ballState.pos, this.currentBallGroundY, this.ballState.surface === 'tee');
+    // Trigger fresh elastic wobble-in animation for compass & aim arrow on every new shot!
+    this.compassAnimT = 0;
+    this.compassWobbleAge = 0;
+    this.compassWasOpen = false;
+    this.mainArrowAnimT = 0;
+    this.mainArrowWobbleAge = 0;
+    this.mainArrowWasOpen = false;
+    this.drawArrowAnimT = 0;
+    this.drawArrowWasOpen = false;
+    this.fadeArrowAnimT = 0;
+    this.fadeArrowWasOpen = false;
     this.contactShadows.updateBallContactShadow(
       this.ballState.pos,
       this.currentBallGroundY,
@@ -3923,10 +4011,9 @@ export class WallaceCreekEngine {
     const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
     const baseY = this.currentBallGroundY;
 
-    // 1. Slope-Aligned Glowing Golden 4-Point Compass Ring (hugs uphill/downhill terrain with ZERO clipping!)
-    const showCompass = this.isInSetupPhase();
-    this.directionArrowRoot.setEnabled(showCompass);
-    if (showCompass) {
+    // 1. Slope-Aligned Modern Glowing Tactical Compass Ring (stays active through backswing/accuracy to pulse IN SYNC with swing!)
+    const showCompass = this.isInSetupPhase() || this.phase === 'backswing' || this.phase === 'accuracy';
+    if (showCompass || this.compassAnimT > 0.01) {
       const up = this.currentBallNormal.lengthSquared() > 0.01 ? this.currentBallNormal.clone().normalize() : Vector3.Up();
       const rawFwd = new Vector3(Math.sin(aimYaw), 0, Math.cos(aimYaw));
       let right = Vector3.Cross(up, rawFwd);
@@ -3957,27 +4044,30 @@ export class WallaceCreekEngine {
       this.directionArrowMat.emissiveColor = Color3.FromHexString('#ffb824');
     }
 
-    // 2. Reference-Matched Luminous Translucent Golden Aim & Loft Arrow (ACTIVE for BOTH full shots AND putting, NEVER clips ground!)
+    // 2. Reference-Matched Luminous Translucent Golden Aim & Loft Arrow (3D slope-conforming + elastic wobble-settle!)
     const club = PGA_TOUR_CLUBS[this.clubIndex];
     const isPutt = club.category === 'putter';
     const showHeightArrow = this.isInSetupPhase();
-    this.heightArrowRoot.setEnabled(showHeightArrow);
-    if (showHeightArrow) {
+    if (showHeightArrow || this.mainArrowAnimT > 0.01) {
       const fit = this.computeArrowSlopeFit(aimYaw, isPutt);
       this.heightArrowRoot.position.set(this.ballState.pos.x, baseY + (isPutt ? 0.04 : 0.03), this.ballState.pos.z);
       this.heightArrowRoot.rotation.y = aimYaw;
       if (isPutt) {
         // Putting arrow conforms seamlessly to BOTH forward & sidehill green slope — ZERO artificial loft & ZERO surface penetration!
         this.heightArrowPivot.position.set(0, 0.025 + fit.liftY, 0.12);
-        this.heightArrowPivot.rotation.set(-(fit.minPitchDeg * Math.PI) / 180, 0, fit.rollRad);
-        this.heightArrowPivot.scaling.set(0.72, 1.0, 0.88);
+        this.mainArrowBasePitchRad = -(fit.minPitchDeg * Math.PI) / 180;
+        this.mainArrowBaseRollRad = fit.rollRad;
+        this.mainArrowBaseScaleX = 0.72;
+        this.mainArrowBaseScaleZ = 0.88;
       } else {
         this.heightArrowPivot.position.set(0, 0.06 + fit.liftY, 0.12);
         const actualLaunchDeg = computeActualLaunchDeg(club, this.launchHeightDeltaDeg, this.shotShape);
         const safeLaunchDeg = Math.max(actualLaunchDeg, fit.minPitchDeg);
         // Apply gentle sidehill roll clearance so neither the main arrow nor flanking Draw/Fade arrows ever clip sidehills!
-        this.heightArrowPivot.rotation.set(-(safeLaunchDeg * Math.PI) / 180, 0, fit.rollRad * 0.85);
-        this.heightArrowPivot.scaling.set(1.0, 1.0, 1.0);
+        this.mainArrowBasePitchRad = -(safeLaunchDeg * Math.PI) / 180;
+        this.mainArrowBaseRollRad = fit.rollRad * 0.85;
+        this.mainArrowBaseScaleX = 1.0;
+        this.mainArrowBaseScaleZ = 1.0;
       }
       if (this.glowArrowShaderMat) {
         if (isPutt) {
@@ -3994,62 +4084,180 @@ export class WallaceCreekEngine {
           this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
         }
       }
+      this.updateCurvedArrowVisuals();
+    }
+  }
+
+  /**
+   * Drives silky elastic quick-wobble-then-settle animate-in & snappy animate-out for:
+   *  - Modern Tactical Compass (with live Swing-Synced Pulse during backswing & accuracy!)
+   *  - Main Aim/Height Arrow
+   *  - Optional Draw (left) & Fade (right) Curved Arrows (animate out on first click of Draw/Fade button!)
+   */
+  private tickShotIndicators(dt: number): void {
+    const club = PGA_TOUR_CLUBS[this.clubIndex];
+    const isPutt = club.category === 'putter';
+    const inSetup = this.isInSetupPhase();
+    const inSwing = this.phase === 'backswing' || this.phase === 'accuracy';
+
+    const evalElastic = (t: number, wobbleAge: number, opening: boolean): { sc: number; wob: number } => {
+      const clamped = Math.max(0, Math.min(1, t));
+      if (!opening) {
+        // Snappy smooth close-out curve
+        const ease = clamped * clamped;
+        return { sc: ease, wob: 0 };
+      }
+      // Crisp elastic pop-in + damped quick wobble then settle!
+      const base = 1 - Math.pow(1 - clamped, 3);
+      const wob = Math.sin(wobbleAge * 22.0) * Math.exp(-wobbleAge * 6.8) * 0.16;
+      return { sc: Math.max(0.001, base + wob), wob };
+    };
+
+    // 1. Modern Compass: animate-in on setup, pulse IN SYNC with swing during backswing/accuracy, animate-out on downswing!
+    const wantCompass = (inSetup || inSwing) && this.ballGridVisible;
+    if (wantCompass && !this.compassWasOpen) {
+      this.compassWobbleAge = 0;
+    }
+    this.compassWasOpen = wantCompass;
+    this.compassWobbleAge += dt;
+    this.compassAnimT = wantCompass
+      ? Math.min(1, this.compassAnimT + dt * 4.8)
+      : Math.max(0, this.compassAnimT - dt * 5.8);
+
+    const compassActive = this.compassAnimT > 0.008;
+    this.directionArrowRoot.setEnabled(compassActive);
+    if (compassActive && this.ballCompassRing) {
+      const { sc, wob } = evalElastic(this.compassAnimT, this.compassWobbleAge, wantCompass);
+      let swingPulse = 1.0 + Math.sin(this.elapsedTotal * 3.8) * 0.04;
+      let alphaBoost = 0.92;
+      if (this.phase === 'backswing') {
+        // Expands & intensifies live in exact sync with swing power gauge!
+        const p = Math.max(0, Math.min(1.04, this.meterPower01));
+        swingPulse = 0.94 + p * 0.24 + Math.sin(this.elapsedTotal * 11.0) * 0.025;
+        alphaBoost = 0.88 + p * 0.12;
+        this.compassHaloMat?.emissiveColor.set(1.0, 0.90 - p * 0.28, 0.42 - p * 0.22);
+      } else if (this.phase === 'accuracy') {
+        // Pulses tightly & flashes vibrant emerald-gold as pointer crosses sweet spot!
+        const distSweet = Math.abs(this.meterAccuracyPos);
+        const sweetGlow = Math.max(0, 1 - distSweet * 2.2);
+        swingPulse = 0.98 + sweetGlow * 0.16 + Math.sin(this.elapsedTotal * 14.0) * 0.02;
+        alphaBoost = 0.94 + sweetGlow * 0.06;
+        this.compassHaloMat?.emissiveColor.set(1.0 - sweetGlow * 0.35, 0.96, 0.44 + sweetGlow * 0.28);
+      } else {
+        this.compassHaloMat?.emissiveColor.set(1.0, 0.90, 0.45);
+      }
+      const finalSc = sc * swingPulse;
+      this.ballCompassRing.scaling.set(finalSc, 1, finalSc);
+      this.ballCompassRing.rotation.y = wob * 0.45;
+      if (this.compassHaloMat) {
+        this.compassHaloMat.alpha = Math.max(0, Math.min(1, this.compassAnimT * alphaBoost));
+      }
+    }
+
+    // 2. Main Aim/Height Arrow: elastic quick wobble-then-settle in on setup, animate cleanly out on swing!
+    const wantMainArrow = inSetup;
+    if (wantMainArrow && !this.mainArrowWasOpen) {
+      this.mainArrowWobbleAge = 0;
+    }
+    this.mainArrowWasOpen = wantMainArrow;
+    this.mainArrowWobbleAge += dt;
+    this.mainArrowAnimT = wantMainArrow
+      ? Math.min(1, this.mainArrowAnimT + dt * 5.0)
+      : Math.max(0, this.mainArrowAnimT - dt * 6.4);
+
+    // 3. Draw & Fade Curved Arrows: hidden until user clicks Draw or Fade, then spring/wobble out cleanly!
+    const wantDraw = inSetup && !isPutt && this.shotCurveMode === 'draw';
+    if (wantDraw && !this.drawArrowWasOpen) {
+      this.drawArrowWobbleAge = 0;
+    }
+    this.drawArrowWasOpen = wantDraw;
+    this.drawArrowWobbleAge += dt;
+    this.drawArrowAnimT = wantDraw
+      ? Math.min(1, this.drawArrowAnimT + dt * 5.2)
+      : Math.max(0, this.drawArrowAnimT - dt * 6.4);
+
+    const wantFade = inSetup && !isPutt && this.shotCurveMode === 'fade';
+    if (wantFade && !this.fadeArrowWasOpen) {
+      this.fadeArrowWobbleAge = 0;
+    }
+    this.fadeArrowWasOpen = wantFade;
+    this.fadeArrowWobbleAge += dt;
+    this.fadeArrowAnimT = wantFade
+      ? Math.min(1, this.fadeArrowAnimT + dt * 5.2)
+      : Math.max(0, this.fadeArrowAnimT - dt * 6.4);
+
+    const anyArrowActive = this.mainArrowAnimT > 0.008 || this.drawArrowAnimT > 0.008 || this.fadeArrowAnimT > 0.008;
+    this.heightArrowRoot.setEnabled(anyArrowActive);
+
+    if (anyArrowActive) {
+      const mE = evalElastic(this.mainArrowAnimT, this.mainArrowWobbleAge, wantMainArrow);
+      this.heightArrowPivot.rotation.set(
+        this.mainArrowBasePitchRad + mE.wob * 0.42,
+        0,
+        this.mainArrowBaseRollRad + mE.wob * 0.32,
+      );
+      this.heightArrowPivot.scaling.set(this.mainArrowBaseScaleX, 1.0, this.mainArrowBaseScaleZ);
+
+      if (this.mainArrowMesh) {
+        const showM = this.mainArrowAnimT > 0.008;
+        this.mainArrowMesh.setEnabled(showM);
+        if (showM) {
+          this.mainArrowMesh.scaling.set(mE.sc, 1.0, mE.sc);
+          this.mainArrowMesh.position.z = 1.28 * Math.min(1.08, mE.sc);
+        }
+      }
+      if (this.glowArrowShaderMat) {
+        this.glowArrowShaderMat.setFloat('uAlphaScale', Math.min(1, this.mainArrowAnimT * 1.15));
+      }
+
       if (this.drawArrowMesh) {
-        this.drawArrowMesh.setEnabled(!isPutt);
-        this.drawArrowMesh.isPickable = !isPutt && showHeightArrow;
+        const showD = this.drawArrowAnimT > 0.008;
+        this.drawArrowMesh.setEnabled(showD);
+        this.drawArrowMesh.isPickable = wantDraw;
+        if (showD) {
+          const dE = evalElastic(this.drawArrowAnimT, this.drawArrowWobbleAge, wantDraw);
+          this.drawArrowMesh.scaling.set(dE.sc, 1.0, dE.sc);
+          this.drawArrowMesh.position.set(-0.96 * (0.55 + 0.45 * dE.sc), 0.015, 1.22 * Math.min(1.08, dE.sc));
+          this.drawArrowMesh.rotation.z = dE.wob * 0.45;
+        }
       }
+
       if (this.fadeArrowMesh) {
-        this.fadeArrowMesh.setEnabled(!isPutt);
-        this.fadeArrowMesh.isPickable = !isPutt && showHeightArrow;
+        const showF = this.fadeArrowAnimT > 0.008;
+        this.fadeArrowMesh.setEnabled(showF);
+        this.fadeArrowMesh.isPickable = wantFade;
+        if (showF) {
+          const fE = evalElastic(this.fadeArrowAnimT, this.fadeArrowWobbleAge, wantFade);
+          this.fadeArrowMesh.scaling.set(fE.sc, 1.0, fE.sc);
+          this.fadeArrowMesh.position.set(0.96 * (0.55 + 0.45 * fE.sc), 0.015, 1.22 * Math.min(1.08, fE.sc));
+          this.fadeArrowMesh.rotation.z = -fE.wob * 0.45;
+        }
       }
+
       this.updateCurvedArrowVisuals();
     }
   }
 
   private updateCurvedArrowVisuals(): void {
     const t = this.elapsedTotal;
-    // Gentle rhythmic optional-cue breathing pulse when neither Draw nor Fade is selected
-    const gentleFlash = 0.24 + 0.32 * (0.5 + 0.5 * Math.sin(t * 2.5));
     const activeMag = this.shotCurveSelecting ? this.shotCurveSweep01 : Math.abs(this.shotCurveLockedAmount);
 
     if (this.drawArrowShaderMat) {
       this.drawArrowShaderMat.setFloat('uTime', t);
-      if (this.shotCurveMode === 'draw') {
-        this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#1de9a6'));
-        this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#eafff7'));
-        this.drawArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
-        this.drawArrowShaderMat.setFloat('uAlphaScale', this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96);
-      } else if (this.shotCurveMode === 'fade') {
-        this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
-        this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
-        this.drawArrowShaderMat.setFloat('uBend', 0.26);
-        this.drawArrowShaderMat.setFloat('uAlphaScale', 0.16);
-      } else {
-        this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
-        this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
-        this.drawArrowShaderMat.setFloat('uBend', 0.28);
-        this.drawArrowShaderMat.setFloat('uAlphaScale', gentleFlash);
-      }
+      this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#1de9a6'));
+      this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#eafff7'));
+      this.drawArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
+      const pulse = this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96;
+      this.drawArrowShaderMat.setFloat('uAlphaScale', Math.min(1, this.drawArrowAnimT * 1.2) * pulse);
     }
 
     if (this.fadeArrowShaderMat) {
       this.fadeArrowShaderMat.setFloat('uTime', t);
-      if (this.shotCurveMode === 'fade') {
-        this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ff9430'));
-        this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff5d6'));
-        this.fadeArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
-        this.fadeArrowShaderMat.setFloat('uAlphaScale', this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96);
-      } else if (this.shotCurveMode === 'draw') {
-        this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
-        this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
-        this.fadeArrowShaderMat.setFloat('uBend', 0.26);
-        this.fadeArrowShaderMat.setFloat('uAlphaScale', 0.16);
-      } else {
-        this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbf2e'));
-        this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
-        this.fadeArrowShaderMat.setFloat('uBend', 0.28);
-        this.fadeArrowShaderMat.setFloat('uAlphaScale', gentleFlash);
-      }
+      this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ff9430'));
+      this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff5d6'));
+      this.fadeArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
+      const pulse = this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96;
+      this.fadeArrowShaderMat.setFloat('uAlphaScale', Math.min(1, this.fadeArrowAnimT * 1.2) * pulse);
     }
   }
 
@@ -4180,10 +4388,9 @@ export class WallaceCreekEngine {
         return;
       }
       // CLICK 1: Start backswing & seamless power gauge sweep rightward from SWEET_U!
+      // Aim/Height & Draw/Fade arrows animate smoothly OUT while Modern Compass stays active pulsing in sync with the swing!
       this.pullbackTimerSec = 0;
       this.phase = 'backswing';
-      this.directionArrowRoot.setEnabled(false);
-      this.heightArrowRoot.setEnabled(false);
       this.meterPower01 = 0.02;
       this.meterPowerDir = 1;
       this.meterLockedPower01 = null;
@@ -4482,7 +4689,7 @@ export class WallaceCreekEngine {
       golfAudio.playUiClick(470);
     } else {
       // Ensure we are on address or putting camera so pullback zooms smoothly straight out from shot view!
-      if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect') {
+      if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect' || this.cameraMode === 'green_orbit') {
         const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
         this.cameraMode = isPutt ? 'putting' : 'address';
       }
@@ -4492,10 +4699,22 @@ export class WallaceCreekEngine {
     this.pushHudSnapshot(true);
   }
 
+  public toggleGreenOrbit(): void {
+    if (!this.isInSetupPhase()) return;
+    golfAudio.playUiClick(690);
+    if (this.cameraMode === 'green_orbit') {
+      const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
+      this.cameraMode = isPutt ? 'putting' : 'address';
+    } else {
+      this.cameraMode = 'green_orbit';
+    }
+    this.pushHudSnapshot(true);
+  }
+
   public toggleCameraScout(): void {
     if (!this.isInSetupPhase()) return;
     golfAudio.playUiClick(520);
-    if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect') {
+    if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect' || this.cameraMode === 'green_orbit') {
       const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
       this.cameraMode = isPutt ? 'putting' : 'address';
     } else {
@@ -4556,6 +4775,7 @@ export class WallaceCreekEngine {
     this.greenGrid.update(dt);
     this.syncSunFlareToCamera();
     this.turfImpactFx.update(dt, this.sunLight.direction, this.camera.position, this.getWindVecXZ());
+    this.flyingGolfTee.update(dt, this.sampleTerrain);
     this.roughGrassRig?.tick(this.elapsedTotal);
     if (this.glowArrowShaderMat) {
       this.glowArrowShaderMat.setFloat('uTime', this.elapsedTotal);
@@ -4565,9 +4785,7 @@ export class WallaceCreekEngine {
       this.softCloudShaderMat.setVector3('uCameraPos', this.camera.position);
       this.softCloudShaderMat.setVector3('uSunDir', this.sunLight.direction);
     }
-    if (this.heightArrowRoot.isEnabled()) {
-      this.updateCurvedArrowVisuals();
-    }
+    this.tickShotIndicators(dt);
     // Constant smooth slow HDRI sky cloud drift loop across ALL HDRI presets (sun shadows stay rock-solid!)
     this.skyDriftRad = (this.skyDriftRad + dt * 0.0085) % (Math.PI * 2);
     if (this.skybox) {
@@ -4886,6 +5104,11 @@ export class WallaceCreekEngine {
       this.camera.position,
     );
 
+    // Launch the wooden golf tee dynamically into the air across the camera's sweep (sometimes snapping into 2 pieces!)
+    if (this.lastSafeLie === 'tee') {
+      this.flyingGolfTee.launchFromImpact(this.aimDirXZ, this.camera.position, power);
+    }
+
     this.clearShotTracer();
     this.greenPitchMarkSpawned = false;
     this.tracerPoints = [this.ballState.pos.clone()];
@@ -5095,6 +5318,20 @@ export class WallaceCreekEngine {
     const dir = this.aimDirXZ;
     const right = Vector3.Cross(Vector3.Up(), dir).normalize();
 
+    if (this.cameraMode === 'green_orbit') {
+      // Stylish continuous 360° cinematic drone loop orbiting the island putting green, flag & creek!
+      const orbitAng = this.elapsedTotal * 0.34;
+      const orbitRadius = 18.8 + Math.sin(this.elapsedTotal * 0.25) * 2.0;
+      const orbitHeight = 9.8 + Math.sin(this.elapsedTotal * 0.48) * 2.1;
+      const pos = new Vector3(
+        this.pinPos.x + Math.cos(orbitAng) * orbitRadius,
+        this.pinPos.y + orbitHeight,
+        this.pinPos.z + Math.sin(orbitAng) * orbitRadius,
+      );
+      const target = this.pinPos.add(new Vector3(0, 0.75, 0));
+      return { pos, target };
+    }
+
     if (this.cameraMode === 'green_inspect') {
       // Close-up macro inspection framing the island putting green stripes & fine-cut PBR fringe!
       const toTee = new Vector3(this.teePos.x - this.pinPos.x, 0, this.teePos.z - this.pinPos.z);
@@ -5151,13 +5388,14 @@ export class WallaceCreekEngine {
 
   private updateCameraSmooth(dt: number): void {
     const ideal = this.computeIdealCamera();
-    const safePos = this.applyTerrainSpringArm(this.ballState.pos, ideal.pos);
-    const k = Math.min(1, dt * 6.5);
+    const isOrbit = this.cameraMode === 'green_orbit';
+    const safePos = isOrbit ? ideal.pos : this.applyTerrainSpringArm(this.ballState.pos, ideal.pos);
+    const k = Math.min(1, dt * (isOrbit ? 3.6 : 6.5));
     Vector3.LerpToRef(this.camPosCurrent, safePos, k, this.camPosCurrent);
     Vector3.LerpToRef(this.camTargetCurrent, ideal.target, k, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
-    this.updateCameraObstacleFade(dt, this.ballState.pos);
+    this.updateCameraObstacleFade(dt, isOrbit ? this.pinPos : this.ballState.pos);
   }
 
   /**
@@ -5765,6 +6003,7 @@ export class WallaceCreekEngine {
     window.removeEventListener('blur', this.onWindowBlur);
     this.greenGrid.dispose();
     this.turfImpactFx.dispose();
+    this.flyingGolfTee.dispose();
     this.contactShadows.dispose();
     this.menuFlybyClouds.dispose();
     this.ssaoPipeline?.dispose();
