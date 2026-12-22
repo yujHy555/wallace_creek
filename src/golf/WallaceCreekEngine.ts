@@ -24,7 +24,6 @@ import {
   PBRMaterial,
   PointLight,
   PostProcess,
-  Quaternion,
   RawTexture,
   Ray,
   Scene,
@@ -650,6 +649,16 @@ export class WallaceCreekEngine {
   private directionChevrons: Mesh[] = [];
   private ballCompassRing: Mesh | null = null;
   private compassHaloMat: StandardMaterial | null = null;
+  private golferFootWorldPos = new Vector3();
+  private compassBaseLocalXZ: Float32Array | null = null;
+  private compassLivePositions: Float32Array | null = null;
+  private compassHeightGrid = new Float32Array(49); // 7x7 local terrain height cache around golfer's feet
+  private compassGridCenterX = Number.NaN;
+  private compassGridCenterZ = Number.NaN;
+  private compassGridBaseY = 0;
+  private compassGridDirty = true;
+  private compassLastYaw = Number.NaN;
+  private compassLastScale = Number.NaN;
   private heightArrowRoot: TransformNode;
   private heightArrowPivot: TransformNode;
   private heightArrowMat!: PBRMaterial;
@@ -1709,7 +1718,7 @@ export class WallaceCreekEngine {
     haloMat.disableLighting = true;
     haloMat.disableDepthWrite = true;
     haloMat.alpha = 0.96;
-    haloMat.zOffset = -2.0;
+    haloMat.zOffset = -3.5;
     this.compassHaloMat = haloMat;
 
     const registerArrowMesh = (m: Mesh) => {
@@ -1717,15 +1726,28 @@ export class WallaceCreekEngine {
       m.receiveShadows = false;
     };
 
-    // Single crisp GPU ground-hugging Golden Compass quad (1 draw call, zero jagged edges, exact reference look!)
+    // Subdivided terrain-conforming Golden Compass mesh centered under the player's feet (1 draw call, ZERO surface penetration!)
     const compassDisc = MeshBuilder.CreateGround(
       'aaaAimCompassRing',
-      { width: 2.15, height: 2.15, subdivisions: 1 },
+      { width: 2.25, height: 2.25, subdivisions: 6, updatable: true },
       this.scene,
     );
-    compassDisc.position.set(0, 0.032, 0);
+    compassDisc.position.set(0, 0, 0);
     compassDisc.material = haloMat;
     compassDisc.parent = this.directionArrowRoot;
+    const basePos = compassDisc.getVerticesData(VertexBuffer.PositionKind);
+    if (basePos) {
+      const vCount = basePos.length / 3;
+      this.compassBaseLocalXZ = new Float32Array(vCount * 2);
+      this.compassLivePositions = new Float32Array(basePos.length);
+      for (let i = 0; i < vCount; i++) {
+        this.compassBaseLocalXZ[i * 2] = basePos[i * 3];
+        this.compassBaseLocalXZ[i * 2 + 1] = basePos[i * 3 + 2];
+        this.compassLivePositions[i * 3] = basePos[i * 3];
+        this.compassLivePositions[i * 3 + 1] = 0.018;
+        this.compassLivePositions[i * 3 + 2] = basePos[i * 3 + 2];
+      }
+    }
     this.ballCompassRing = compassDisc;
     this.directionChevrons = [];
     registerArrowMesh(compassDisc);
@@ -3922,6 +3944,7 @@ export class WallaceCreekEngine {
     this.compassAnimT = 0;
     this.compassWobbleAge = 0;
     this.compassWasOpen = false;
+    this.compassGridDirty = true;
     this.mainArrowAnimT = 0;
     this.mainArrowWobbleAge = 0;
     this.mainArrowWasOpen = false;
@@ -4083,6 +4106,7 @@ export class WallaceCreekEngine {
     this.golferPivot.rotation.set(tiltX, yaw, tiltZ);
 
     // Sync crisp grounded shoe & stance contact AO shadows right under the golfer's soles!
+    this.golferFootWorldPos.set(footWorldX, footGroundY, footWorldZ);
     const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
     this.contactShadows.updateGolferContactShadow(footWorldX, footGroundY, footWorldZ, aimYaw, slopeN, true);
   }
@@ -4264,32 +4288,126 @@ export class WallaceCreekEngine {
     return this.computeArrowSlopeFit(aimYaw, isPutt).minPitchDeg;
   }
 
+  /**
+   * Caches a 7x7 local world-space terrain height patch (2.9m x 2.9m) centered directly under the golfer's feet.
+   * Re-sampled ONLY when the player's stance shifts > 0.15m or on a new shot -> 0 raycasts while aiming or swinging!
+   */
+  private ensureCompassTerrainGrid(cx: number, cy: number, cz: number): void {
+    const movedSq =
+      (cx - this.compassGridCenterX) * (cx - this.compassGridCenterX) +
+      (cz - this.compassGridCenterZ) * (cz - this.compassGridCenterZ);
+    if (!this.compassGridDirty && Number.isFinite(movedSq) && movedSq < 0.0225 && Math.abs(cy - this.compassGridBaseY) < 0.08) {
+      return;
+    }
+    const N = 7;
+    const half = 1.45;
+    const step = (half * 2) / (N - 1);
+    for (let iz = 0; iz < N; iz++) {
+      const wz = cz - half + iz * step;
+      for (let ix = 0; ix < N; ix++) {
+        const wx = cx - half + ix * step;
+        const s = this.sampleTerrain(wx, wz, cy + 4.5);
+        let y = cy;
+        if (s.hit && Number.isFinite(s.y)) {
+          // Follow all ground/green/bunker/rock surfaces while clamping extreme stray overhangs
+          y = Math.max(cy - 2.4, Math.min(cy + 2.4, s.y));
+        }
+        this.compassHeightGrid[iz * N + ix] = y;
+      }
+    }
+    this.compassGridCenterX = cx;
+    this.compassGridCenterZ = cz;
+    this.compassGridBaseY = cy;
+    this.compassGridDirty = false;
+    this.compassLastYaw = Number.NaN;
+    this.compassLastScale = Number.NaN;
+  }
+
+  /**
+   * Bilinearly samples exact terrain height + a convex-ridge clearance boost from the cached 7x7 grid
+   * so triangles spanning curved green crests, mounds, or bunker lips NEVER penetrate any surface!
+   */
+  private sampleCompassGridSafeY(wx: number, wz: number, fallbackY: number): number {
+    const N = 7;
+    const half = 1.45;
+    const span = half * 2;
+    const u = Math.max(0, Math.min(1, (wx - (this.compassGridCenterX - half)) / span)) * (N - 1);
+    const v = Math.max(0, Math.min(1, (wz - (this.compassGridCenterZ - half)) / span)) * (N - 1);
+    const ix0 = Math.min(N - 2, Math.floor(u));
+    const iz0 = Math.min(N - 2, Math.floor(v));
+    const fx = u - ix0;
+    const fz = v - iz0;
+    const g = this.compassHeightGrid;
+    const h00 = g[iz0 * N + ix0];
+    const h10 = g[iz0 * N + ix0 + 1];
+    const h01 = g[(iz0 + 1) * N + ix0];
+    const h11 = g[(iz0 + 1) * N + ix0 + 1];
+    if (!Number.isFinite(h00)) return fallbackY + 0.018;
+    const h0 = h00 + (h10 - h00) * fx;
+    const h1 = h01 + (h11 - h01) * fx;
+    const interpY = h0 + (h1 - h0) * fz;
+    const maxCorner = Math.max(h00, h10, h01, h11);
+    // Subtle convex crest cushion prevents triangle edges from ever dipping beneath curved hills/green lips!
+    const slopeSpread = maxCorner - Math.min(h00, h10, h01, h11);
+    const clearance = 0.018 + Math.min(0.055, slopeSpread * 0.16);
+    return interpY + clearance;
+  }
+
+  /**
+   * Conforms every vertex of the Golden Compass mesh directly to the terrain under the player's feet
+   * at the exact live aim yaw & pulse scale — 0 raycasts, 0 allocations, 0 surface penetration!
+   */
+  private conformCompassToTerrain(yaw: number, scale: number, force = false): void {
+    if (!this.ballCompassRing || !this.compassBaseLocalXZ || !this.compassLivePositions) return;
+    const cx = this.golferFootWorldPos.x;
+    const cy = this.golferFootWorldPos.y;
+    const cz = this.golferFootWorldPos.z;
+    this.ensureCompassTerrainGrid(cx, cy, cz);
+
+    if (
+      !force &&
+      Math.abs(yaw - this.compassLastYaw) < 0.0005 &&
+      Math.abs(scale - this.compassLastScale) < 0.001
+    ) {
+      return;
+    }
+    this.compassLastYaw = yaw;
+    this.compassLastScale = scale;
+
+    this.directionArrowRoot.position.set(cx, cy, cz);
+    this.directionArrowRoot.rotationQuaternion = null;
+    this.directionArrowRoot.rotation.set(0, 0, 0);
+    this.ballCompassRing.position.set(0, 0, 0);
+    this.ballCompassRing.rotation.set(0, 0, 0);
+    this.ballCompassRing.scaling.set(1, 1, 1);
+
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const baseXZ = this.compassBaseLocalXZ;
+    const outPos = this.compassLivePositions;
+    const vCount = baseXZ.length / 2;
+
+    for (let i = 0; i < vCount; i++) {
+      const bx = baseXZ[i * 2];
+      const bz = baseXZ[i * 2 + 1];
+      const rx = (bx * cosY + bz * sinY) * scale;
+      const rz = (-bx * sinY + bz * cosY) * scale;
+      const safeY = this.sampleCompassGridSafeY(cx + rx, cz + rz, cy);
+      outPos[i * 3] = rx;
+      outPos[i * 3 + 1] = safeY - cy;
+      outPos[i * 3 + 2] = rz;
+    }
+    this.ballCompassRing.updateVerticesData(VertexBuffer.PositionKind, outPos, false, false);
+  }
+
   private updateSetupArrows(): void {
     const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
     const baseY = this.currentBallGroundY;
 
-    // 1. Slope-Aligned Modern Glowing Tactical Compass Ring (stays active through backswing/accuracy to pulse IN SYNC with swing!)
+    // 1. Terrain-Conforming Glowing Tactical Compass Ring centered RIGHT under the player's feet (ZERO surface penetration!)
     const showCompass = this.isInSetupPhase() || this.phase === 'backswing' || this.phase === 'accuracy';
     if (showCompass || this.compassAnimT > 0.01) {
-      const up = this.currentBallNormal.lengthSquared() > 0.01 ? this.currentBallNormal.clone().normalize() : Vector3.Up();
-      const rawFwd = new Vector3(Math.sin(aimYaw), 0, Math.cos(aimYaw));
-      let right = Vector3.Cross(up, rawFwd);
-      if (right.lengthSquared() < 1e-4) right = Vector3.Right();
-      else right.normalize();
-      const fwd = Vector3.Cross(right, up).normalize();
-      const rotMat = Matrix.FromValues(
-        right.x, right.y, right.z, 0,
-        up.x,    up.y,    up.z,    0,
-        fwd.x,   fwd.y,   fwd.z,   0,
-        0,       0,       0,       1,
-      );
-      const slopeLift = 0.045 + Math.max(0, 1 - up.y) * 0.24;
-      this.directionArrowRoot.position.set(
-        this.ballState.pos.x + up.x * slopeLift,
-        baseY + up.y * slopeLift,
-        this.ballState.pos.z + up.z * slopeLift,
-      );
-      this.directionArrowRoot.rotationQuaternion = Quaternion.FromRotationMatrix(rotMat);
+      this.conformCompassToTerrain(aimYaw, Math.max(0.05, this.compassAnimT || 1.0), true);
       if (this.ballCompassRing) {
         this.ballCompassRing.isVisible = this.ballGridVisible;
       }
@@ -4404,8 +4522,8 @@ export class WallaceCreekEngine {
         this.compassHaloMat?.emissiveColor.set(1.0, 0.90, 0.45);
       }
       const finalSc = sc * swingPulse;
-      this.ballCompassRing.scaling.set(finalSc, 1, finalSc);
-      this.ballCompassRing.rotation.y = wob * 0.45;
+      const aimYaw = Math.atan2(this.aimDirXZ.x, this.aimDirXZ.z);
+      this.conformCompassToTerrain(aimYaw + wob * 0.45, finalSc, false);
       if (this.compassHaloMat) {
         this.compassHaloMat.alpha = Math.max(0, Math.min(1, this.compassAnimT * alphaBoost));
       }
@@ -5794,10 +5912,10 @@ export class WallaceCreekEngine {
    * terrain, steep banks, water surface, coastal rocks, or the 3D HOLE 7 sign — with ZERO wobble!
    */
   private computeSmoothCameraFloorY(x: number, z: number, refY: number, highClearance: boolean): number {
-    const isPuttCam = !highClearance && this.cameraMode === 'putting';
-    const groundClear = highClearance ? 1.85 : isPuttCam ? 0.6 : 1.0;
-    const waterClear = highClearance ? 2.4 : 1.85;
-    const footRad = highClearance ? 0.95 : 0.65;
+    const isPuttSetup = !highClearance && this.cameraMode === 'putting' && this.isInSetupPhase();
+    const groundClear = highClearance ? 2.55 : isPuttSetup ? 0.65 : 1.15;
+    const waterClear = highClearance ? 3.0 : 2.0;
+    const footRad = highClearance ? 1.35 : 0.7;
 
     let minY = this.hasWaterPlane ? this.waterLevelY + waterClear : -Infinity;
 
@@ -6078,16 +6196,20 @@ export class WallaceCreekEngine {
     const ball = this.ballState.pos;
 
     if (club.category === 'putter') {
-      // Silky broadcast putt tracking locked cleanly along the putt heading (ZERO 180° flip when rolling past the cup!)
+      // Silky broadcast putt tracking locked cleanly along the putt heading (ZERO 180° flip & NEVER skims ground when rolling off green!)
       const lockedFwd = this.aimDirXZ.lengthSquared() > 0.01 ? this.aimDirXZ : new Vector3(0, 0, -1);
-      const midTarget = Vector3.Lerp(ball, this.pinPos, 0.28);
-      const idealPos = ball.subtract(lockedFwd.scale(5.4)).add(new Vector3(0, 2.65, 0));
-      this.applyIdealCameraSafety(idealPos, ball, false);
-      const idealTarget = new Vector3(midTarget.x, ball.y + 0.12, midTarget.z);
+      const offGreenDrop = Math.max(0, this.currentBallGroundY - ball.y);
+      const rolledOffGreen = this.ballState.surface !== 'green' || offGreenDrop > 0.55;
+      const backDist = rolledOffGreen ? 8.2 : 5.6;
+      const liftH = rolledOffGreen ? 4.8 + Math.min(2.2, offGreenDrop * 0.45) : 3.05;
+      const midTarget = Vector3.Lerp(ball, this.pinPos, rolledOffGreen ? 0.14 : 0.28);
+      const idealPos = ball.subtract(lockedFwd.scale(backDist)).add(new Vector3(0, liftH, 0));
+      this.applyIdealCameraSafety(idealPos, ball, true);
+      const idealTarget = new Vector3(midTarget.x, ball.y + 0.15, midTarget.z);
       const posSmooth = 1 - Math.exp(-2.6 * dt);
       const tgtSmooth = 1 - Math.exp(-4.4 * dt);
       Vector3.LerpToRef(this.camPosCurrent, idealPos, posSmooth, this.camPosCurrent);
-      this.clampCameraAboveFloor(this.camPosCurrent, false);
+      this.clampCameraAboveFloor(this.camPosCurrent, true);
       Vector3.LerpToRef(this.camTargetCurrent, idealTarget, tgtSmooth, this.camTargetCurrent);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);

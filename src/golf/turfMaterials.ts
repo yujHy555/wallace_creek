@@ -618,20 +618,20 @@ export interface RoughGrassSettings {
 
 export const DEFAULT_ROUGH_GRASS: RoughGrassSettings = {
   style: 'lush_meadow',
-  tuftScaleM: 2.0,
-  bladeDensity: 0.32,
-  thicknessDepth: 0.14,
-  windSwayStrength: 0.46,
-  patchVariation: 0.72,
-  roughness: 0.95,
-  tipHex: '#96cf2b',
-  baseHex: '#568816',
-  accentHex: '#bad63e',
+  tuftScaleM: 0.95,
+  bladeDensity: 0.82,
+  thicknessDepth: 0.72,
+  windSwayStrength: 0.42,
+  patchVariation: 0.58,
+  roughness: 0.96,
+  tipHex: '#8bc728',
+  baseHex: '#487a13',
+  accentHex: '#b2cf39',
   mownEnabled: true,
-  mownPattern: 'diamond',
-  mownStripeWidthM: 1.4,
-  mownAngleDeg: 35,
-  mownContrast: 1.0,
+  mownPattern: 'stripes',
+  mownStripeWidthM: 2.2,
+  mownAngleDeg: 23,
+  mownContrast: 0.34,
 };
 
 export interface RoughGrassPreset {
@@ -722,21 +722,27 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
   public tipLinear = new Color3(0.28, 0.56, 0.02);
   public baseLinear = new Color3(0.07, 0.19, 0.01);
   public accentLinear = new Color3(0.46, 0.58, 0.04);
-  public tuftScaleM = 0.75;
-  public bladeDensity = 0.76;
+  public tuftScaleM = 0.95;
+  public bladeDensity = 0.82;
   public thicknessDepth = 0.72;
-  public windSwayStrength = 0.48;
+  public windSwayStrength = 0.42;
   public patchVariation = 0.58;
-  public styleId = 1.0;
+  public styleId = 0.0;
   public timeSec = 0.0;
-  public mownEnabled = 0.0;
+  public mownEnabled = 1.0;
   public mownPatternId = 0.0;
-  public mownStripeWidthM = 2.6;
-  public mownAngleRad = (28 * Math.PI) / 180;
-  public mownContrast = 0.55;
+  public mownStripeWidthM = 2.2;
+  public mownAngleRad = (23 * Math.PI) / 180;
+  public mownContrast = 0.34;
+  public albedoTex: Texture;
+  public normalTex: Texture;
+  public aoTex: Texture;
 
-  constructor(material: PBRMaterial) {
+  constructor(material: PBRMaterial, albedoTex: Texture, normalTex: Texture, aoTex: Texture) {
     super(material, 'StylizedRoughGrass', 201, { STYLIZED_ROUGH_GRASS: true }, true, true);
+    this.albedoTex = albedoTex;
+    this.normalTex = normalTex;
+    this.aoTex = aoTex;
     this._enable(true);
   }
 
@@ -750,6 +756,10 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
 
   public override prepareDefines(defines: MaterialDefines): void {
     defines['STYLIZED_ROUGH_GRASS'] = true;
+  }
+
+  public override getSamplers(samplers: string[]): void {
+    samplers.push('uRoughAlbedoTex', 'uRoughNormalTex', 'uRoughAoTex');
   }
 
   public override getUniforms() {
@@ -777,13 +787,18 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
     };
   }
 
-  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+  public override bindForSubMesh(
+    uniformBuffer: UniformBuffer,
+    _scene: Scene,
+    _engine: AbstractEngine,
+    subMesh: SubMesh,
+  ): void {
     uniformBuffer.updateColor3('uRoughTipCol', this.tipLinear);
     uniformBuffer.updateColor3('uRoughBaseCol', this.baseLinear);
     uniformBuffer.updateColor3('uRoughAccentCol', this.accentLinear);
     uniformBuffer.updateFloat4(
       'uRoughParamsA',
-      1.0 / Math.max(0.22, this.tuftScaleM),
+      1.0 / Math.max(0.28, this.tuftScaleM),
       this.bladeDensity,
       this.thicknessDepth,
       this.windSwayStrength,
@@ -797,6 +812,9 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
       this.mownContrast,
     );
     uniformBuffer.updateFloat('uRoughMowB', this.mownPatternId);
+    subMesh.effect?.setTexture('uRoughAlbedoTex', this.albedoTex);
+    subMesh.effect?.setTexture('uRoughNormalTex', this.normalTex);
+    subMesh.effect?.setTexture('uRoughAoTex', this.aoTex);
   }
 
   public override getCustomCode(shaderType: string) {
@@ -804,6 +822,10 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
     return {
       CUSTOM_FRAGMENT_DEFINITIONS: `
         #ifdef STYLIZED_ROUGH_GRASS
+          uniform sampler2D uRoughAlbedoTex;
+          uniform sampler2D uRoughNormalTex;
+          uniform sampler2D uRoughAoTex;
+
           float rGrassHash(vec2 p) {
             p = fract(p * vec2(127.1, 311.7));
             p += dot(p, p + 34.53);
@@ -821,32 +843,46 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
           }
 
-          // Stylized painterly Voronoi tuft clumps for thick, slightly longer arcade golf rough!
-          float rGrassTufts(vec2 x) {
-            vec2 n = floor(x);
-            vec2 f = fract(x);
-            float minD = 8.0;
-            for (int j = -1; j <= 1; j++) {
-              for (int i = -1; i <= 1; i++) {
-                vec2 g = vec2(float(i), float(j));
-                vec2 o = vec2(rGrassHash(n + g), rGrassHash(n + g + vec2(19.3, 47.1)));
-                vec2 r = g + o - f;
-                float d = dot(r, r);
-                minD = min(minD, d);
-              }
-            }
-            return clamp(1.0 - sqrt(minD) * 1.28, 0.0, 1.0);
-          }
-
-          // Anti-aliased mower stripe wave for optional manicured mown rough (sharp up close, zero-moire far!)
+          // Anti-aliased mower stripe wave with softer organic edges for thick rough grass
           float rMowWave(float coord) {
-            float fw = max(0.003, fwidth(coord) * 1.15);
-            float hs = clamp(max(0.022, fw), 0.008, 0.18);
+            float fw = max(0.004, fwidth(coord) * 1.2);
+            float hs = clamp(max(0.048, fw), 0.015, 0.22);
             float f = fract(coord);
             float r1 = smoothstep(0.0, hs, f);
             float f1 = 1.0 - smoothstep(0.5 - hs, 0.5 + hs, f);
             float r2 = smoothstep(1.0 - hs, 1.0, f);
             return clamp(mix(0.5, 1.0, r1) * f1 + r2 * 0.5, 0.0, 1.0);
+          }
+
+          // True 3D Triplanar 1K Photographic Grass Albedo Sampling (zero slope stretching!)
+          vec3 rSampleTriAlbedo(vec3 wp, vec3 tw, float freq) {
+            vec3 c = texture2D(uRoughAlbedoTex, wp.xz * freq).rgb * tw.y;
+            if (tw.x > 0.03) c += texture2D(uRoughAlbedoTex, wp.zy * freq).rgb * tw.x;
+            if (tw.z > 0.03) c += texture2D(uRoughAlbedoTex, wp.xy * freq).rgb * tw.z;
+            return c;
+          }
+
+          // True 3D Triplanar 1K Grass Crevice Ambient Occlusion Sampling
+          float rSampleTriAO(vec3 wp, vec3 tw, float freq) {
+            float a = texture2D(uRoughAoTex, wp.xz * freq).r * tw.y;
+            if (tw.x > 0.03) a += texture2D(uRoughAoTex, wp.zy * freq).r * tw.x;
+            if (tw.z > 0.03) a += texture2D(uRoughAoTex, wp.xy * freq).r * tw.z;
+            return a;
+          }
+
+          // True 3D Triplanar 1K Grass Normal Map Sampling blended cleanly into world space
+          vec3 rSampleTriNormalOffset(vec3 wp, vec3 tw, vec3 nSign, float freq) {
+            vec3 ny = texture2D(uRoughNormalTex, wp.xz * freq).rgb * 2.0 - 1.0;
+            vec3 outN = vec3(ny.x, 0.0, ny.y * nSign.y) * tw.y;
+            if (tw.x > 0.03) {
+              vec3 nx = texture2D(uRoughNormalTex, wp.zy * freq).rgb * 2.0 - 1.0;
+              outN += vec3(0.0, nx.y, nx.x * nSign.x) * tw.x;
+            }
+            if (tw.z > 0.03) {
+              vec3 nz = texture2D(uRoughNormalTex, wp.xy * freq).rgb * 2.0 - 1.0;
+              outN += vec3(nz.x * nSign.z, nz.y, 0.0) * tw.z;
+            }
+            return outN;
           }
         #endif
       `,
@@ -861,69 +897,80 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float rStyle = uRoughParamsB.y;
             float rTime = uRoughParamsB.z;
 
-            vec2 wp = vPositionW.xz;
+            vec3 wp3 = vPositionW;
+            vec2 wp = wp3.xz;
 
-            // Living gentle breeze wave sweeping over the thicker longer rough grass!
+            // True 3D Triplanar blend weights eliminate all vertical stretching on steep hills & green mounds!
+            vec3 tw = pow(abs(normalW), vec3(4.5));
+            tw /= max(0.0001, tw.x + tw.y + tw.z);
+            vec3 nSign = sign(normalW + vec3(1e-5));
+
+            float camDist = length(wp3 - vEyePosition.xyz);
+            float nearFade = 1.0 - smoothstep(10.0, 44.0, camDist);
+            float ultraClose = 1.0 - smoothstep(2.5, 16.0, camDist);
+
+            // Living gentle breeze wave sweeping over the thicker rough grass
             float windWave = sin(wp.x * 0.24 + wp.y * 0.18 - rTime * 1.45) * 0.5 + 0.5;
-            float gustMask = rGrassNoise(wp * 0.09 - vec2(rTime * 0.22, rTime * 0.16));
-            float swayDisp = (windWave * 0.65 + gustMask * 0.35 - 0.5) * 0.22 * wSway;
+            float gustMask = rGrassNoise(wp * 0.085 - vec2(rTime * 0.20, rTime * 0.15));
+            float swayDisp = (windWave * 0.65 + gustMask * 0.35 - 0.5) * 0.09 * wSway;
+            vec3 wpSway = wp3 + vec3(swayDisp, 0.0, swayDisp * 0.6);
 
-            // Layered painterly grass tuft clusters (chunkier tufts + medium clump clusters + fine directional blades!)
-            vec2 tuftCoord = (wp + vec2(swayDisp, swayDisp * 0.6)) * invS;
-            float tuftA = rGrassTufts(tuftCoord * 1.15);
-            float tuftB = rGrassTufts(tuftCoord * 2.45 + vec2(4.2, -3.1));
-
-            // Directional stylized longer grass blade strokes (stretched slightly along breeze angle!)
-            float angleStretch = rStyle > 1.5 ? 4.4 : 2.9;
-            vec2 bladeUv = vec2(
-              (wp.x + swayDisp * 0.8) * invS * 4.8,
-              (wp.y - swayDisp * 0.4) * invS * (4.8 * angleStretch)
+            // Rotated secondary world coordinate (~37 deg + offset) to eliminate ALL repeating tile seams!
+            vec3 wpRot = vec3(
+              wpSway.x * 0.7986 - wpSway.z * 0.6018 + 7.31,
+              wpSway.y + 3.17,
+              wpSway.x * 0.6018 + wpSway.z * 0.7986 - 5.49
             );
-            float bladeStrands = rGrassNoise(bladeUv) * 0.65 + rGrassNoise(bladeUv * 2.1 + 7.4) * 0.35;
-            float microBlades = rGrassNoise(wp * invS * 11.5);
 
-            // Organic rolling meadow patchiness & warm wild grass accents
+            // Dual-scale 1K Photographic Grass Sampling:
+            // - Scale A: razor-crisp close-up grass blades (~1.25 m per 1024px tile!)
+            // - Scale B: wider rotated meadow breakup (~3.2 m per tile) so distant hills never show grid repeat!
+            float freqNear = clamp(0.76 * invS, 0.34, 1.35);
+            float freqFar = freqNear * 0.41;
+
+            vec3 rawAlbNear = rSampleTriAlbedo(wpSway, tw, freqNear);
+            vec3 rawAlbFar = rSampleTriAlbedo(wpRot, tw, freqFar);
+            vec3 linAlbNear = pow(max(rawAlbNear, vec3(0.001)), vec3(2.2));
+            vec3 linAlbFar = pow(max(rawAlbFar, vec3(0.001)), vec3(2.2));
+
+            float lumNear = dot(linAlbNear, vec3(0.299, 0.587, 0.114));
+            float lumFar = dot(linAlbFar, vec3(0.299, 0.587, 0.114));
+            float bladeNearH = clamp((lumNear - 0.055) / 0.26, 0.0, 1.0);
+            float bladeFarH = clamp((lumFar - 0.055) / 0.26, 0.0, 1.0);
+
+            // Blend sharp close-up photographic blades with macro anti-tile breakup
+            float nearWeight = mix(0.38, 0.76, nearFade);
+            float bladeH = mix(bladeFarH, bladeNearH, nearWeight);
+            // Extra crisp micro-blade tip contrast when camera is right next to the grass!
+            float crispDelta = clamp((bladeNearH - bladeFarH) * (0.42 * nearFade + 0.32 * ultraClose) * (0.45 + 0.55 * bDens), -0.26, 0.28);
+            float heightFactor = clamp(bladeH + crispDelta, 0.0, 1.0);
+
+            // Real 1K Photographic Grass Crevice Ambient Occlusion (carves plush depth between grass blades!)
+            float aoNear = rSampleTriAO(wpSway, tw, freqNear);
+            float aoFar = rSampleTriAO(wpRot, tw, freqFar);
+            float aoTexVal = mix(aoFar, aoNear, nearWeight);
+            float aoMod = mix(1.0, clamp(aoTexVal * 1.12, 0.22, 1.0), 0.36 + tDepth * 0.46 + ultraClose * 0.12);
+
+            // Organic rolling meadow patchiness & warm wild grass highlights
             float macroPatch = rGrassNoise(wp * 0.075);
-            float medPatch = rGrassNoise(wp * 0.24 + vec2(11.7, 3.3));
-            float accentPatch = smoothstep(0.46, 0.84, medPatch * 0.65 + tuftA * 0.35);
+            float medPatch = rGrassNoise(wp * 0.23 + vec2(11.7, 3.3));
+            float accentPatch = smoothstep(0.44, 0.84, medPatch * 0.62 + bladeH * 0.38);
 
-            // Combine into rich layered height factor: 0 = deep shaded grass thatch, 1 = bright sunlit blade tips
-            float clumpLayer = mix(tuftA * 0.55 + tuftB * 0.45, smoothstep(0.12, 0.88, tuftA * 0.62 + tuftB * 0.38), 0.55);
-            float bladeLayer = mix(0.5, bladeStrands * 0.72 + microBlades * 0.28, bDens);
-            float heightFactor = clamp(
-              mix(0.54, clumpLayer * 0.62 + bladeLayer * 0.38, 0.28 + tDepth * 0.72),
-              0.0,
-              1.0
-            );
+            // Rich photographic color grading driven by real grass blade luminance & natural chromatic variance!
+            vec3 photoHueVar = clamp(linAlbNear / max(0.04, lumNear), vec3(0.76), vec3(1.26));
+            vec3 grassCol = mix(uRoughBaseCol, uRoughTipCol, smoothstep(0.06, 0.94, heightFactor));
+            grassCol *= mix(vec3(1.0), photoHueVar, 0.30 + 0.18 * nearFade);
 
-            // Add subtle sunlit breeze-bend sheen highlight on top of longer blades
-            float breezeHighlight = windWave * gustMask * wSway * 0.14 * heightFactor;
+            float accentAmt = accentPatch * (0.14 + pVar * 0.30) * (rStyle > 1.5 ? 1.22 : 0.82);
+            grassCol = mix(grassCol, uRoughAccentCol, clamp(accentAmt, 0.0, 0.52));
 
-            // Blend deep root/thatch -> sunlit blade tips -> warm wild grass accent
-            vec3 grassCol = mix(uRoughBaseCol, uRoughTipCol, heightFactor);
-            float accentAmt = accentPatch * (0.14 + pVar * 0.34) * (rStyle > 1.5 ? 1.25 : 0.85);
-            grassCol = mix(grassCol, uRoughAccentCol, clamp(accentAmt, 0.0, 0.58));
+            // Apply real 1K crevice AO + gentle sunlit breeze wave shimmer
+            float breezeHighlight = windWave * gustMask * wSway * 0.11 * heightFactor;
+            float patchMod = (1.0 + (macroPatch - 0.5) * 0.22 * pVar + breezeHighlight) * aoMod;
 
-            // Distance-faded CRISP close-up grass blades & fine turf grain (stays razor-sharp up close, zero moire far!)
-            float camDist = length(vPositionW - vEyePosition.xyz);
-            float nearFade = 1.0 - smoothstep(10.0, 42.0, camDist);
-            float ultraCloseFade = 1.0 - smoothstep(4.0, 22.0, camDist);
-            float fineClumps = rGrassNoise(wp * 4.6 + vec2(swayDisp * 0.55, -swayDisp * 0.35));
-            float fineBladesA = rGrassNoise(vec2(wp.x * 17.5 + swayDisp * 1.5, wp.y * 44.0));
-            float fineBladesB = rGrassNoise(vec2(wp.x * 36.0 - wp.y * 15.0, wp.y * 29.0 + wp.x * 19.0));
-            float microTips = rGrassNoise(wp * 68.0);
-            float closeBladeVal = fineClumps * 0.26 + fineBladesA * 0.36 + fineBladesB * 0.24 + microTips * 0.14;
-            float closeTipMask = smoothstep(0.56, 0.86, closeBladeVal) * nearFade;
-            float closeRootMask = (1.0 - smoothstep(0.16, 0.44, closeBladeVal)) * nearFade;
-            grassCol = mix(grassCol, uRoughTipCol * 1.08, closeTipMask * (0.28 + 0.16 * ultraCloseFade));
-            grassCol = mix(grassCol, uRoughBaseCol * 0.88, closeRootMask * (0.26 + 0.16 * ultraCloseFade));
-
-            // Subtle organic large-scale sunlit meadow modulation + crisp close-up fiber contrast
-            float closeGrainMod = 1.0 + (closeBladeVal - 0.5) * (0.26 * nearFade + 0.20 * ultraCloseFade);
-            float patchMod = (1.0 + (macroPatch - 0.5) * 0.26 * pVar + breezeHighlight) * closeGrainMod;
-
-            // Optional Manicured Mown Rough Pattern (Stripes / Checker / Diamond / Contour!)
+            // Optional Manicured Mown Rough Pattern — organically feathered by real grass blades (zero blocky tiles!)
             float mowOn = uRoughParamsB.w;
+            vec3 mowTiltN = vec3(0.0);
             if (mowOn > 0.5) {
               float mInvT = uRoughMowA.x;
               float mCos = uRoughMowA.y;
@@ -931,8 +978,8 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
               float mCon = uRoughMowA.w;
               float mPat = uRoughMowB;
               vec2 mRot = vec2(wp.x * mCos - wp.y * mSin, wp.x * mSin + wp.y * mCos);
-              // Subtle real-grass blade edge feathering on mower stripes up close!
-              float bladeEdge = (fineBladesA - 0.5) * 0.024 * nearFade;
+              // Real 1K grass blade edge feathering breaks up straight computer-line edges up close!
+              float bladeEdge = (bladeH - 0.5) * (0.045 + 0.035 * nearFade);
               float mu = mRot.x * mInvT + bladeEdge;
               float mv = mRot.y * mInvT - bladeEdge;
               float wU = rMowWave(mu);
@@ -947,19 +994,23 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
               } else if (mPat > 0.5) {
                 mowVal = wU * (1.0 - wV) + (1.0 - wU) * wV;
               }
-              float mowFactor = mix(1.0 - mCon * 0.34, 1.0 + mCon * 0.32, mowVal);
+              // Fade mown contrast slightly on very steep slopes so hillsides stay natural!
+              float slopeSoft = smoothstep(0.42, 0.85, normalW.y);
+              float effCon = mCon * (0.35 + 0.65 * slopeSoft);
+              float mowFactor = mix(1.0 - effCon * 0.24, 1.0 + effCon * 0.22, mowVal);
               patchMod *= mowFactor;
+              vec3 mowDirW = vec3(mCos, 0.0, -mSin);
+              mowTiltN = mowDirW * ((mowVal - 0.5) * 0.14 * effCon);
             }
 
             surfaceAlbedo = clamp(grassCol * patchMod, vec3(0.01), vec3(1.0));
 
-            // Perturb world normal with thick tuft domes + razor-crisp close-up grass blades so sunlight carves real grass depth!
-            float nx = (tuftA - tuftB) * 0.42 + (bladeStrands - 0.5) * 0.35 * bDens;
-            float nz = (tuftB - microBlades) * 0.36 + (windWave - 0.5) * 0.16 * wSway;
-            float bumpStr = 0.22 + tDepth * 0.48;
-            float closeNx = (fineBladesA - 0.5) * 0.46 * nearFade + (fineBladesB - 0.5) * 0.32 * ultraCloseFade;
-            float closeNz = (fineClumps - 0.5) * 0.38 * nearFade + (microTips - 0.5) * 0.26 * ultraCloseFade;
-            normalW = normalize(normalW + vec3(nx * bumpStr + closeNx, 0.0, nz * bumpStr + closeNz));
+            // True 1024x1024 Triplanar Grass Normal Map perturbation (sculpts crisp individual grass blades in sunlight!)
+            vec3 nOffNear = rSampleTriNormalOffset(wpSway, tw, nSign, freqNear);
+            vec3 nOffFar = rSampleTriNormalOffset(wpRot, tw, nSign, freqFar);
+            float nStr = 0.45 + bDens * 0.42 + tDepth * 0.34 + ultraClose * 0.24;
+            vec3 triNorm = mix(nOffFar, nOffNear, nearWeight) * nStr;
+            normalW = normalize(normalW + triNorm + mowTiltN);
           }
         #endif
       `,
@@ -979,16 +1030,27 @@ export function createStylizedRoughGrassMaterial(
   roughMeshes: AbstractMesh[],
   initial: RoughGrassSettings,
 ): StylizedRoughGrassRig {
+  const albedoTex = new Texture('/assets/textures/fringe/fringe_albedo.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  const normalTex = new Texture('/assets/textures/fringe/fringe_normal.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  const aoTex = new Texture('/assets/textures/fringe/fringe_ao.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+
+  const allTex = [albedoTex, normalTex, aoTex];
+  for (const t of allTex) {
+    t.wrapU = Texture.WRAP_ADDRESSMODE;
+    t.wrapV = Texture.WRAP_ADDRESSMODE;
+    t.anisotropicFilteringLevel = 8;
+  }
+
   const mat = new PBRMaterial('wallaceStylizedRoughMat', scene);
   mat.albedoColor = Color3.White();
   mat.metallic = 0.0;
-  mat.roughness = Math.max(0.8, initial.roughness);
-  mat.specularIntensity = 0.08;
-  mat.environmentIntensity = 0.22;
+  mat.roughness = Math.max(0.84, initial.roughness);
+  mat.specularIntensity = 0.04;
+  mat.environmentIntensity = 0.2;
   mat.backFaceCulling = true;
   mat.twoSidedLighting = false;
 
-  const plugin = new StylizedRoughGrassPlugin(mat);
+  const plugin = new StylizedRoughGrassPlugin(mat, albedoTex, normalTex, aoTex);
   for (const m of roughMeshes) {
     m.material = mat;
   }
@@ -1008,7 +1070,7 @@ export function createStylizedRoughGrassMaterial(
     plugin.mownStripeWidthM = cfg.mownStripeWidthM;
     plugin.mownAngleRad = (cfg.mownAngleDeg * Math.PI) / 180;
     plugin.mownContrast = cfg.mownContrast;
-    mat.roughness = Math.max(0.8, Math.min(1.0, cfg.roughness));
+    mat.roughness = Math.max(0.84, Math.min(1.0, cfg.roughness));
   };
 
   update(initial);
@@ -1020,6 +1082,7 @@ export function createStylizedRoughGrassMaterial(
       plugin.timeSec = timeSec;
     },
     dispose: () => {
+      for (const t of allTex) t.dispose();
       mat.dispose();
     },
   };
