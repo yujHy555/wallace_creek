@@ -225,7 +225,11 @@ export function App() {
   }, [handleToggleFullscreen]);
 
   return (
-    <div className="relative w-screen h-[100dvh] overflow-hidden bg-sky-900">
+    <div
+      className={`relative w-screen h-[100dvh] overflow-hidden bg-sky-900 ${
+        snap.postProcess.pixelArtEnabled ? 'pixel-art-ui' : ''
+      }`}
+    >
       <canvas
         ref={canvasRef}
         className="w-full h-full block outline-none touch-none cursor-grab active:cursor-grabbing"

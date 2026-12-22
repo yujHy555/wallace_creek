@@ -109,18 +109,19 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
     postProcess.vignetteEnabled ||
     postProcess.chromaticEnabled ||
     postProcess.grainEnabled ||
-    postProcess.sharpenEnabled;
+    postProcess.sharpenEnabled ||
+    postProcess.pixelArtEnabled;
 
   return (
     <>
-      {/* Always-accessible top-center FPS + DEV ZONE Pill */}
-      <div className="fixed top-2 left-1/2 -translate-x-1/2 z-50 pointer-events-auto select-none flex items-center gap-1.5">
+      {/* Always-accessible top-center FPS + DEV ZONE Pill (fixed width prevents any jumping!) */}
+      <div className="fixed top-2 left-1/2 -translate-x-1/2 z-50 pointer-events-auto select-none flex items-center gap-2">
         <div
-          className="arcade-pill px-3 py-0.5 rounded-full flex items-center gap-1.5 text-[11px] font-black tracking-wider arcade-text-shadow"
+          className="arcade-pill w-[92px] justify-center py-1 rounded-full flex items-center gap-1.5 text-xs font-black tracking-wider arcade-text-shadow tabular-nums"
           title="Live Real-Time Frame Rate"
         >
           <span
-            className={`w-2 h-2 rounded-full ${
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
               fps >= 90 ? 'bg-lime-400' : fps >= 55 ? 'bg-yellow-300' : 'bg-rose-400'
             }`}
           />
@@ -131,12 +132,12 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 
         <button
           onClick={() => setOpen((v) => !v)}
-          className={`px-3 py-0.5 rounded-full flex items-center gap-1.5 text-[11px] font-black tracking-wider text-white arcade-text-shadow cursor-pointer transition ${
+          className={`px-3.5 py-1 rounded-full flex items-center gap-1.5 text-xs font-black tracking-wider text-white arcade-text-shadow cursor-pointer transition ${
             open ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
           }`}
           title="Open Dev Zone — Sky/Sun, Post-FX & Parametric Turf Studio"
         >
-          <Sliders className="w-3 h-3" />
+          <Sliders className="w-3.5 h-3.5" />
           DEV ZONE
         </button>
       </div>
@@ -144,7 +145,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
       {/* Collapsible Floating Live Dev Zone Panel */}
       {open && (
         <div
-          className="fixed top-12 left-1/2 -translate-x-1/2 sm:left-4 sm:translate-x-0 z-50 pointer-events-auto w-[min(92vw,372px)] max-h-[82dvh] overflow-y-auto rounded-3xl p-4 text-white shadow-2xl"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pixel-panel-shell fixed top-14 left-1/2 -translate-x-1/2 sm:left-4 sm:translate-x-0 z-50 pointer-events-auto w-[min(92vw,384px)] max-h-[82dvh] overflow-y-auto rounded-3xl p-4 text-white shadow-2xl"
           style={{
             background: 'linear-gradient(180deg, rgba(24,48,104,0.93) 0%, rgba(13,26,62,0.96) 100%)',
             border: '2.5px solid #9cc8ff',
@@ -460,12 +462,21 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                           {postProcess.fogUseAutoColor ? 'AUTO' : 'CUSTOM'}
                         </button>
                         {!postProcess.fogUseAutoColor && (
-                          <input
-                            type="color"
-                            value={postProcess.fogTintHex}
-                            onChange={(e) => onUpdatePostProcess({ fogTintHex: e.target.value })}
-                            className="w-6 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
-                          />
+                          <label
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg bg-slate-800 border border-white/30 cursor-pointer"
+                          >
+                            <input
+                              type="color"
+                              value={postProcess.fogTintHex}
+                              onInput={(e) => onUpdatePostProcess({ fogTintHex: (e.target as HTMLInputElement).value })}
+                              onChange={(e) => onUpdatePostProcess({ fogTintHex: e.target.value })}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              className="w-6 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                            />
+                            <span className="text-[9px] font-mono uppercase">{postProcess.fogTintHex}</span>
+                          </label>
                         )}
                       </div>
                     </div>
@@ -708,6 +719,70 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   </label>
                 )}
               </div>
+
+              {/* 8. Complete Pixel Art Style Shader (3D World + Pixel-Art UI Mode!) */}
+              <div className="bg-slate-950/45 rounded-2xl p-3 border border-fuchsia-300/40 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-fuchsia-300">Pixel Art Mode (World + UI)</span>
+                  <button
+                    onClick={() => onUpdatePostProcess({ pixelArtEnabled: !postProcess.pixelArtEnabled })}
+                    className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
+                      postProcess.pixelArtEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {postProcess.pixelArtEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                {postProcess.pixelArtEnabled && (
+                  <>
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Pixel Block Size</span>
+                        <span>{postProcess.pixelArtSize} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={2}
+                        max={6}
+                        step={0.5}
+                        value={postProcess.pixelArtSize}
+                        onChange={(e) => onUpdatePostProcess({ pixelArtSize: Number(e.target.value) })}
+                        className="w-full accent-fuchsia-400 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Color Palette Steps</span>
+                        <span>{Math.round(postProcess.pixelArtPaletteSteps)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={6}
+                        max={32}
+                        step={1}
+                        value={postProcess.pixelArtPaletteSteps}
+                        onChange={(e) => onUpdatePostProcess({ pixelArtPaletteSteps: Number(e.target.value) })}
+                        className="w-full accent-fuchsia-400 cursor-pointer"
+                      />
+                    </label>
+                    <label className="block">
+                      <div className="flex justify-between mb-0.5">
+                        <span>Detail Ink Outline</span>
+                        <span>{Math.round(postProcess.pixelArtOutline * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.04}
+                        value={postProcess.pixelArtOutline}
+                        onChange={(e) => onUpdatePostProcess({ pixelArtOutline: Number(e.target.value) })}
+                        className="w-full accent-fuchsia-400 cursor-pointer"
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -922,24 +997,42 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   />
                 </label>
 
-                <div className="flex items-center justify-between pt-1">
-                  <label className="flex items-center gap-1.5">
-                    <span className="text-[10px]">Light Pass</span>
-                    <input
-                      type="color"
-                      value={activeMown.lightHex}
-                      onChange={(e) => updateActiveMown({ lightHex: e.target.value })}
-                      className="w-7 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
-                    />
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer flex-1 justify-between"
+                  >
+                    <span className="text-[10px] font-black">Light</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-mono uppercase text-lime-200">{activeMown.lightHex}</span>
+                      <input
+                        type="color"
+                        value={activeMown.lightHex}
+                        onInput={(e) => updateActiveMown({ lightHex: (e.target as HTMLInputElement).value })}
+                        onChange={(e) => updateActiveMown({ lightHex: e.target.value })}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </div>
                   </label>
-                  <label className="flex items-center gap-1.5">
-                    <span className="text-[10px]">Dark Pass</span>
-                    <input
-                      type="color"
-                      value={activeMown.darkHex}
-                      onChange={(e) => updateActiveMown({ darkHex: e.target.value })}
-                      className="w-7 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
-                    />
+                  <label
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer flex-1 justify-between"
+                  >
+                    <span className="text-[10px] font-black">Dark</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-mono uppercase text-emerald-200">{activeMown.darkHex}</span>
+                      <input
+                        type="color"
+                        value={activeMown.darkHex}
+                        onInput={(e) => updateActiveMown({ darkHex: (e.target as HTMLInputElement).value })}
+                        onChange={(e) => updateActiveMown({ darkHex: e.target.value })}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </div>
                   </label>
                 </div>
               </div>
@@ -1023,13 +1116,22 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 </label>
 
                 <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-[10px]">Collar Tint</span>
-                  <input
-                    type="color"
-                    value={fringeTurf.tintHex}
-                    onChange={(e) => onUpdateFringeTurf({ tintHex: e.target.value })}
-                    className="w-8 h-5 rounded cursor-pointer border border-white/40 bg-transparent"
-                  />
+                  <span className="text-[10px] font-black">Collar Tint</span>
+                  <label
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-800/90 border border-white/30 cursor-pointer"
+                  >
+                    <span className="text-[9px] font-mono uppercase text-emerald-200">{fringeTurf.tintHex}</span>
+                    <input
+                      type="color"
+                      value={fringeTurf.tintHex}
+                      onInput={(e) => onUpdateFringeTurf({ tintHex: (e.target as HTMLInputElement).value })}
+                      onChange={(e) => onUpdateFringeTurf({ tintHex: e.target.value })}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="w-7 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                    />
+                  </label>
                 </div>
               </div>
             </div>

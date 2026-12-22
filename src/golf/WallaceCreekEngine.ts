@@ -21,6 +21,7 @@ import {
   MeshBuilder,
   PBRMaterial,
   PointLight,
+  PostProcess,
   RawTexture,
   Ray,
   Scene,
@@ -31,6 +32,7 @@ import {
   Texture,
   TransformNode,
   Vector3,
+  VertexBuffer,
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
@@ -232,6 +234,13 @@ export interface PostProcessSettings {
   grainIntensity: number;
   sharpenEnabled: boolean;
   sharpenAmount: number;
+  pixelArtEnabled: boolean;
+  /** Screen pixel block size (2..6 px, default 3 retains crisp details!) */
+  pixelArtSize: number;
+  /** Retro palette quantization levels per channel (6..32, default 16) */
+  pixelArtPaletteSteps: number;
+  /** Crisp Sobel pixel outline ink strength (0..1, default 0.42) */
+  pixelArtOutline: number;
 }
 
 export const DEFAULT_POST_PROCESS: PostProcessSettings = {
@@ -253,6 +262,10 @@ export const DEFAULT_POST_PROCESS: PostProcessSettings = {
   grainIntensity: 22,
   sharpenEnabled: false,
   sharpenAmount: 0.65,
+  pixelArtEnabled: false,
+  pixelArtSize: 3,
+  pixelArtPaletteSteps: 16,
+  pixelArtOutline: 0.42,
 };
 
 export interface GameHudSnapshot {
@@ -361,6 +374,7 @@ export class WallaceCreekEngine {
   private skyDomeTex: RawTexture | null = null;
   private skyDomeMat: ShaderMaterial | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
+  private pixelArtPostProcess: PostProcess | null = null;
   private sunFlareEmitter: PointLight | null = null;
   private sunCoronaMesh: Mesh | null = null;
   private sunCoronaMat: StandardMaterial | null = null;
@@ -930,6 +944,110 @@ export class WallaceCreekEngine {
         flares[i].size = (baseSizes[i] ?? 0.18) * pp.lensFlareIntensity * atten;
       }
     }
+
+    // 4. Complete Detail-Preserving HD Pixel Art Shader PostProcess (OFF by default!)
+    this.syncPixelArtPostProcess();
+  }
+
+  private syncPixelArtPostProcess(): void {
+    const pp = this.postProcess;
+    if (!pp.pixelArtEnabled) {
+      if (this.pixelArtPostProcess) {
+        this.pixelArtPostProcess.dispose(this.camera);
+        this.pixelArtPostProcess = null;
+      }
+      return;
+    }
+
+    if (!Effect.ShadersStore['wallacePixelArtFragmentShader']) {
+      Effect.ShadersStore['wallacePixelArtFragmentShader'] = `
+        precision highp float;
+        varying vec2 vUV;
+        uniform sampler2D textureSampler;
+        uniform vec2 uScreenSize;
+        uniform float uPixelSize;
+        uniform float uPaletteSteps;
+        uniform float uOutlineStrength;
+
+        // 4x4 Bayer ordered dithering matrix for authentic smooth retro shading without muddiness!
+        float bayer4(vec2 p) {
+          vec2 c = mod(floor(p), 4.0);
+          int x = int(c.x);
+          int y = int(c.y);
+          int idx = y * 4 + x;
+          if (idx == 0) return 0.0 / 16.0;
+          if (idx == 1) return 8.0 / 16.0;
+          if (idx == 2) return 2.0 / 16.0;
+          if (idx == 3) return 10.0 / 16.0;
+          if (idx == 4) return 12.0 / 16.0;
+          if (idx == 5) return 4.0 / 16.0;
+          if (idx == 6) return 14.0 / 16.0;
+          if (idx == 7) return 6.0 / 16.0;
+          if (idx == 8) return 3.0 / 16.0;
+          if (idx == 9) return 11.0 / 16.0;
+          if (idx == 10) return 1.0 / 16.0;
+          if (idx == 11) return 9.0 / 16.0;
+          if (idx == 12) return 15.0 / 16.0;
+          if (idx == 13) return 7.0 / 16.0;
+          if (idx == 14) return 13.0 / 16.0;
+          return 5.0 / 16.0;
+        }
+
+        void main() {
+          vec2 grid = max(vec2(64.0), floor(uScreenSize / max(1.5, uPixelSize)));
+          vec2 cell = floor(vUV * grid);
+          vec2 qUV = (cell + 0.5) / grid;
+          vec2 stepUV = 1.0 / grid;
+
+          vec3 col = texture2D(textureSampler, qUV).rgb;
+
+          // Detail-preserving quantized-grid Sobel ink outline (keeps golfer, ball, flag & trees crisp!)
+          if (uOutlineStrength > 0.01) {
+            vec3 cL = texture2D(textureSampler, qUV + vec2(-stepUV.x, 0.0)).rgb;
+            vec3 cR = texture2D(textureSampler, qUV + vec2(stepUV.x, 0.0)).rgb;
+            vec3 cU = texture2D(textureSampler, qUV + vec2(0.0, stepUV.y)).rgb;
+            vec3 cD = texture2D(textureSampler, qUV + vec2(0.0, -stepUV.y)).rgb;
+            float edge = length(cR - cL) + length(cU - cD);
+            float ink = smoothstep(0.18, 0.52, edge) * uOutlineStrength;
+            vec3 inkCol = col * 0.24 + vec3(0.03, 0.05, 0.11);
+            col = mix(col, inkCol, clamp(ink, 0.0, 0.82));
+          }
+
+          // Vibrant HD-16-bit color quantization with crisp 4x4 Bayer ordered dithering
+          float levels = max(4.0, uPaletteSteps);
+          float dither = (bayer4(cell) - 0.5) * (0.62 / levels);
+          col = clamp(col + dither, 0.0, 1.0);
+          col = floor(col * levels + 0.5) / levels;
+
+          // Subtle pixel-art vibrancy lift so greens, skies & arcade highlights pop cleanly
+          float lum = dot(col, vec3(0.299, 0.587, 0.114));
+          col = clamp(mix(vec3(lum), col, 1.12), 0.0, 1.0);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+    }
+
+    if (!this.pixelArtPostProcess) {
+      const proc = new PostProcess(
+        'wallacePixelArtPostProcess',
+        'wallacePixelArt',
+        ['uScreenSize', 'uPixelSize', 'uPaletteSteps', 'uOutlineStrength'],
+        null,
+        1.0,
+        this.camera,
+        Texture.NEAREST_SAMPLINGMODE,
+        this.engine,
+        false,
+      );
+      proc.onApply = (effect) => {
+        effect.setFloat2('uScreenSize', this.engine.getRenderWidth(), this.engine.getRenderHeight());
+        effect.setFloat('uPixelSize', this.postProcess.pixelArtSize);
+        effect.setFloat('uPaletteSteps', this.postProcess.pixelArtPaletteSteps);
+        effect.setFloat('uOutlineStrength', this.postProcess.pixelArtOutline);
+      };
+      this.pixelArtPostProcess = proc;
+    }
   }
 
   /**
@@ -1445,6 +1563,7 @@ export class WallaceCreekEngine {
       const teeInnerMeshes: AbstractMesh[] = [];
       const teeOuterMeshes: AbstractMesh[] = [];
       const fringeMeshes: AbstractMesh[] = [];
+      const teeMarkerLogMeshes: AbstractMesh[] = [];
       let teeBallSource: AbstractMesh | null = null;
       let flagMesh: AbstractMesh | null = null;
       let armatureNode: TransformNode | AbstractMesh | null = null;
@@ -1544,7 +1663,11 @@ export class WallaceCreekEngine {
             lowerName.includes('rock');
 
           if (!isCourseTerrain) {
-            mesh.freezeWorldMatrix();
+            if (lowerName.includes('log_low')) {
+              teeMarkerLogMeshes.push(mesh);
+            } else {
+              mesh.freezeWorldMatrix();
+            }
             const isSkyCloud = lowerName.includes('cloud');
             const isDistantMountain = lowerName.includes('mountain');
             if (isSkyCloud) {
@@ -1682,6 +1805,11 @@ export class WallaceCreekEngine {
         shadowGen: this.shadowGen,
         engine: this,
       };
+
+      // Seat BOTH tee-box marker logs solidly onto the sampled tee box terrain (zero floating gap!)
+      for (const logMesh of teeMarkerLogMeshes) {
+        this.groundTeeMarkerLogs(logMesh);
+      }
 
       // Locate Armature transform node
       for (const tn of result.transformNodes) {
@@ -1838,6 +1966,68 @@ export class WallaceCreekEngine {
     mat.twoSidedLighting = isBank;
 
     mesh.material = mat;
+  }
+
+  /**
+   * Individually grounds both the left & right tee-box marker log clusters inside `log_low_Material.001_0`
+   * directly onto the real sampled tee-box grass height so neither log floats above the ground!
+   */
+  private groundTeeMarkerLogs(mesh: AbstractMesh): void {
+    const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+    if (!pos || pos.length < 6) {
+      mesh.freezeWorldMatrix();
+      return;
+    }
+    if (mesh instanceof Mesh) {
+      mesh.makeGeometryUnique();
+    }
+    mesh.computeWorldMatrix(true);
+    const wm = mesh.getWorldMatrix();
+    const invWm = wm.clone().invert();
+
+    const vertCount = pos.length / 3;
+    const wPts: Vector3[] = new Array(vertCount);
+    const clusters = [
+      { indices: [] as number[], sumX: 0, sumZ: 0, minY: Number.POSITIVE_INFINITY },
+      { indices: [] as number[], sumX: 0, sumZ: 0, minY: Number.POSITIVE_INFINITY },
+    ];
+
+    for (let i = 0; i < vertCount; i++) {
+      const lx = pos[i * 3];
+      const ly = pos[i * 3 + 1];
+      const lz = pos[i * 3 + 2];
+      const wp = Vector3.TransformCoordinates(new Vector3(lx, ly, lz), wm);
+      wPts[i] = wp;
+      const c = clusters[lx < 0 ? 0 : 1];
+      c.indices.push(i);
+      c.sumX += wp.x;
+      c.sumZ += wp.z;
+      if (wp.y < c.minY) c.minY = wp.y;
+    }
+
+    const updated = new Float32Array(pos);
+    for (const c of clusters) {
+      if (c.indices.length === 0) continue;
+      const cx = c.sumX / c.indices.length;
+      const cz = c.sumZ / c.indices.length;
+      const ground = this.sampleTerrain(cx, cz, c.minY + 6);
+      if (!ground.hit) continue;
+      // Nestle each log 2.5cm solidly into the tee box turf so it rests firmly on the ground!
+      const targetMinY = ground.y - 0.025;
+      const deltaY = targetMinY - c.minY;
+      for (const idx of c.indices) {
+        const shiftedWorld = new Vector3(wPts[idx].x, wPts[idx].y + deltaY, wPts[idx].z);
+        const shiftedLocal = Vector3.TransformCoordinates(shiftedWorld, invWm);
+        updated[idx * 3] = shiftedLocal.x;
+        updated[idx * 3 + 1] = shiftedLocal.y;
+        updated[idx * 3 + 2] = shiftedLocal.z;
+      }
+    }
+
+    mesh.setVerticesData(VertexBuffer.PositionKind, updated, false);
+    mesh.refreshBoundingInfo({});
+    mesh.computeWorldMatrix(true);
+    mesh.freezeWorldMatrix();
   }
 
   private createCupVisualAtPin(): void {
@@ -3615,6 +3805,7 @@ export class WallaceCreekEngine {
     this.lensStreakTex?.dispose();
     this.sunCoronaMesh?.dispose();
     this.sunCoronaMat?.dispose();
+    this.pixelArtPostProcess?.dispose(this.camera);
     this.clearShotTracer();
     this.scene.dispose();
     this.engine.dispose();

@@ -130,3 +130,109 @@ body,
 .arcade-btn-gold:active {
   transform: translateY(2px) scale(0.975);
 }
+
+/* === HD-16-BIT PIXEL ART UI THEME (Activated in sync with Post-FX Pixel Art Shader!) === */
+.pixel-art-ui,
+.pixel-art-ui * {
+  font-family: 'Silkscreen', 'Courier New', monospace !important;
+  letter-spacing: 0.02em;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+
+.pixel-art-ui canvas,
+.pixel-art-ui img {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.pixel-art-ui .arcade-pill,
+.pixel-art-ui .arcade-card,
+.pixel-art-ui .arcade-menu-panel,
+.pixel-art-ui .arcade-btn-green,
+.pixel-art-ui .arcade-btn-red,
+.pixel-art-ui .arcade-btn-blue,
+.pixel-art-ui .arcade-btn-slate,
+.pixel-art-ui .arcade-btn-gold {
+  border-radius: 0px !important;
+  backdrop-filter: none !important;
+}
+
+.pixel-art-ui .arcade-pill {
+  background: #223f82 !important;
+  border: 3px solid #0c1733 !important;
+  box-shadow:
+    inset 3px 3px 0 #5685e6,
+    inset -3px -3px 0 #132552,
+    4px 4px 0 rgba(7, 14, 32, 0.92) !important;
+}
+
+.pixel-art-ui .arcade-card,
+.pixel-art-ui .arcade-menu-panel {
+  background: #274a96 !important;
+  border: 4px solid #0c1733 !important;
+  box-shadow:
+    inset 4px 4px 0 #6b9ef5,
+    inset -4px -4px 0 #142859,
+    6px 6px 0 rgba(7, 14, 32, 0.92) !important;
+}
+
+.pixel-art-ui .arcade-btn-green {
+  background: #4cb81d !important;
+  border: 4px solid #102b08 !important;
+  box-shadow:
+    inset 4px 4px 0 #95ed42,
+    inset -4px -4px 0 #2b750d,
+    5px 5px 0 rgba(7, 14, 32, 0.92) !important;
+}
+
+.pixel-art-ui .arcade-btn-red {
+  background: #d92d27 !important;
+  border: 4px solid #400710 !important;
+  box-shadow:
+    inset 4px 4px 0 #ff796b,
+    inset -4px -4px 0 #8c1216,
+    5px 5px 0 rgba(7, 14, 32, 0.92) !important;
+}
+
+.pixel-art-ui .arcade-btn-blue {
+  background: #1b7fd9 !important;
+  border: 4px solid #0a204d !important;
+  box-shadow:
+    inset 4px 4px 0 #67d0ff,
+    inset -4px -4px 0 #0e4a8f,
+    5px 5px 0 rgba(7, 14, 32, 0.92) !important;
+}
+
+.pixel-art-ui .arcade-btn-gold {
+  background: #f0a418 !important;
+  border: 3px solid #102045 !important;
+  box-shadow:
+    inset 3px 3px 0 #ffe966,
+    inset -3px -3px 0 #b05c05,
+    4px 4px 0 rgba(7, 14, 32, 0.92) !important;
+}
+
+.pixel-art-ui .arcade-text-shadow {
+  text-shadow:
+    2px 2px 0 #09132c,
+    -2px 0 0 #09132c,
+    2px 0 0 #09132c,
+    0 -2px 0 #09132c,
+    0 2px 0 #09132c !important;
+}
+
+.pixel-art-ui .pixel-panel-shell {
+  border-radius: 0px !important;
+  background: #152b61 !important;
+  border: 4px solid #9cc8ff !important;
+  box-shadow:
+    0 0 0 4px #0b1633,
+    8px 8px 0 rgba(5, 10, 24, 0.92) !important;
+  backdrop-filter: none !important;
+}
+
+.pixel-art-ui .pixel-panel-shell button,
+.pixel-art-ui .pixel-panel-shell div[class*="rounded-2xl"] {
+  border-radius: 0px !important;
+}
