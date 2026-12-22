@@ -618,6 +618,7 @@ export class WallaceCreekEngine {
   private pullbackTimerSec = 0;
   private camPosCurrent = new Vector3(0, 6, 8);
   private camTargetCurrent = new Vector3(0, 0, -40);
+  private flightCamDirXZ = new Vector3(0, 0, -1);
   private flyoverTime = 0;
   private flightElapsed = 0;
   private camYawUserOffset = 0;
@@ -4450,22 +4451,33 @@ export class WallaceCreekEngine {
     const ball = this.ballState.pos;
 
     if (club.category === 'putter') {
-      // Smooth wide green-side broadcast tracking on putts (keeps comfortable 6.2m framing so you see the whole roll!)
-      const toPin = this.pinPos.subtract(ball);
-      const horiz = new Vector3(toPin.x, 0, toPin.z);
-      const fwd = horiz.lengthSquared() > 0.05 ? horiz.normalize() : this.aimDirXZ;
-      const idealPos = ball.subtract(fwd.scale(6.2)).add(new Vector3(0, 2.9, 0));
-      const idealTarget = Vector3.Lerp(ball, this.pinPos, 0.35);
-      Vector3.LerpToRef(this.camPosCurrent, idealPos, Math.min(1, dt * 4.2), this.camPosCurrent);
-      Vector3.LerpToRef(this.camTargetCurrent, idealTarget, Math.min(1, dt * 6.0), this.camTargetCurrent);
+      // Silky broadcast putt tracking locked cleanly along the putt heading (ZERO 180° flip when rolling past the cup!)
+      const lockedFwd = this.aimDirXZ.lengthSquared() > 0.01 ? this.aimDirXZ : new Vector3(0, 0, -1);
+      const midTarget = Vector3.Lerp(ball, this.pinPos, 0.28);
+      const idealPos = ball.subtract(lockedFwd.scale(5.4)).add(new Vector3(0, 2.65, 0));
+      const idealTarget = new Vector3(midTarget.x, ball.y + 0.12, midTarget.z);
+      const posSmooth = 1 - Math.exp(-2.6 * dt);
+      const tgtSmooth = 1 - Math.exp(-4.4 * dt);
+      Vector3.LerpToRef(this.camPosCurrent, idealPos, posSmooth, this.camPosCurrent);
+      Vector3.LerpToRef(this.camTargetCurrent, idealTarget, tgtSmooth, this.camTargetCurrent);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
+      this.updateCameraObstacleFade(dt, ball);
       return;
     }
 
-    // Dramatic arcade tee launch hold (0.38s), then sweeping wide broadcast chase & landing cam!
+    // Smoothly track flight direction in mid-air, then LOCK the broadcast heading once the ball lands/rolls
+    // so backspin zip-back, green break curves, and slowing down NEVER whip or jerk the camera!
     const velHoriz = new Vector3(this.ballState.vel.x, 0, this.ballState.vel.z);
-    const travelDir = velHoriz.lengthSquared() > 0.4 ? velHoriz.normalize() : this.aimDirXZ;
+    if (this.flightElapsed < 0.12) {
+      this.flightCamDirXZ.copyFrom(this.aimDirXZ);
+    } else if (!this.ballState.hasBounced && !this.ballState.rolling && velHoriz.lengthSquared() > 4.0) {
+      const targetDir = velHoriz.normalize();
+      const dirK = 1 - Math.exp(-2.2 * dt);
+      Vector3.LerpToRef(this.flightCamDirXZ, targetDir, dirK, this.flightCamDirXZ);
+      if (this.flightCamDirXZ.lengthSquared() > 0.01) this.flightCamDirXZ.normalize();
+    }
+    const travelDir = this.flightCamDirXZ.lengthSquared() > 0.01 ? this.flightCamDirXZ : this.aimDirXZ;
     const right = Vector3.Cross(Vector3.Up(), travelDir).normalize();
 
     let idealPos: Vector3;
@@ -4484,9 +4496,9 @@ export class WallaceCreekEngine {
       idealPos = ball.subtract(travelDir.scale(11.0)).add(right.scale(3.0)).add(new Vector3(0, 4.6, 0));
       idealTarget = ball.add(travelDir.scale(8)).add(new Vector3(0, -1.2, 0));
     } else {
-      // Wide elevated landing & settling broadcast view — never gets too close so player clearly sees bounce, spin, water splash & roll!
-      idealPos = ball.subtract(travelDir.scale(14.2)).add(right.scale(4.0)).add(new Vector3(0, 7.0, 0));
-      idealTarget = Vector3.Lerp(ball, this.pinPos, 0.22);
+      // Wide, rock-steady elevated green/landing broadcast cam — silky smooth while watching bounce, spin & roll!
+      idealPos = ball.subtract(travelDir.scale(13.8)).add(right.scale(3.8)).add(new Vector3(0, 6.8, 0));
+      idealTarget = Vector3.Lerp(ball, this.pinPos, 0.18);
     }
 
     // Enforce minimum safe broadcast distance from the ball on landing/settling so camera NEVER crowds the ball!
@@ -4524,8 +4536,12 @@ export class WallaceCreekEngine {
       idealTarget.y = Math.min(this.teePos.y, this.pinPos.y);
     }
 
-    Vector3.LerpToRef(this.camPosCurrent, idealPos, Math.min(1, dt * 4.5), this.camPosCurrent);
-    Vector3.LerpToRef(this.camTargetCurrent, idealTarget, Math.min(1, dt * 7.8), this.camTargetCurrent);
+    // Frame-rate-independent velvety exponential camera damping (gentler on green roll so animations feel cinematic!)
+    const onGreenRoll = this.ballState.hasBounced || this.ballState.rolling;
+    const posK = 1 - Math.exp(-(onGreenRoll ? 2.4 : 3.8) * dt);
+    const tgtK = 1 - Math.exp(-(onGreenRoll ? 4.8 : 6.5) * dt);
+    Vector3.LerpToRef(this.camPosCurrent, idealPos, posK, this.camPosCurrent);
+    Vector3.LerpToRef(this.camTargetCurrent, idealTarget, tgtK, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
     this.updateCameraObstacleFade(dt, sightFocus);
