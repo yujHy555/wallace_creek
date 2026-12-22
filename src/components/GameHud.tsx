@@ -616,26 +616,26 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* ==================== IN-FLIGHT 50M BACKSPIN DECISION CALLOUT (ONLY ON >=100M SHOTS!) ==================== */}
+          {/* ==================== IN-FLIGHT 50M BACKSPIN CALLOUT (LARGE CENTER-SCREEN, ZERO UI OBSTRUCTION!) ==================== */}
           {phase === 'flight' && backspinEligible && (
-            <div className="fixed bottom-32 sm:bottom-36 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex flex-col items-center">
+            <div className="fixed top-[36%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-auto flex flex-col items-center px-4">
               {backspinWindowActive ? (
                 <button
                   onClick={() => onAdjustBackspin(0.5)}
-                  className="arcade-btn-gold px-5 py-2.5 rounded-2xl text-white font-black tracking-wide arcade-text-shadow flex items-center gap-2.5 cursor-pointer animate-pulse shadow-2xl"
+                  className="arcade-btn-gold px-7 sm:px-9 py-3 sm:py-4 rounded-3xl text-white font-black tracking-wide arcade-text-shadow flex items-center gap-3 cursor-pointer animate-pulse shadow-[0_12px_36px_rgba(0,0,0,0.55)] ring-4 ring-yellow-200/80"
                 >
-                  <span className="text-lg">↻</span>
-                  <span className="text-xs sm:text-sm">
+                  <span className="text-2xl sm:text-3xl leading-none">↻</span>
+                  <span className="text-base sm:text-xl lg:text-2xl whitespace-nowrap">
                     {userBackspin01 > 0
-                      ? `BACKSPIN ENGAGED (${Math.round(userBackspin01 * 100)}%) — SCROLL BACK FOR MORE!`
-                      : `SCROLL BACK NOW FOR BACKSPIN! (${Math.round(distanceToPinM)} M)`}
+                      ? `BACKSPIN ${Math.round(userBackspin01 * 100)}% — SCROLL BACK!`
+                      : `SCROLL BACK FOR BACKSPIN! (${Math.round(distanceToPinM)} M)`}
                   </span>
                 </button>
               ) : (
-                <div className="arcade-pill px-4 py-1.5 rounded-full text-[11px] sm:text-xs font-black text-sky-100 arcade-text-shadow opacity-90">
+                <div className="arcade-pill px-5 sm:px-6 py-2 rounded-full text-xs sm:text-base font-black text-sky-100 arcade-text-shadow opacity-92 shadow-xl whitespace-nowrap">
                   {userBackspin01 > 0
-                    ? `↻ BACKSPIN APPLIED (${Math.round(userBackspin01 * 100)}%)`
-                    : `↻ BACKSPIN WINDOW OPENS AT 50 M (${Math.round(distanceToPinM)} M)`}
+                    ? `↻ BACKSPIN ENGAGED (${Math.round(userBackspin01 * 100)}%)`
+                    : `↻ BACKSPIN OPENS AT 50 M (${Math.round(distanceToPinM)} M)`}
                 </div>
               )}
             </div>

@@ -39,6 +39,7 @@ import {
 import '@babylonjs/loaders/glTF';
 import { createAnimatedFlagstick, type AnimatedFlagstickRig } from './animatedFlagstick';
 import { PGA_TOUR_CLUBS, recommendClubIndex, type GolfClub, type ShotShapeMode } from './clubs';
+import { createCoastalSeaScenery, type CoastalSeaSceneryRig } from './coastalSeaProps';
 import { ContactShadowSystem } from './contactShadows';
 import {
   createPlayerCustomizer,
@@ -534,6 +535,7 @@ export class WallaceCreekEngine {
   private turfImpactFx: TurfImpactFxSystem;
   private contactShadows!: ContactShadowSystem;
   private stylizedWater: StylizedWaterRig | null = null;
+  private coastalSeaScenery: CoastalSeaSceneryRig | null = null;
   private waterLevelY = -16.65;
   private hasWaterPlane = false;
   private presetLoadingLabel: string | null = null;
@@ -1612,11 +1614,25 @@ export class WallaceCreekEngine {
             varying vec2 vUv;
             varying vec3 vLocalDir;
             void main() {
-              // Seamless vertical UV zoom & downward sky shift (pulls higher clouds cleanly into view; IBL untouched!)
+              // Seamless vertical UV zoom & downward sky shift + gentle soft-focus horizon blur right by the sea mountains!
               float zoomV = clamp(0.5 + (vUv.y - 0.5) * uSkyCloudScale - uSkyVerticalOffset, 0.004, 0.996);
-              vec3 sky = texture2D(uSkyTex, vec2(vUv.x, zoomV)).rgb;
+              vec2 baseUv = vec2(vUv.x, zoomV);
+              vec3 sky = texture2D(uSkyTex, baseUv).rgb;
+              float elev = vLocalDir.y;
+              // Soft cinematic horizon blur right behind the distant sea mountains (0.01ms 5-tap blur band!)
+              float softHorizonMask = 1.0 - smoothstep(-0.02, 0.16, elev);
+              if (softHorizonMask > 0.01) {
+                vec2 blurOff = vec2(0.006, 0.0045) * softHorizonMask;
+                vec3 skyBlur = (
+                  sky * 0.32 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.17 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.17 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.17 +
+                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.17
+                );
+                sky = mix(sky, mix(skyBlur, uFogColor, 0.28), softHorizonMask * 0.82);
+              }
               if (uFogStrength > 0.001) {
-                float elev = vLocalDir.y;
                 float horizonBand = 1.0 - smoothstep(-0.04, 0.34 + uFogStrength * 0.28, elev);
                 float zenithVeil = uFogStrength * 0.16;
                 float blend = clamp(horizonBand * (0.45 + 0.55 * uFogStrength) + zenithVeil, 0.0, 0.94);
@@ -2072,17 +2088,55 @@ export class WallaceCreekEngine {
         this.bunkerSandRig = createStylizedBunkerSandMaterial(this.scene, bunkerMeshes, this.bunkerSand);
       }
 
-      // Bake real world-space bank/island/boulder shoreline foam map tightly across the playable creek!
+      // Spawn faceted grey coastal sea rocks & dreamy soft horizon mist veil around the back sea mountains!
+      // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
       if (this.stylizedWater && waterShoreBounds) {
-        const shoreCfg = bakeWaterShoreMap(
+        this.coastalSeaScenery?.dispose();
+        const approxTee = teeBallSource
+          ? teeBallSource.getBoundingInfo().boundingBox.centerWorld.clone()
+          : this.teePos;
+        const approxPin = flagMesh
+          ? flagMesh.getBoundingInfo().boundingBox.centerWorld.clone()
+          : this.pinPos;
+        this.coastalSeaScenery = createCoastalSeaScenery(
           this.scene,
-          waterShoreBounds.minX,
-          waterShoreBounds.maxX,
-          waterShoreBounds.minZ,
-          waterShoreBounds.maxZ,
+          approxTee,
+          approxPin,
           this.waterLevelY,
           (x, z) => this.sampleLandHeightY(x, z),
-          this.isMobile ? 112 : 160,
+        );
+        const footprints = this.coastalSeaScenery.rockFootprints;
+        let sMinX = waterShoreBounds.minX - 65;
+        let sMaxX = waterShoreBounds.maxX + 65;
+        let sMinZ = waterShoreBounds.minZ - 95;
+        let sMaxZ = waterShoreBounds.maxZ + 65;
+        for (const r of footprints) {
+          sMinX = Math.min(sMinX, r.x - r.radius - 8);
+          sMaxX = Math.max(sMaxX, r.x + r.radius + 8);
+          sMinZ = Math.min(sMinZ, r.z - r.radius - 8);
+          sMaxZ = Math.max(sMaxZ, r.z + r.radius + 8);
+        }
+
+        const shoreCfg = bakeWaterShoreMap(
+          this.scene,
+          sMinX,
+          sMaxX,
+          sMinZ,
+          sMaxZ,
+          this.waterLevelY,
+          (x, z) => {
+            let bestY = this.sampleLandHeightY(x, z);
+            for (let i = 0; i < footprints.length; i++) {
+              const rf = footprints[i];
+              const dx = x - rf.x;
+              const dz = z - rf.z;
+              if (dx * dx + dz * dz <= rf.radius * rf.radius) {
+                if (bestY === null || rf.topY > bestY) bestY = rf.topY;
+              }
+            }
+            return bestY;
+          },
+          this.isMobile ? 144 : 240,
         );
         this.stylizedWater.setShoreMap(shoreCfg);
       }
@@ -3295,13 +3349,15 @@ export class WallaceCreekEngine {
       this.skybox.rotation.y = (this.lighting.sunAzimuthDeg * Math.PI) / 180 + this.skyDriftRad;
     }
     if (this.stylizedWater) {
+      const autoHoriz = this.computeAutoFogColor();
+      this.coastalSeaScenery?.updateHorizonColor(autoHoriz);
       this.stylizedWater.update(
         this.elapsedTotal,
         this.sunLight.direction,
         this.camera.position,
         this.scene.fogColor,
         this.postProcess.fogEnabled ? this.postProcess.fogDensity : 0,
-        this.computeAutoFogColor(),
+        autoHoriz,
       );
     }
 
@@ -4318,6 +4374,7 @@ export class WallaceCreekEngine {
     this.bunkerSandRig?.dispose();
     this.playerCustomizer?.dispose();
     this.animatedFlagstick?.dispose();
+    this.coastalSeaScenery?.dispose();
     this.materialInspector.dispose();
     this.stylizedWater?.dispose();
     this.lensFlareSystem?.dispose();

@@ -193,22 +193,35 @@ void main() {
   float causticVis = 0.28 + 0.26 * shallowMix;
   col = mix(col, uFoamColor, causticLine * causticVis + fineCaustic * 0.16);
 
-  // === CRISP STYLIZED WHITE SHORELINE RIBBON HUGGING CLOSELY ALONG EVERY BANK, ISLAND & BOULDER ===
-  if (insideShoreBounds && shoreDist01 < 0.92) {
-    float foamNoise = valueNoise(vWorldPos.xz * 1.65 + vec2(uTime * 0.32, -uTime * 0.22));
-    float foamNoiseFine = valueNoise(vWorldPos.xz * 3.8 - vec2(uTime * 0.48, uTime * 0.38));
-    float gentleWobble = (foamNoise - 0.5) * 0.055 + (foamNoiseFine - 0.5) * 0.028;
-    float sEdge = shoreDist01 + gentleWobble;
+  // === GORGEOUS CONCENTRIC ANIMATED COASTLINE WAVES HUGGING EVERY BANK, ISLAND & SEA ROCK ===
+  if (insideShoreBounds && shoreDist01 < 0.96) {
+    float foamNoise = valueNoise(vWorldPos.xz * 1.35 + vec2(uTime * 0.28, -uTime * 0.22));
+    float foamNoiseFine = valueNoise(vWorldPos.xz * 3.4 - vec2(uTime * 0.42, uTime * 0.34));
+    float gentleWobble = (foamNoise - 0.5) * 0.048 + (foamNoiseFine - 0.5) * 0.022;
+    float sEdge = max(0.0, shoreDist01 + gentleWobble);
 
-    // 1. Crisp continuous bright-white bank waterline closely tracing every shoreline contour!
-    float primaryLine = 1.0 - smoothstep(0.05, 0.145, sEdge);
-    // 2. Delicate animated secondary parallel white water line pulsing gently just offshore!
-    float pulseOffset = 0.27 + sin(uTime * 1.9 + foamNoise * 4.2) * 0.045;
-    float secondaryLine = (1.0 - smoothstep(0.018, 0.055, abs(sEdge - pulseOffset))) * (0.55 + 0.45 * foamNoiseFine);
-    // 3. Soft frothy glow kiss right between bank & primary waterline
-    float totalShoreWhite = clamp(primaryLine * 0.98 + secondaryLine * 0.72, 0.0, 1.0);
+    // 1. Crisp continuous bright-white primary shoreline waterline closely hugging the bank & sea rocks!
+    float primaryLine = 1.0 - smoothstep(0.032, 0.092, sEdge);
 
-    col = mix(col, vec3(0.98, 0.995, 1.0), totalShoreWhite * 0.96);
+    // 2. Smooth rhythmic concentric coastline wave lines rolling gracefully inward toward shore!
+    float waveMask = (1.0 - smoothstep(0.10, 0.88, sEdge)) * smoothstep(0.05, 0.14, sEdge);
+    float ringPhase = fract(sEdge * 3.6 + uTime * 0.34 + foamNoise * 0.22);
+    // Crisp bright crest on each concentric wave ring, softer wake behind it!
+    float concentricCrest = (1.0 - smoothstep(0.0, 0.16, abs(ringPhase - 0.45))) * waveMask;
+    float concentricBreakup = 0.62 + 0.38 * smoothstep(0.24, 0.76, foamNoiseFine + (1.0 - sEdge) * 0.35);
+
+    // 3. Delicate outer translucent ripple accent near the edge of the shallow turquoise shelf
+    float outerRipple =
+      (1.0 - smoothstep(0.0, 0.075, abs(sEdge - (0.58 + sin(uTime * 1.45 + foamNoise * 3.5) * 0.035)))) *
+      (0.38 + 0.32 * foamNoiseFine);
+
+    float totalShoreWhite = clamp(
+      primaryLine * 0.98 + concentricCrest * concentricBreakup * 0.78 + outerRipple * 0.48,
+      0.0,
+      1.0
+    );
+
+    col = mix(col, vec3(0.98, 0.996, 1.0), totalShoreWhite * 0.95);
   }
 
   // === EXPANDING CONCENTRIC BALL-IN-WATER SPLASH RIPPLE RINGS ===
@@ -339,8 +352,8 @@ export function bakeWaterShoreMap(
     }
   }
 
-  // Pack into smooth bilinear RGBA texture: R = depth01, G = shoreDist01 (0 at bank .. 1 at 2.6m offshore for tight crisp waterline!)
-  const maxFoamBandM = 2.6;
+  // Pack into smooth bilinear RGBA texture: R = depth01, G = shoreDist01 (0 at bank/rock .. 1 at 4.6m offshore for multi-ring concentric shore waves!)
+  const maxFoamBandM = 4.6;
   const rgba = new Uint8Array(N * N * 4);
   for (let i = 0; i < N * N; i++) {
     const d01 = Math.max(0, Math.min(1, depthNorm[i]));

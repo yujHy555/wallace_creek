@@ -602,6 +602,16 @@ export interface RoughGrassSettings {
   baseHex: string;
   /** Warm sunlit olive-gold wild grass accent color */
   accentHex: string;
+  /** Toggle manicured mowed grass pattern blended over the stylized rough! */
+  mownEnabled: boolean;
+  /** Mowed pattern style for rough (stripes, checkerboard, diamond, contour) */
+  mownPattern: GreenMowPattern;
+  /** Width of each rough mower pass in metres (1.0 .. 6.0 m) */
+  mownStripeWidthM: number;
+  /** World-space rotation angle of rough mowing lines in degrees (0 .. 180) */
+  mownAngleDeg: number;
+  /** Contrast between alternating mowed rough passes (0 .. 1) */
+  mownContrast: number;
 }
 
 export const DEFAULT_ROUGH_GRASS: RoughGrassSettings = {
@@ -615,6 +625,11 @@ export const DEFAULT_ROUGH_GRASS: RoughGrassSettings = {
   tipHex: '#7fb522',
   baseHex: '#466f14',
   accentHex: '#9cb028',
+  mownEnabled: false,
+  mownPattern: 'stripes',
+  mownStripeWidthM: 2.6,
+  mownAngleDeg: 28,
+  mownContrast: 0.55,
 };
 
 export interface RoughGrassPreset {
@@ -643,6 +658,11 @@ export const ROUGH_GRASS_PRESETS: RoughGrassPreset[] = [
       tipHex: '#96cf2b',
       baseHex: '#568816',
       accentHex: '#bad63e',
+      mownEnabled: true,
+      mownPattern: 'stripes',
+      mownStripeWidthM: 2.8,
+      mownAngleDeg: 24,
+      mownContrast: 0.52,
     },
   },
   {
@@ -659,6 +679,11 @@ export const ROUGH_GRASS_PRESETS: RoughGrassPreset[] = [
       tipHex: '#89ba2a',
       baseHex: '#3f6912',
       accentHex: '#c4ba3b',
+      mownEnabled: false,
+      mownPattern: 'stripes',
+      mownStripeWidthM: 2.4,
+      mownAngleDeg: 28,
+      mownContrast: 0.45,
     },
   },
   {
@@ -675,6 +700,11 @@ export const ROUGH_GRASS_PRESETS: RoughGrassPreset[] = [
       tipHex: '#6da822',
       baseHex: '#2f590e',
       accentHex: '#9ab42b',
+      mownEnabled: false,
+      mownPattern: 'checkerboard',
+      mownStripeWidthM: 3.0,
+      mownAngleDeg: 35,
+      mownContrast: 0.5,
     },
   },
 ];
@@ -697,6 +727,11 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
   public patchVariation = 0.58;
   public styleId = 1.0;
   public timeSec = 0.0;
+  public mownEnabled = 0.0;
+  public mownPatternId = 0.0;
+  public mownStripeWidthM = 2.6;
+  public mownAngleRad = (28 * Math.PI) / 180;
+  public mownContrast = 0.55;
 
   constructor(material: PBRMaterial) {
     super(material, 'StylizedRoughGrass', 201, { STYLIZED_ROUGH_GRASS: true }, true, true);
@@ -722,7 +757,9 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
         { name: 'uRoughBaseCol', size: 3, type: 'vec3' },
         { name: 'uRoughAccentCol', size: 3, type: 'vec3' },
         { name: 'uRoughParamsA', size: 4, type: 'vec4' }, // x=invScale, y=bladeDensity, z=thicknessDepth, w=windSway
-        { name: 'uRoughParamsB', size: 4, type: 'vec4' }, // x=patchVar, y=styleId, z=timeSec, w=0
+        { name: 'uRoughParamsB', size: 4, type: 'vec4' }, // x=patchVar, y=styleId, z=timeSec, w=mownEnabled
+        { name: 'uRoughMowA', size: 4, type: 'vec4' }, // x=invMowTile, y=cosA, z=sinA, w=mownContrast
+        { name: 'uRoughMowB', size: 1, type: 'float' }, // mownPatternId
       ],
       fragment: `
         #ifdef STYLIZED_ROUGH_GRASS
@@ -731,6 +768,8 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
           uniform vec3 uRoughAccentCol;
           uniform vec4 uRoughParamsA;
           uniform vec4 uRoughParamsB;
+          uniform vec4 uRoughMowA;
+          uniform float uRoughMowB;
         #endif
       `,
     };
@@ -747,7 +786,15 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
       this.thicknessDepth,
       this.windSwayStrength,
     );
-    uniformBuffer.updateFloat4('uRoughParamsB', this.patchVariation, this.styleId, this.timeSec, 0.0);
+    uniformBuffer.updateFloat4('uRoughParamsB', this.patchVariation, this.styleId, this.timeSec, this.mownEnabled);
+    uniformBuffer.updateFloat4(
+      'uRoughMowA',
+      1.0 / Math.max(0.8, this.mownStripeWidthM * 2.0),
+      Math.cos(this.mownAngleRad),
+      Math.sin(this.mownAngleRad),
+      this.mownContrast,
+    );
+    uniformBuffer.updateFloat('uRoughMowB', this.mownPatternId);
   }
 
   public override getCustomCode(shaderType: string) {
@@ -787,6 +834,17 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
               }
             }
             return clamp(1.0 - sqrt(minD) * 1.28, 0.0, 1.0);
+          }
+
+          // Anti-aliased mower stripe wave for optional manicured mown rough!
+          float rMowWave(float coord) {
+            float fw = max(0.004, fwidth(coord) * 1.25);
+            float hs = clamp(max(0.045, fw), 0.01, 0.22);
+            float f = fract(coord);
+            float r1 = smoothstep(0.0, hs, f);
+            float f1 = 1.0 - smoothstep(0.5 - hs, 0.5 + hs, f);
+            float r2 = smoothstep(1.0 - hs, 1.0, f);
+            return clamp(mix(0.5, 1.0, r1) * f1 + r2 * 0.5, 0.0, 1.0);
           }
         #endif
       `,
@@ -846,6 +904,34 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
 
             // Subtle organic large-scale sunlit meadow modulation
             float patchMod = 1.0 + (macroPatch - 0.5) * 0.26 * pVar + breezeHighlight;
+
+            // Optional Manicured Mown Rough Pattern (Stripes / Checker / Diamond / Contour!)
+            float mowOn = uRoughParamsB.w;
+            if (mowOn > 0.5) {
+              float mInvT = uRoughMowA.x;
+              float mCos = uRoughMowA.y;
+              float mSin = uRoughMowA.z;
+              float mCon = uRoughMowA.w;
+              float mPat = uRoughMowB;
+              vec2 mRot = vec2(wp.x * mCos - wp.y * mSin, wp.x * mSin + wp.y * mCos);
+              float mu = mRot.x * mInvT;
+              float mv = mRot.y * mInvT;
+              float wU = rMowWave(mu);
+              float wV = rMowWave(mv);
+              float mowVal = wU;
+              if (mPat > 2.5) {
+                mowVal = rMowWave(mu + sin(mv * 6.2831853) * 0.16);
+              } else if (mPat > 1.5) {
+                float d1 = rMowWave(mu + mv);
+                float d2 = rMowWave(mu - mv);
+                mowVal = d1 * (1.0 - d2) + (1.0 - d1) * d2;
+              } else if (mPat > 0.5) {
+                mowVal = wU * (1.0 - wV) + (1.0 - wU) * wV;
+              }
+              float mowFactor = mix(1.0 - mCon * 0.34, 1.0 + mCon * 0.32, mowVal);
+              patchMod *= mowFactor;
+            }
+
             surfaceAlbedo = clamp(grassCol * patchMod, vec3(0.01), vec3(1.0));
 
             // Perturb world normal with thick tuft domes & directional blades so sunlight carves real grass depth!
@@ -896,6 +982,11 @@ export function createStylizedRoughGrassMaterial(
     plugin.windSwayStrength = cfg.windSwayStrength;
     plugin.patchVariation = cfg.patchVariation;
     plugin.styleId = roughStyleToFloat(cfg.style);
+    plugin.mownEnabled = cfg.mownEnabled ? 1.0 : 0.0;
+    plugin.mownPatternId = patternToFloat(cfg.mownPattern);
+    plugin.mownStripeWidthM = cfg.mownStripeWidthM;
+    plugin.mownAngleRad = (cfg.mownAngleDeg * Math.PI) / 180;
+    plugin.mownContrast = cfg.mownContrast;
     mat.roughness = Math.max(0.8, Math.min(1.0, cfg.roughness));
   };
 

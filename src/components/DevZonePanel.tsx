@@ -1396,6 +1396,85 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                   </div>
 
                   <div className="bg-slate-950/45 rounded-2xl p-3 border border-lime-300/35 space-y-2.5">
+                    {/* Optional Manicured Mown Rough Pattern Toggle + Controls */}
+                    <div className="bg-slate-900/60 rounded-xl p-2.5 border border-lime-300/25 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-lime-200 text-[10.5px]">Mown Rough Stripes</span>
+                        <button
+                          onClick={() => onUpdateRoughGrass({ mownEnabled: !roughGrass.mownEnabled })}
+                          className={`px-3 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
+                            roughGrass.mownEnabled ? 'arcade-btn-green' : 'bg-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {roughGrass.mownEnabled ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                      {roughGrass.mownEnabled && (
+                        <>
+                          <div className="grid grid-cols-4 gap-1">
+                            {MOW_PATTERNS.map((pat) => (
+                              <button
+                                key={pat.id}
+                                onClick={() => onUpdateRoughGrass({ mownPattern: pat.id })}
+                                className={`py-1 rounded-lg text-[9.5px] font-black cursor-pointer transition ${
+                                  roughGrass.mownPattern === pat.id
+                                    ? 'bg-lime-500 text-slate-950'
+                                    : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+                                }`}
+                              >
+                                {pat.label}
+                              </button>
+                            ))}
+                          </div>
+                          <label className="block">
+                            <div className="flex justify-between mb-0.5">
+                              <span>Mow Stripe Width</span>
+                              <span>{roughGrass.mownStripeWidthM.toFixed(2)} m</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={1.0}
+                              max={6.0}
+                              step={0.1}
+                              value={roughGrass.mownStripeWidthM}
+                              onChange={(e) => onUpdateRoughGrass({ mownStripeWidthM: Number(e.target.value) })}
+                              className="w-full accent-lime-400 cursor-pointer"
+                            />
+                          </label>
+                          <label className="block">
+                            <div className="flex justify-between mb-0.5">
+                              <span>Mow Angle</span>
+                              <span>{Math.round(roughGrass.mownAngleDeg)}°</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={180}
+                              step={1}
+                              value={roughGrass.mownAngleDeg}
+                              onChange={(e) => onUpdateRoughGrass({ mownAngleDeg: Number(e.target.value) })}
+                              className="w-full accent-lime-400 cursor-pointer"
+                            />
+                          </label>
+                          <label className="block">
+                            <div className="flex justify-between mb-0.5">
+                              <span>Mow Contrast</span>
+                              <span>{Math.round(roughGrass.mownContrast * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.1}
+                              max={1.0}
+                              step={0.02}
+                              value={roughGrass.mownContrast}
+                              onChange={(e) => onUpdateRoughGrass({ mownContrast: Number(e.target.value) })}
+                              className="w-full accent-lime-400 cursor-pointer"
+                            />
+                          </label>
+                        </>
+                      )}
+                    </div>
+
                     <label className="block">
                       <div className="flex justify-between mb-0.5">
                         <span>Grass Tuft Scale</span>
