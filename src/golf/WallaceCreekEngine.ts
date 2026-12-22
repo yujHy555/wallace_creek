@@ -1,4 +1,5 @@
 import {
+  type AbstractEngine,
   AbstractMesh,
   AnimationGroup,
   CascadedShadowGenerator,
@@ -21,6 +22,7 @@ import {
   Mesh,
   MeshBuilder,
   MeshoptCompression,
+  type Observer,
   PBRMaterial,
   PointLight,
   PostProcess,
@@ -554,6 +556,34 @@ const MIDDAY_MIST_COL = Color3.FromHexString('#c2d8ea');
 const MORNING_MIST_COL = Color3.FromHexString('#c9dae8');
 const GOLDEN_MIST_COL = Color3.FromHexString('#e8c49c');
 const SUNSET_MIST_COL = Color3.FromHexString('#d8a08c');
+const DIR_ARROW_ALBEDO_COL = Color3.FromHexString('#ffd652');
+const DIR_ARROW_EMISSIVE_COL = Color3.FromHexString('#ffb824');
+const PUTT_ARROW_BASE_COL = Color3.FromHexString('#ffca38');
+const PUTT_ARROW_RIM_COL = Color3.FromHexString('#fff9d6');
+const HIGH_ARROW_BASE_COL = Color3.FromHexString('#ff7d3b');
+const HIGH_ARROW_RIM_COL = Color3.FromHexString('#fff0b8');
+const LOW_ARROW_BASE_COL = Color3.FromHexString('#5cd6ff');
+const LOW_ARROW_RIM_COL = Color3.FromHexString('#ebfcff');
+const STD_ARROW_BASE_COL = Color3.FromHexString('#ffbd33');
+const STD_ARROW_RIM_COL = Color3.FromHexString('#fff6cc');
+const CAMERA_FLOOR_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0, 0],
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+
+function safeHexToColor3(hex: string, fallback: Color3): Color3 {
+  if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex.trim())) {
+    return fallback.clone();
+  }
+  try {
+    return Color3.FromHexString(hex.trim());
+  } catch {
+    return fallback.clone();
+  }
+}
 
 export class WallaceCreekEngine {
   private canvas: HTMLCanvasElement;
@@ -789,6 +819,17 @@ export class WallaceCreekEngine {
   private lastHudPushMs = 0;
   private smoothedFps = 60;
   private scratchRay = new Ray(Vector3.Zero(), new Vector3(0, -1, 0), 140);
+  private scratchTreeRay = new Ray(Vector3.Zero(), new Vector3(0, -1, 0), 10);
+  private scratchObsRay = new Ray(Vector3.Zero(), new Vector3(0, 0, 1), 20);
+  private scratchWindVecXZ = new Vector3();
+  private cachedWindSpeedMs = Number.NaN;
+  private cachedWindDirDeg = Number.NaN;
+  private lastSpringFocus = new Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private lastSpringDesired = new Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private lastSpringOutY = Number.NaN;
+  private lastObsCamPos = new Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private lastObsFocusPos = new Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private obsFadeSettled = false;
   private cachedAutoFogColor = Color3.FromHexString('#c2d8ea');
   private bootTimerId: number | null = null;
   private hdriLoadToken = 0;
@@ -796,6 +837,8 @@ export class WallaceCreekEngine {
   private hdriTimeoutId: number | null = null;
   private pageHidden = false;
   private contextLost = false;
+  private contextLostObserver: Observer<AbstractEngine> | null = null;
+  private contextRestoredObserver: Observer<AbstractEngine> | null = null;
   private consecutiveRenderErrors = 0;
   private renderHalted = false;
   private disposed = false;
@@ -816,13 +859,24 @@ export class WallaceCreekEngine {
           /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent))) ??
       false;
 
-    this.engine = new Engine(canvas, true, {
-      preserveDrawingBuffer: false,
-      stencil: true,
-      antialias: !this.isMobile,
-      powerPreference: 'high-performance',
-      doNotHandleContextLost: false,
-    });
+    try {
+      this.engine = new Engine(canvas, !this.isMobile, {
+        preserveDrawingBuffer: false,
+        stencil: true,
+        antialias: !this.isMobile,
+        powerPreference: 'high-performance',
+        doNotHandleContextLost: false,
+      });
+    } catch (primaryErr) {
+      console.warn('[WallaceCreekEngine] High-perf WebGL init failed, retrying safe fallback:', primaryErr);
+      this.engine = new Engine(canvas, false, {
+        preserveDrawingBuffer: false,
+        stencil: true,
+        antialias: false,
+        powerPreference: 'default',
+        doNotHandleContextLost: false,
+      });
+    }
     // Smart adaptive DPR: crisp 1.0x on mobile & >=1440px desktop prevents GPU VRAM/fillrate spikes!
     const dprCap = this.isMobile ? 1.0 : window.innerWidth >= 1440 ? 1.0 : 1.15;
     this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, dprCap));
@@ -902,11 +956,20 @@ export class WallaceCreekEngine {
 
     this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    this.canvas.addEventListener('webglcontextlost', this.handleWebglContextLost);
-    this.canvas.addEventListener('webglcontextrestored', this.handleWebglContextRestored);
+    this.canvas.addEventListener('webglcontextlost', this.handleCanvasContextLost);
+    // Sync with Babylon Engine's own context-loss/restore observables so rendering NEVER resumes
+    // before Babylon finishes rebuilding WebGL buffers, VAOs, shaders & render targets!
+    this.contextLostObserver = this.engine.onContextLostObservable.add(() => {
+      this.onEngineContextLost();
+    });
+    this.contextRestoredObserver = this.engine.onContextRestoredObservable.add(() => {
+      this.onEngineContextRestored();
+    });
 
     this.engine.runRenderLoop(() => {
       if (this.disposed || this.pageHidden || this.contextLost || this.renderHalted) return;
+      // Guard against 0x0 minimized/collapsed canvas causing GL_INVALID_VALUE / incomplete FBO crashes
+      if (this.canvas.clientWidth === 0 || this.canvas.clientHeight === 0) return;
       try {
         const dt = Math.min(0.05, this.engine.getDeltaTime() / 1000);
         this.tick(dt);
@@ -941,6 +1004,24 @@ export class WallaceCreekEngine {
     return new Promise((resolve) => window.setTimeout(resolve, 0));
   }
 
+  /** Bounded scene readiness wait so a stalled texture or context reset can NEVER freeze the loader forever. */
+  private waitSceneReadyWithTimeout(timeoutMs = 12000): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(done, timeoutMs);
+      void this.scene
+        .whenReadyAsync(true)
+        .then(done)
+        .catch(done);
+    });
+  }
+
   private handleVisibilityChange = () => {
     this.pageHidden = document.hidden;
     if (this.pageHidden) {
@@ -950,8 +1031,13 @@ export class WallaceCreekEngine {
     }
   };
 
-  private handleWebglContextLost = (e: Event) => {
+  private handleCanvasContextLost = (e: Event) => {
     e.preventDefault();
+    this.onEngineContextLost();
+  };
+
+  private onEngineContextLost(): void {
+    if (this.contextLost) return;
     this.contextLost = true;
     golfAudio.suspend();
     console.warn('[WallaceCreekEngine] WebGL context lost — pausing render loop safely.');
@@ -959,23 +1045,35 @@ export class WallaceCreekEngine {
       type: 'context_lost',
       message: 'Graphics driver reset or lost WebGL context. Waiting to restore...',
     });
-  };
+  }
 
-  private handleWebglContextRestored = () => {
+  private onEngineContextRestored(): void {
     if (this.disposed) return;
     this.contextLost = false;
     this.consecutiveRenderErrors = 0;
-    this.engine.resize();
+    try {
+      if (this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+        this.engine.resize();
+      }
+      // Re-upload CPU-backed DynamicTextures so compass & solar flares never turn black after a GPU reset
+      this.compassGlowTex?.update();
+      this.lensFlareTex?.update();
+      this.lensRingTex?.update();
+      this.lensStreakTex?.update();
+    } catch {
+      // ignore non-critical texture re-upload warnings
+    }
     if (!this.pageHidden) golfAudio.resume();
     console.info('[WallaceCreekEngine] WebGL context restored.');
     this.onGraphicsHealth?.({
       type: 'context_restored',
       message: 'Graphics context restored.',
     });
-  };
+  }
 
   private handleResize = () => {
     if (this.disposed || this.contextLost) return;
+    if (this.canvas.clientWidth === 0 || this.canvas.clientHeight === 0) return;
     this.engine.resize();
     this.updateAdaptiveCameraFov();
   };
@@ -1231,14 +1329,19 @@ export class WallaceCreekEngine {
   }
 
   private getSeamPaletteHex() {
+    const midHex = (hexA: string, hexB: string, t = 0.5): string => {
+      const a = safeHexToColor3(hexA, Color3.White());
+      const b = safeHexToColor3(hexB, Color3.White());
+      return Color3.Lerp(a, b, t).toHexString();
+    };
     return {
-      green: this.greenTurf.lightHex,
+      green: midHex(this.greenTurf.lightHex, this.greenTurf.darkHex, 0.45),
       fringe: this.fringeTurf.tintHex,
-      rough: this.roughGrass.tipHex,
-      bank: this.bankMaterial.topHex,
-      bunker: this.bunkerSand.shadowHex,
-      bunker_fringe: this.bunkerFringe.tipHex,
-      tee_outer: this.teeOuterTurf.lightHex,
+      rough: midHex(this.roughGrass.tipHex, this.roughGrass.baseHex, 0.42),
+      bank: midHex(this.bankMaterial.topHex, this.bankMaterial.deepHex, 0.35),
+      bunker: midHex(this.bunkerSand.lightHex, this.bunkerSand.shadowHex, 0.4),
+      bunker_fringe: midHex(this.bunkerFringe.tipHex, this.bunkerFringe.baseHex, 0.42),
+      tee_outer: midHex(this.teeOuterTurf.lightHex, this.teeOuterTurf.darkHex, 0.45),
     };
   }
 
@@ -1381,7 +1484,9 @@ export class WallaceCreekEngine {
 
   private applyPostProcessSettings(): void {
     const pp = this.postProcess;
-    const fogColor = pp.fogUseAutoColor ? this.computeAutoFogColor() : Color3.FromHexString(pp.fogTintHex);
+    const fogColor = pp.fogUseAutoColor
+      ? this.computeAutoFogColor()
+      : safeHexToColor3(pp.fogTintHex, this.computeAutoFogColor());
     const activeFogDensity = pp.fogEnabled ? pp.fogDensity : 0;
 
     // 1. Atmospheric Alpine Fog (synced across Terrain, Clouds, Stylized Water, AND 2K Sky Dome horizon!)
@@ -1595,7 +1700,11 @@ export class WallaceCreekEngine {
         false,
       );
       proc.onApply = (effect) => {
-        effect.setFloat2('uScreenSize', this.engine.getRenderWidth(), this.engine.getRenderHeight());
+        effect.setFloat2(
+          'uScreenSize',
+          Math.max(1, this.engine.getRenderWidth()),
+          Math.max(1, this.engine.getRenderHeight()),
+        );
         effect.setFloat('uPixelSize', this.postProcess.pixelArtSize);
         effect.setFloat('uPaletteSteps', this.postProcess.pixelArtPaletteSteps);
         effect.setFloat('uOutlineStrength', this.postProcess.pixelArtOutline);
@@ -1983,10 +2092,10 @@ export class WallaceCreekEngine {
 
       const plane = MeshBuilder.CreateGround(
         name,
-        { width: 1.24, height: 2.18, subdivisions: 1 },
+        { width: 0.96, height: 1.66, subdivisions: 1 },
         this.scene,
       );
-      plane.position.set(posX, 0.015, 1.22);
+      plane.position.set(posX, 0.92, 1.68);
       plane.material = mat;
       plane.parent = this.heightArrowPivot;
       plane.isPickable = true;
@@ -1994,11 +2103,11 @@ export class WallaceCreekEngine {
       return { mat, plane };
     };
 
-    const drawRig = createCurvedArrow('wallaceDrawArrowPick', -1, -0.96);
+    const drawRig = createCurvedArrow('wallaceDrawArrowPick', -1, -0.84);
     this.drawArrowShaderMat = drawRig.mat;
     this.drawArrowMesh = drawRig.plane;
 
-    const fadeRig = createCurvedArrow('wallaceFadeArrowPick', 1, 0.96);
+    const fadeRig = createCurvedArrow('wallaceFadeArrowPick', 1, 0.84);
     this.fadeArrowShaderMat = fadeRig.mat;
     this.fadeArrowMesh = fadeRig.plane;
 
@@ -2036,6 +2145,10 @@ export class WallaceCreekEngine {
       this.skyDomeTex = null;
     }
     if (this.hdrTex) {
+      // Detach from scene BEFORE disposing so scene.environmentTexture never points at a dead WebGL texture!
+      if (this.scene.environmentTexture === this.hdrTex) {
+        this.scene.environmentTexture = null;
+      }
       this.hdrTex.dispose();
       this.hdrTex = null;
     }
@@ -2067,15 +2180,20 @@ export class WallaceCreekEngine {
       iblReady = Promise.resolve();
     }
 
-    // 2. Decode equirectangular HDRI sky dome (downsample 4K -> 2K on desktop & 2K -> 1K on mobile to prevent 130MB RAM/VRAM spikes!)
+    // 2. Stagger sky-dome RGBE decode until AFTER IBL finishes so two 50-96MB float32 RGBE buffers
+    // NEVER exist in RAM at the same time (cuts peak startup/switch memory spike in half!).
     const domeReady = (async () => {
       try {
+        await iblReady;
+        await this.yieldToBrowser();
+        if (this.disposed || loadToken !== this.hdriLoadToken) return;
         const res = await fetch(url, { signal: abortCtrl.signal });
         if (!res.ok || this.disposed || loadToken !== this.hdriLoadToken) return;
         const buf = await res.arrayBuffer();
         if (this.disposed || loadToken !== this.hdriLoadToken) return;
         const bytes = new Uint8Array(buf);
         const info = HDRTools.RGBE_ReadHeader(bytes);
+        if (!info || info.width <= 0 || info.height <= 0) return;
         const floats = HDRTools.RGBE_ReadPixels(bytes, info);
         if (this.disposed || loadToken !== this.hdriLoadToken) return;
         const srcW = info.width;
@@ -2296,20 +2414,28 @@ export class WallaceCreekEngine {
       this.presetLoadingLabel = `Loading ${cfg.label}...`;
       this.pushHudSnapshot(true);
 
-      this.loadHdriPreset(cfg.id);
-      await this.hdrReadyPromise;
-      if (this.disposed) return;
+      try {
+        this.loadHdriPreset(cfg.id);
+        await this.hdrReadyPromise;
+        if (this.disposed) return;
 
-      this.applyLightingSettings();
-      await this.scene.whenReadyAsync(true);
-      if (this.disposed) return;
+        this.applyLightingSettings();
+        await this.waitSceneReadyWithTimeout(10000);
+        if (this.disposed) return;
 
-      // Warm up 2 full GPU frames behind the preloader so reveal is instantaneous with zero pop-in
-      this.scene.render();
-      this.scene.render();
-
-      this.presetLoadingLabel = null;
-      this.pushHudSnapshot(true);
+        // Warm up 2 full GPU frames behind the preloader so reveal is instantaneous with zero pop-in
+        if (!this.contextLost && !this.renderHalted && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+          this.scene.render();
+          this.scene.render();
+        }
+      } catch (err) {
+        console.warn('[WallaceCreekEngine] Time-of-day preset transition warning:', err);
+      } finally {
+        if (!this.disposed) {
+          this.presetLoadingLabel = null;
+          this.pushHudSnapshot(true);
+        }
+      }
       return;
     }
 
@@ -2372,13 +2498,18 @@ export class WallaceCreekEngine {
   }
 
   private syncSunFlareToCamera(): void {
+    if (!this.postProcess.lensFlareEnabled) return;
     const camPos = this.camera.position;
-    const toSun = this.sunLight.direction.scale(-1).normalize();
+    const d = this.sunLight.direction;
+    const len = Math.hypot(d.x, d.y, d.z) || 1;
+    const sx = -d.x / len;
+    const sy = -d.y / len;
+    const sz = -d.z / len;
     if (this.sunFlareEmitter) {
-      this.sunFlareEmitter.position.copyFrom(camPos).addInPlace(toSun.scale(520));
+      this.sunFlareEmitter.position.set(camPos.x + sx * 520, camPos.y + sy * 520, camPos.z + sz * 520);
     }
     if (this.sunCoronaMesh) {
-      this.sunCoronaMesh.position.copyFrom(camPos).addInPlace(toSun.scale(485));
+      this.sunCoronaMesh.position.set(camPos.x + sx * 485, camPos.y + sy * 485, camPos.z + sz * 485);
     }
   }
 
@@ -2842,10 +2973,17 @@ export class WallaceCreekEngine {
         }
       }
 
-      // Note: Skipped dead bakeCourseMaterialSeamUV2 (previously allocated 3.5M+ temporary objects & duplicated VBOs
-      // while UV2 was never enabled by Babylon 8 PBR defines). Keeps startup fast & fragment shaders lean!
-      void bakeCourseMaterialSeamUV2;
-      void createCourseSeamBlendController;
+      // Bake fast, zero-GC dedicated `courseSeam` vertex attribute across all 7 terrain zones
+      // so Green <-> Fringe <-> Rough <-> Bank <-> Bunker Lip <-> Bunker Sand <-> Tee Box melt organically!
+      bakeCourseMaterialSeamUV2({
+        green: greenMeshes,
+        tee_outer: teeOuterMeshes,
+        fringe: fringeMeshes,
+        rough: roughMeshes,
+        bank: bankMeshes,
+        bunker: bunkerMeshes,
+        bunker_fringe: bunkerFringeMeshes,
+      });
 
       // Build Parametric Mown Putting Green, Unified Tee Box, 1K Fringe, Stylized Rough Grass, Creek Bank, Bunker & Bunker Lip PBR!
       if (greenMeshes.length > 0) {
@@ -2896,8 +3034,16 @@ export class WallaceCreekEngine {
         this.bunkerFringeRig = createStylizedBunkerFringeMaterial(this.scene, bunkerFringeMeshes, this.bunkerFringe);
       }
 
-      // Keep seamBlender null (avoids attaching dead UV2 shader plugin code across all 7 PBR terrain materials!)
-      this.seamBlender = null;
+      // Attach live organic CourseSeamBlendPlugin across all 7 course terrain PBR materials!
+      const seamCtrl = createCourseSeamBlendController(this.getSeamPaletteHex());
+      seamCtrl.attachMaterial(this.greenTurfRig?.material);
+      seamCtrl.attachMaterial(this.teeOuterTurfRig?.material);
+      seamCtrl.attachMaterial(this.fringeTurfRig?.material);
+      seamCtrl.attachMaterial(this.roughGrassRig?.material);
+      seamCtrl.attachMaterial(this.bankMatRig?.material);
+      seamCtrl.attachMaterial(this.bunkerSandRig?.material);
+      seamCtrl.attachMaterial(this.bunkerFringeRig?.material);
+      this.seamBlender = seamCtrl;
 
       // Spawn faceted grey coastal sea rocks & dreamy soft horizon mist veil around the back sea mountains!
       // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
@@ -2977,6 +3123,24 @@ export class WallaceCreekEngine {
         this.shadowGen,
         this.playerAppearance,
       );
+
+      // Apply calibrated vibrant Pine Trees — Foliage default look (shared automatically by BOTH GLB pines & scattered forest!)
+      const styledPineMats = new Set<PBRMaterial>();
+      for (const m of result.meshes) {
+        if (m.isDisposed() || !(m.material instanceof PBRMaterial)) continue;
+        const mLow = (m.material.name ?? '').toLowerCase();
+        if (mLow.includes('material.014') && !styledPineMats.has(m.material)) {
+          styledPineMats.add(m.material);
+          m.material.albedoColor = Color3.FromHexString('#badd5a').toLinearSpace();
+          m.material.emissiveColor = Color3.Black();
+          m.material.emissiveIntensity = 0.55;
+          m.material.roughness = 0.98;
+          m.material.metallic = 0.0;
+          m.material.specularIntensity = 0.15;
+          m.material.environmentIntensity = 0.85;
+          m.material.clearCoat.isEnabled = false;
+        }
+      }
 
       // Index all scene trees, rocks, props, signs & environment meshes for Dev Zone live material editor!
       this.materialInspector.indexSceneMeshes(result.meshes);
@@ -3196,14 +3360,14 @@ export class WallaceCreekEngine {
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
 
-      await this.scene.whenReadyAsync(true);
+      await this.waitSceneReadyWithTimeout(12000);
       if (this.disposed) return;
       this.loadProgress = 100;
       this.loadMessage = 'Ready!';
       this.pushHudSnapshot(true);
 
       // Render 2 full warmup frames behind the loading screen so GPU upload is 100% done before reveal
-      if (!this.contextLost) {
+      if (!this.contextLost && !this.renderHalted && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
         this.scene.render();
         this.scene.render();
       }
@@ -3265,6 +3429,10 @@ export class WallaceCreekEngine {
     }
     mesh.computeWorldMatrix(true);
     const wm = mesh.getWorldMatrix();
+    if (Math.abs(wm.determinant()) <= 1e-8) {
+      mesh.freezeWorldMatrix();
+      return;
+    }
     const invWm = wm.clone().invert();
 
     const vertCount = pos.length / 3;
@@ -3327,6 +3495,10 @@ export class WallaceCreekEngine {
     }
     mesh.computeWorldMatrix(true);
     const wm = mesh.getWorldMatrix();
+    if (Math.abs(wm.determinant()) <= 1e-8) {
+      mesh.freezeWorldMatrix();
+      return;
+    }
     const invWm = wm.clone().invert();
     const vertCount = pos.length / 3;
     let sumX = 0;
@@ -3476,9 +3648,12 @@ export class WallaceCreekEngine {
       for (const m of grp.allMeshes) m.unfreezeWorldMatrix();
       if (node.parent) {
         node.parent.computeWorldMatrix(true);
-        const invParent = node.parent.getWorldMatrix().clone().invert();
-        const localDelta = Vector3.TransformNormal(new Vector3(0, deltaWorldY, 0), invParent);
-        node.position.addInPlace(localDelta);
+        const parentWm = node.parent.getWorldMatrix();
+        if (Math.abs(parentWm.determinant()) > 1e-8) {
+          const invParent = parentWm.clone().invert();
+          const localDelta = Vector3.TransformNormal(new Vector3(0, deltaWorldY, 0), invParent);
+          node.position.addInPlace(localDelta);
+        }
       } else {
         node.position.y += deltaWorldY;
       }
@@ -3542,9 +3717,12 @@ export class WallaceCreekEngine {
       mesh.unfreezeWorldMatrix();
       if (mesh.parent) {
         mesh.parent.computeWorldMatrix(true);
-        const invParent = mesh.parent.getWorldMatrix().clone().invert();
-        const localDelta = Vector3.TransformNormal(new Vector3(0, deltaWorldY, 0), invParent);
-        mesh.position.addInPlace(localDelta);
+        const parentWm = mesh.parent.getWorldMatrix();
+        if (Math.abs(parentWm.determinant()) > 1e-8) {
+          const invParent = parentWm.clone().invert();
+          const localDelta = Vector3.TransformNormal(new Vector3(0, deltaWorldY, 0), invParent);
+          mesh.position.addInPlace(localDelta);
+        }
       } else {
         mesh.position.y += deltaWorldY;
       }
@@ -3662,8 +3840,14 @@ export class WallaceCreekEngine {
     const minSegZ = Math.min(prevPos.z, nextPos.z) - BALL_RADIUS_M;
     const maxSegZ = Math.max(prevPos.z, nextPos.z) + BALL_RADIUS_M;
 
-    const dir = new Vector3(segX / segLen, segY / segLen, segZ / segLen);
-    const ray = new Ray(prevPos, dir, segLen + BALL_RADIUS_M + 0.04);
+    const invLen = 1 / segLen;
+    const dirX = segX * invLen;
+    const dirY = segY * invLen;
+    const dirZ = segZ * invLen;
+    const ray = this.scratchTreeRay;
+    ray.origin.copyFrom(prevPos);
+    ray.direction.set(dirX, dirY, dirZ);
+    ray.length = segLen + BALL_RADIUS_M + 0.04;
 
     // 1. Check exact GLB tree trunks FIRST (solid hardwood priority over surrounding leaves!)
     let bestHit: TreeCollisionHit | null = null;
@@ -3687,8 +3871,8 @@ export class WallaceCreekEngine {
           bestDist = info.distance;
           let n = info.getNormal(true, true);
           if (!n || n.lengthSquared() < 0.01) {
-            n = dir.scale(-1);
-          } else if (Vector3.Dot(n, dir) > 0) {
+            n = new Vector3(-dirX, -dirY, -dirZ);
+          } else if (n.x * dirX + n.y * dirY + n.z * dirZ > 0) {
             // Ensure outward normal always opposes incoming ball velocity!
             n = n.scale(-1);
           }
@@ -3717,8 +3901,8 @@ export class WallaceCreekEngine {
         const trunkR = Math.max(0.18, tb.radius * 0.14);
         // Solid wood trunk cylinder from ground up to 42% of pine height
         if (relY <= estH * 0.42 && distXZ <= trunkR + BALL_RADIUS_M) {
-          const nx = distXZ > 1e-4 ? dx / distXZ : -dir.x;
-          const nz = distXZ > 1e-4 ? dz / distXZ : -dir.z;
+          const nx = distXZ > 1e-4 ? dx / distXZ : -dirX;
+          const nz = distXZ > 1e-4 ? dz / distXZ : -dirZ;
           return {
             kind: 'trunk',
             point: new Vector3(tb.x + nx * trunkR, nextPos.y, tb.z + nz * trunkR),
@@ -3730,8 +3914,8 @@ export class WallaceCreekEngine {
           const coneT = (relY - estH * 0.22) / (estH * 0.78);
           const coneR = tb.radius * (1.0 - coneT * 0.88);
           if (distXZ <= coneR + BALL_RADIUS_M) {
-            const nx = distXZ > 1e-4 ? dx / distXZ : -dir.x;
-            const nz = distXZ > 1e-4 ? dz / distXZ : -dir.z;
+            const nx = distXZ > 1e-4 ? dx / distXZ : -dirX;
+            const nz = distXZ > 1e-4 ? dz / distXZ : -dirZ;
             return {
               kind: 'leaves',
               point: nextPos.clone(),
@@ -3868,7 +4052,7 @@ export class WallaceCreekEngine {
     golfAudio.unlockAndPreload();
     golfAudio.playUiClick(610);
     if (this.phase === 'flyover') {
-      // Pressing Flythrough again cancels and returns straight to shot view!
+      // Pressing Flythrough again cancels and cuts straight back to shot view!
       this.skipFlyover();
       return;
     }
@@ -3877,11 +4061,28 @@ export class WallaceCreekEngine {
       this.flyoverTime = 0;
       this.directionArrowRoot.setEnabled(false);
       this.heightArrowRoot.setEnabled(false);
-      const startCamPos = this.pinPos.add(this.aimDirXZ.scale(18)).add(new Vector3(12, 16, 0));
+      // Start smoothly right above/behind the Tee Box looking down the hole toward the island green!
+      const toPin = new Vector3(this.pinPos.x - this.teePos.x, 0, this.pinPos.z - this.teePos.z);
+      const fwd = toPin.lengthSquared() > 1 ? toPin.normalize() : this.aimDirXZ;
+      const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
+      const startCamPos = this.teePos
+        .subtract(fwd.scale(8.5))
+        .add(right.scale(2.4))
+        .add(new Vector3(0, 6.4, 0));
+      const startTarget = Vector3.Lerp(this.teePos, this.pinPos, 0.55).add(new Vector3(0, 1.0, 0));
       this.camPosCurrent.copyFrom(startCamPos);
-      this.camTargetCurrent.copyFrom(this.pinPos);
+      this.clampCameraAboveFloor(this.camPosCurrent, true);
+      this.camTargetCurrent.copyFrom(startTarget);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
+      // Restore full visibility on any sightline-faded props during aerial flythrough
+      for (let i = 0; i < this.occludableProps.length; i++) {
+        const m = this.occludableProps[i].mesh;
+        if (!m.isVisible || m.visibility < 1) {
+          m.isVisible = true;
+          m.visibility = 1;
+        }
+      }
       golfAudio.playCameraZoom('sweep');
       this.pushHudSnapshot(true);
     }
@@ -4180,8 +4381,13 @@ export class WallaceCreekEngine {
   }
 
   private getWindVecXZ(): Vector3 {
-    const rad = (this.windDirDeg * Math.PI) / 180;
-    return new Vector3(Math.sin(rad) * this.windSpeedMs, 0, Math.cos(rad) * this.windSpeedMs);
+    if (this.windSpeedMs !== this.cachedWindSpeedMs || this.windDirDeg !== this.cachedWindDirDeg) {
+      this.cachedWindSpeedMs = this.windSpeedMs;
+      this.cachedWindDirDeg = this.windDirDeg;
+      const rad = (this.windDirDeg * Math.PI) / 180;
+      this.scratchWindVecXZ.set(Math.sin(rad) * this.windSpeedMs, 0, Math.cos(rad) * this.windSpeedMs);
+    }
+    return this.scratchWindVecXZ;
   }
 
   private updateShotPreview(): void {
@@ -4453,8 +4659,8 @@ export class WallaceCreekEngine {
         tick.isVisible = this.ballGridVisible;
       }
       this.directionArrowMat.alpha = 0.96;
-      this.directionArrowMat.albedoColor = Color3.FromHexString('#ffd652');
-      this.directionArrowMat.emissiveColor = Color3.FromHexString('#ffb824');
+      this.directionArrowMat.albedoColor.copyFrom(DIR_ARROW_ALBEDO_COL);
+      this.directionArrowMat.emissiveColor.copyFrom(DIR_ARROW_EMISSIVE_COL);
     }
 
     // 2. Reference-Matched Luminous Translucent Golden Aim & Loft Arrow (3D slope-conforming + elastic wobble-settle!)
@@ -4484,17 +4690,17 @@ export class WallaceCreekEngine {
       }
       if (this.glowArrowShaderMat) {
         if (isPutt) {
-          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffca38'));
-          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff9d6'));
+          this.glowArrowShaderMat.setColor3('uBaseColor', PUTT_ARROW_BASE_COL);
+          this.glowArrowShaderMat.setColor3('uRimColor', PUTT_ARROW_RIM_COL);
         } else if (this.launchHeightDeltaDeg >= 1.5) {
-          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ff7d3b'));
-          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff0b8'));
+          this.glowArrowShaderMat.setColor3('uBaseColor', HIGH_ARROW_BASE_COL);
+          this.glowArrowShaderMat.setColor3('uRimColor', HIGH_ARROW_RIM_COL);
         } else if (this.launchHeightDeltaDeg <= -1.5) {
-          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#5cd6ff'));
-          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#ebfcff'));
+          this.glowArrowShaderMat.setColor3('uBaseColor', LOW_ARROW_BASE_COL);
+          this.glowArrowShaderMat.setColor3('uRimColor', LOW_ARROW_RIM_COL);
         } else {
-          this.glowArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ffbd33'));
-          this.glowArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff6cc'));
+          this.glowArrowShaderMat.setColor3('uBaseColor', STD_ARROW_BASE_COL);
+          this.glowArrowShaderMat.setColor3('uRimColor', STD_ARROW_RIM_COL);
         }
       }
       this.updateCurvedArrowVisuals();
@@ -4630,7 +4836,7 @@ export class WallaceCreekEngine {
         if (showD) {
           const dE = evalElastic(this.drawArrowAnimT, this.drawArrowWobbleAge, wantDraw);
           this.drawArrowMesh.scaling.set(dE.sc, 1.0, dE.sc);
-          this.drawArrowMesh.position.set(-0.96 * (0.55 + 0.45 * dE.sc), 0.015, 1.22 * Math.min(1.08, dE.sc));
+          this.drawArrowMesh.position.set(-0.84 * (0.55 + 0.45 * dE.sc), 0.92, 1.68 * Math.min(1.08, dE.sc));
           this.drawArrowMesh.rotation.z = dE.wob * 0.45;
         }
       }
@@ -4642,7 +4848,7 @@ export class WallaceCreekEngine {
         if (showF) {
           const fE = evalElastic(this.fadeArrowAnimT, this.fadeArrowWobbleAge, wantFade);
           this.fadeArrowMesh.scaling.set(fE.sc, 1.0, fE.sc);
-          this.fadeArrowMesh.position.set(0.96 * (0.55 + 0.45 * fE.sc), 0.015, 1.22 * Math.min(1.08, fE.sc));
+          this.fadeArrowMesh.position.set(0.84 * (0.55 + 0.45 * fE.sc), 0.92, 1.68 * Math.min(1.08, fE.sc));
           this.fadeArrowMesh.rotation.z = -fE.wob * 0.45;
         }
       }
@@ -4772,7 +4978,9 @@ export class WallaceCreekEngine {
     if (this.phase === 'flyover') {
       this.phase = 'aiming';
       const ideal = this.computeIdealCamera();
+      this.applyIdealCameraSafety(ideal.pos, this.ballState.pos, false);
       this.camPosCurrent.copyFrom(ideal.pos);
+      this.clampCameraAboveFloor(this.camPosCurrent, false);
       this.camTargetCurrent.copyFrom(ideal.target);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
@@ -5232,7 +5440,6 @@ export class WallaceCreekEngine {
     this.syncSunFlareToCamera();
     this.turfImpactFx.update(dt, this.sunLight.direction, this.camera.position, this.getWindVecXZ());
     this.flyingGolfTee.update(dt, this.sampleTerrain);
-    this.roughGrassRig?.tick(this.elapsedTotal);
     this.hazardStakesAndDropZone?.update(this.elapsedTotal);
     if (this.glowArrowShaderMat) {
       this.glowArrowShaderMat.setFloat('uTime', this.elapsedTotal);
@@ -5397,32 +5604,84 @@ export class WallaceCreekEngine {
 
   private tickFlyover(dt: number): void {
     this.flyoverTime += dt;
-    const duration = 3.8;
-    const t = Math.min(1, this.flyoverTime / duration);
-    // Smooth ease-in-out glide from green back to golfer on tee
-    const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    // Stage 1 (0..3.6s): Cinematic glide from Tee Box down the valley to the Green orbit entry point
+    // Stage 2 (3.6..8.0s): Smooth single 360° circle around the island putting green
+    // Finish (8.0s): Crisp broadcast cut straight back to the golfer's shot view!
+    const glideDur = 3.6;
+    const orbitDur = 4.4;
+    const totalDur = glideDur + orbitDur;
 
-    const greenHover = this.pinPos.add(new Vector3(14, 15, 16));
-    const midHover = Vector3.Lerp(this.pinPos, this.teePos, 0.5).add(new Vector3(18, 20, 0));
-    const idealTee = this.computeIdealCamera();
+    const toPin = new Vector3(this.pinPos.x - this.teePos.x, 0, this.pinPos.z - this.teePos.z);
+    const holeDist = Math.max(12, toPin.length());
+    const fwd = toPin.scale(1 / holeDist);
+    const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
 
-    // Quadratic Bezier glide
-    const a = Vector3.Lerp(greenHover, midHover, ease);
-    const b = Vector3.Lerp(midHover, idealTee.pos, ease);
-    this.camPosCurrent.copyFrom(Vector3.Lerp(a, b, ease));
-    this.camTargetCurrent.copyFrom(Vector3.Lerp(this.pinPos, idealTee.target, ease));
-    this.clampCameraAboveFloor(this.camPosCurrent, true);
+    const orbitRadius = 18.5;
+    const orbitBaseHeight = 10.4;
+    // Orbit starts right on the tee-facing side of the green so Stage 1 -> Stage 2 handoff is 100% seamless!
+    const startAngle = Math.atan2(this.teePos.z - this.pinPos.z, this.teePos.x - this.pinPos.x);
+    const orbitEntry = new Vector3(
+      this.pinPos.x + Math.cos(startAngle) * orbitRadius,
+      this.pinPos.y + orbitBaseHeight,
+      this.pinPos.z + Math.sin(startAngle) * orbitRadius,
+    );
+    const pinTarget = new Vector3(this.pinPos.x, this.pinPos.y + 0.75, this.pinPos.z);
 
-    this.camera.position.copyFrom(this.camPosCurrent);
-    this.camera.setTarget(this.camTargetCurrent);
+    if (this.flyoverTime < glideDur) {
+      const u = Math.max(0, Math.min(1, this.flyoverTime / glideDur));
+      // Smooth S-curve acceleration out of the tee box into the green orbit
+      const ease = u * u * (3 - 2 * u);
+      const p0 = this.teePos
+        .subtract(fwd.scale(8.5))
+        .add(right.scale(2.4))
+        .add(new Vector3(0, 6.4, 0));
+      const p1 = Vector3.Lerp(this.teePos, this.pinPos, 0.36)
+        .add(right.scale(10.5))
+        .add(new Vector3(0, Math.max(this.teePos.y, this.pinPos.y) - this.teePos.y + 15.5, 0));
+      const p2 = Vector3.Lerp(this.teePos, this.pinPos, 0.74)
+        .add(right.scale(7.5))
+        .add(new Vector3(0, 12.2, 0));
 
-    if (t >= 1) {
-      this.phase = 'aiming';
-      golfAudio.playCameraZoom('in');
-      this.updateShotPreview();
-      this.updateSetupArrows();
-      this.pushHudSnapshot(true);
+      // Cubic Bezier evaluation from Tee Box -> Green Orbit Entry
+      const inv = 1 - ease;
+      const w0 = inv * inv * inv;
+      const w1 = 3 * inv * inv * ease;
+      const w2 = 3 * inv * ease * ease;
+      const w3 = ease * ease * ease;
+      this.camPosCurrent.set(
+        p0.x * w0 + p1.x * w1 + p2.x * w2 + orbitEntry.x * w3,
+        p0.y * w0 + p1.y * w1 + p2.y * w2 + orbitEntry.y * w3,
+        p0.z * w0 + p1.z * w1 + p2.z * w2 + orbitEntry.z * w3,
+      );
+
+      const midLook = Vector3.Lerp(this.teePos, this.pinPos, 0.55).add(new Vector3(0, 1.0, 0));
+      Vector3.LerpToRef(midLook, pinTarget, Math.min(1, ease * 1.15), this.camTargetCurrent);
+      this.clampCameraAboveFloor(this.camPosCurrent, true);
+      this.camera.position.copyFrom(this.camPosCurrent);
+      this.camera.setTarget(this.camTargetCurrent);
+      return;
     }
+
+    if (this.flyoverTime < totalDur) {
+      const u = Math.max(0, Math.min(1, (this.flyoverTime - glideDur) / orbitDur));
+      // Full 360° (2π) smooth orbit once around the island green!
+      const angle = startAngle + u * Math.PI * 2;
+      const rad = orbitRadius + Math.sin(u * Math.PI * 2) * 1.4;
+      const h = orbitBaseHeight + Math.sin(u * Math.PI) * 2.1;
+      this.camPosCurrent.set(
+        this.pinPos.x + Math.cos(angle) * rad,
+        this.pinPos.y + h,
+        this.pinPos.z + Math.sin(angle) * rad,
+      );
+      this.clampCameraAboveFloor(this.camPosCurrent, true);
+      this.camTargetCurrent.copyFrom(pinTarget);
+      this.camera.position.copyFrom(this.camPosCurrent);
+      this.camera.setTarget(this.camTargetCurrent);
+      return;
+    }
+
+    // Crisp broadcast cut straight back to the golfer's shot view!
+    this.skipFlyover();
   }
 
   private tickAiming(dt: number): void {
@@ -6041,17 +6300,10 @@ export class WallaceCreekEngine {
 
     let minY = this.hasWaterPlane ? this.waterLevelY + waterClear : -Infinity;
 
-    // Smooth 5-point terrain & water floor check
-    const probes: Array<[number, number]> = [
-      [x, z],
-      [x + footRad, z],
-      [x - footRad, z],
-      [x, z + footRad],
-      [x, z - footRad],
-    ];
-    for (let i = 0; i < probes.length; i++) {
-      const [px, pz] = probes[i];
-      const g = this.sampleTerrain(px, pz, Math.max(refY + 24, 42));
+    // Smooth 5-point terrain & water floor check (zero-allocation offset loop!)
+    for (let i = 0; i < CAMERA_FLOOR_OFFSETS.length; i++) {
+      const [ox, oz] = CAMERA_FLOOR_OFFSETS[i];
+      const g = this.sampleTerrain(x + ox * footRad, z + oz * footRad, Math.max(refY + 24, 42));
       if (g.hit) {
         const needed = g.surface === 'water' ? g.y + waterClear : g.y + groundClear;
         if (needed > minY) minY = needed;
@@ -6174,6 +6426,15 @@ export class WallaceCreekEngine {
    */
   private applyTerrainSpringArm(focusPos: Vector3, desiredPos: Vector3): Vector3 {
     const out = desiredPos.clone();
+    // Cache spring-arm raycasts while camera & focus are stationary (<4cm shift -> eliminates 120-200 raycasts/sec!)
+    if (
+      Number.isFinite(this.lastSpringOutY) &&
+      Vector3.DistanceSquared(focusPos, this.lastSpringFocus) < 0.0016 &&
+      Vector3.DistanceSquared(desiredPos, this.lastSpringDesired) < 0.0016
+    ) {
+      out.y = this.lastSpringOutY;
+      return out;
+    }
     // Keep camera safely above ground at its destination and mid-arm
     const gEnd = this.sampleTerrain(out.x, out.z, Math.max(out.y + 18, 35));
     if (gEnd.hit && out.y < gEnd.y + 1.15) {
@@ -6186,6 +6447,9 @@ export class WallaceCreekEngine {
     if (gMid.hit && midY < gMid.y + 0.55) {
       out.y += (gMid.y + 0.65 - midY) * 1.4;
     }
+    this.lastSpringFocus.copyFrom(focusPos);
+    this.lastSpringDesired.copyFrom(desiredPos);
+    this.lastSpringOutY = out.y;
     return out;
   }
 
@@ -6200,6 +6464,17 @@ export class WallaceCreekEngine {
     if (props.length === 0) return;
 
     const camPos = this.camera.position;
+    // Skip full obstacle sweep when camera & focus are stationary and all fades have finished settling!
+    if (
+      this.obsFadeSettled &&
+      Vector3.DistanceSquared(camPos, this.lastObsCamPos) < 0.0009 &&
+      Vector3.DistanceSquared(focusPos, this.lastObsFocusPos) < 0.0009
+    ) {
+      return;
+    }
+    this.lastObsCamPos.copyFrom(camPos);
+    this.lastObsFocusPos.copyFrom(focusPos);
+    let anyChanging = false;
     const goalX = focusPos.x;
     const goalY = focusPos.y + 0.9;
     const goalZ = focusPos.z;
@@ -6304,15 +6579,22 @@ export class WallaceCreekEngine {
             [-rightX * 1.35, -0.3, -rightZ * 1.35, -rightX * 0.5, -0.75, -rightZ * 0.5],
           ];
           const maxHitDist = Math.max(3.8, segLen - 0.35);
+          const obsRay = this.scratchObsRay;
           for (let r = 0; r < probeOffsets.length; r++) {
             const [ox, oy, oz, gx, gy, gz] = probeOffsets[r];
-            const ro = new Vector3(camPos.x + ox, camPos.y + oy, camPos.z + oz);
-            const rd = new Vector3(goalX + gx - ro.x, goalY + gy - ro.y, goalZ + gz - ro.z);
-            const len = rd.length();
+            const roX = camPos.x + ox;
+            const roY = camPos.y + oy;
+            const roZ = camPos.z + oz;
+            const rdX = goalX + gx - roX;
+            const rdY = goalY + gy - roY;
+            const rdZ = goalZ + gz - roZ;
+            const len = Math.hypot(rdX, rdY, rdZ);
             if (len < 0.2) continue;
-            rd.scaleInPlace(1 / len);
-            const ray = new Ray(ro, rd, maxHitDist);
-            const hit = ray.intersectsMesh(p.mesh, false);
+            const inv = 1 / len;
+            obsRay.origin.set(roX, roY, roZ);
+            obsRay.direction.set(rdX * inv, rdY * inv, rdZ * inv);
+            obsRay.length = maxHitDist;
+            const hit = obsRay.intersectsMesh(p.mesh, false);
             if (hit.hit && hit.distance < maxHitDist) {
               blocked = true;
               break;
@@ -6326,12 +6608,14 @@ export class WallaceCreekEngine {
       const targetVis = blocked ? 0.0 : 1.0;
       if (Math.abs(p.mesh.visibility - targetVis) > 0.015) {
         p.mesh.visibility += (targetVis - p.mesh.visibility) * fadeRate;
+        anyChanging = true;
       } else {
         p.mesh.visibility = targetVis;
       }
       // Fully clip blocked opaque trees/boulders cleanly out of view, and restore immediately when clear!
       p.mesh.isVisible = p.mesh.visibility > 0.06;
     }
+    this.obsFadeSettled = !anyChanging;
   }
 
   private updateFlightCamera(dt: number): void {
@@ -6468,8 +6752,16 @@ export class WallaceCreekEngine {
       this.tracerPoints = compacted;
     }
 
-    const activePts: Vector3[] = this.tracerPoints.slice();
-    if (liveTipPos) {
+    const activePts: Vector3[] = [];
+    for (let i = 0; i < this.tracerPoints.length; i++) {
+      const pt = this.tracerPoints[i];
+      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Number.isFinite(pt.z)) continue;
+      const prevPt = activePts[activePts.length - 1];
+      if (!prevPt || Vector3.DistanceSquared(prevPt, pt) > 0.0004) {
+        activePts.push(pt);
+      }
+    }
+    if (liveTipPos && Number.isFinite(liveTipPos.x) && Number.isFinite(liveTipPos.y) && Number.isFinite(liveTipPos.z)) {
       const last = activePts[activePts.length - 1];
       if (!last || Vector3.DistanceSquared(last, liveTipPos) > 0.0004) {
         activePts.push(liveTipPos.clone());
@@ -6517,26 +6809,30 @@ export class WallaceCreekEngine {
       radii[i] = 0.0001;
     }
 
-    if (!this.tracerMesh) {
-      this.tracerMesh = MeshBuilder.CreateTube(
-        'shotTracerTube',
-        {
+    try {
+      if (!this.tracerMesh) {
+        this.tracerMesh = MeshBuilder.CreateTube(
+          'shotTracerTube',
+          {
+            path,
+            tessellation: 8,
+            updatable: true,
+            radiusFunction: (i) => radii[i] ?? 0.0001,
+            cap: Mesh.NO_CAP,
+          },
+          this.scene,
+        );
+        this.tracerMesh.material = this.tracerMat;
+        this.tracerMesh.isPickable = false;
+      } else {
+        MeshBuilder.CreateTube('shotTracerTube', {
           path,
-          tessellation: 8,
-          updatable: true,
+          instance: this.tracerMesh,
           radiusFunction: (i) => radii[i] ?? 0.0001,
-          cap: Mesh.NO_CAP,
-        },
-        this.scene,
-      );
-      this.tracerMesh.material = this.tracerMat;
-      this.tracerMesh.isPickable = false;
-    } else {
-      MeshBuilder.CreateTube('shotTracerTube', {
-        path,
-        instance: this.tracerMesh,
-        radiusFunction: (i) => radii[i] ?? 0.0001,
-      });
+        });
+      }
+    } catch {
+      // Degenerate path guard: never let shot tracer update crash the render loop
     }
   }
 
@@ -6709,9 +7005,9 @@ export class WallaceCreekEngine {
       this.phase === 'accuracy' ||
       this.phase === 'flight' ||
       this.shotCurveSelecting;
-    // Keep 60Hz (16ms) silky needle updates during active 3-click swing on BOTH mobile & desktop,
-    // while keeping idle HUD updates super light on mobile (200ms) so mobile CPU stays 100% free for instant touch!
-    const minInterval = highFreq ? 16 : this.isMobile ? 200 : 90;
+    // Keep 60Hz (16ms) silky needle updates during active 3-click swing & flight,
+    // while keeping idle HUD pushes ultra-light (220ms desktop / 250ms mobile -> ~2.5x less React churn!)
+    const minInterval = highFreq ? 16 : this.isMobile ? 250 : 220;
     if (!force && now - this.lastHudPushMs < minInterval) return;
     this.lastHudPushMs = now;
 
@@ -6814,10 +7110,25 @@ export class WallaceCreekEngine {
     this.hdriAbortController?.abort();
     this.hdriAbortController = null;
 
-    this.engine.stopRenderLoop();
+    const safe = (fn: () => void) => {
+      try {
+        fn();
+      } catch {
+        // Ignore individual teardown errors so WebGL scene & engine ALWAYS release cleanly!
+      }
+    };
+
+    safe(() => this.engine.stopRenderLoop());
+    if (this.contextLostObserver) {
+      safe(() => this.engine.onContextLostObservable.remove(this.contextLostObserver));
+      this.contextLostObserver = null;
+    }
+    if (this.contextRestoredObserver) {
+      safe(() => this.engine.onContextRestoredObservable.remove(this.contextRestoredObserver));
+      this.contextRestoredObserver = null;
+    }
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-    this.canvas.removeEventListener('webglcontextlost', this.handleWebglContextLost);
-    this.canvas.removeEventListener('webglcontextrestored', this.handleWebglContextRestored);
+    this.canvas.removeEventListener('webglcontextlost', this.handleCanvasContextLost);
     window.removeEventListener('resize', this.handleResize);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('wheel', this.onCanvasWheel);
@@ -6832,59 +7143,64 @@ export class WallaceCreekEngine {
       delete winRec.__wallaceDebug;
     }
 
-    golfAudio.suspend();
-    this.greenGrid.dispose();
-    this.turfImpactFx.dispose();
-    this.flyingGolfTee.dispose();
-    this.contactShadows.dispose();
-    this.menuFlybyClouds.dispose();
-    this.ssaoPipeline?.dispose();
-    this.pipeline?.dispose();
-    this.shadowGen?.dispose();
-    this.hdrTex?.dispose();
-    this.skyDomeTex?.dispose();
-    this.skyDomeMat?.dispose();
-    this.skybox?.dispose();
-    this.aimPreviewLines?.dispose();
-    this.directionArrowMat?.dispose();
-    this.heightArrowMat?.dispose();
-    this.compassHaloMat?.dispose();
-    this.tracerMat?.dispose();
-    this.glowArrowShaderMat?.dispose();
-    this.softCloudShaderMat?.dispose();
-    this.drawArrowShaderMat?.dispose();
-    this.fadeArrowShaderMat?.dispose();
-    this.compassGlowTex?.dispose();
-    this.greenTurfRig?.dispose();
-    this.teeInnerTurfRig?.dispose();
-    this.teeOuterTurfRig?.dispose();
-    this.fringeTurfRig?.dispose();
-    this.roughGrassRig?.dispose();
-    this.bankMatRig?.dispose();
-    this.bunkerSandRig?.dispose();
-    this.bunkerFringeRig?.dispose();
-    this.playerCustomizer?.dispose();
-    this.animatedFlagstick?.dispose();
-    this.coastalSeaScenery?.dispose();
-    this.distantBirdFlocks?.dispose();
-    this.pineForestScatter?.dispose();
-    this.hazardStakesAndDropZone?.dispose();
-    this.materialInspector.dispose();
-    this.stylizedWater?.dispose();
-    this.lensFlareSystem?.dispose();
-    this.lensFlareTex?.dispose();
-    this.lensRingTex?.dispose();
-    this.lensStreakTex?.dispose();
-    this.sunCoronaMesh?.dispose();
-    this.sunCoronaMat?.dispose();
-    this.pixelArtPostProcess?.dispose(this.camera);
-    this.clearShotTracer();
+    safe(() => golfAudio.suspend());
+    safe(() => {
+      if (this.scene.environmentTexture === this.hdrTex) {
+        this.scene.environmentTexture = null;
+      }
+    });
+    safe(() => this.greenGrid.dispose());
+    safe(() => this.turfImpactFx.dispose());
+    safe(() => this.flyingGolfTee.dispose());
+    safe(() => this.contactShadows.dispose());
+    safe(() => this.menuFlybyClouds.dispose());
+    safe(() => this.ssaoPipeline?.dispose());
+    safe(() => this.pipeline?.dispose());
+    safe(() => this.shadowGen?.dispose());
+    safe(() => this.hdrTex?.dispose());
+    safe(() => this.skyDomeTex?.dispose());
+    safe(() => this.skyDomeMat?.dispose());
+    safe(() => this.skybox?.dispose());
+    safe(() => this.aimPreviewLines?.dispose());
+    safe(() => this.directionArrowMat?.dispose());
+    safe(() => this.heightArrowMat?.dispose());
+    safe(() => this.compassHaloMat?.dispose());
+    safe(() => this.tracerMat?.dispose());
+    safe(() => this.glowArrowShaderMat?.dispose());
+    safe(() => this.softCloudShaderMat?.dispose());
+    safe(() => this.drawArrowShaderMat?.dispose());
+    safe(() => this.fadeArrowShaderMat?.dispose());
+    safe(() => this.compassGlowTex?.dispose());
+    safe(() => this.greenTurfRig?.dispose());
+    safe(() => this.teeInnerTurfRig?.dispose());
+    safe(() => this.teeOuterTurfRig?.dispose());
+    safe(() => this.fringeTurfRig?.dispose());
+    safe(() => this.roughGrassRig?.dispose());
+    safe(() => this.bankMatRig?.dispose());
+    safe(() => this.bunkerSandRig?.dispose());
+    safe(() => this.bunkerFringeRig?.dispose());
+    safe(() => this.playerCustomizer?.dispose());
+    safe(() => this.animatedFlagstick?.dispose());
+    safe(() => this.coastalSeaScenery?.dispose());
+    safe(() => this.distantBirdFlocks?.dispose());
+    safe(() => this.pineForestScatter?.dispose());
+    safe(() => this.hazardStakesAndDropZone?.dispose());
+    safe(() => this.materialInspector.dispose());
+    safe(() => this.stylizedWater?.dispose());
+    safe(() => this.lensFlareSystem?.dispose());
+    safe(() => this.lensFlareTex?.dispose());
+    safe(() => this.lensRingTex?.dispose());
+    safe(() => this.lensStreakTex?.dispose());
+    safe(() => this.sunCoronaMesh?.dispose());
+    safe(() => this.sunCoronaMat?.dispose());
+    safe(() => this.pixelArtPostProcess?.dispose(this.camera));
+    safe(() => this.clearShotTracer());
     this.pickableSurfaces = [];
     this.treeMeshColliders = [];
     this.occludableProps = [];
     this.cameraSolidBoxes = [];
     this.cloudMeshes = [];
-    this.scene.dispose();
-    this.engine.dispose();
+    safe(() => this.scene.dispose());
+    safe(() => this.engine.dispose());
   }
 }

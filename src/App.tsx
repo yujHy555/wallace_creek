@@ -249,47 +249,94 @@ export function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const engine = new WallaceCreekEngine(
-      canvas,
-      (nextSnap) => {
-        phaseRef.current = nextSnap.phase;
-        setSnap(nextSnap);
-      },
-      (healthEvt) => {
-        if (healthEvt.type === 'context_restored') {
-          setGraphicsAlert(null);
-        } else {
-          setGraphicsAlert(healthEvt);
-        }
-      },
-    );
-    engineRef.current = engine;
+    let engine: WallaceCreekEngine | null = null;
+    try {
+      engine = new WallaceCreekEngine(
+        canvas,
+        (nextSnap) => {
+          phaseRef.current = nextSnap.phase;
+          setSnap(nextSnap);
+        },
+        (healthEvt) => {
+          if (healthEvt.type === 'context_restored') {
+            setGraphicsAlert(null);
+          } else {
+            setGraphicsAlert(healthEvt);
+          }
+        },
+      );
+      engineRef.current = engine;
+    } catch (err) {
+      console.error('[WallaceCreek] Failed to initialize 3D WebGL engine:', err);
+      setGraphicsAlert({
+        type: 'fatal',
+        message:
+          err instanceof Error
+            ? `WebGL initialization failed: ${err.message}`
+            : 'WebGL graphics context could not be initialized. Click Restore or Full Reload.',
+      });
+      return;
+    }
 
     const heldKeys = new Set<string>();
     const gamepadCtrl = new GamepadPollController((info) => setGamepadStatus(info));
     let aimRaf = 0;
+    let hasGamepadConnected = false;
+    let lastGamepadProbeMs = 0;
+
+    const onGamepadConnected = () => {
+      hasGamepadConnected = true;
+    };
+    const onGamepadDisconnected = () => {
+      hasGamepadConnected = false;
+      lastGamepadProbeMs = 0;
+    };
+    window.addEventListener('gamepadconnected', onGamepadConnected);
+    window.addEventListener('gamepaddisconnected', onGamepadDisconnected);
 
     const tickAimKeys = () => {
       const eng = engineRef.current;
       if (eng && !document.hidden) {
-        gamepadCtrl.poll(eng, phaseRef.current);
-        const fine = heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight') ? 0.35 : 1.0;
-        if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
-          eng.adjustAimDeg(-0.2 * fine, true);
-        }
-        if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) {
-          eng.adjustAimDeg(0.2 * fine, true);
-        }
-        if (heldKeys.has('ArrowUp') || heldKeys.has('KeyW')) {
-          eng.adjustLaunchHeightDeg(0.09 * fine, true);
-        }
-        if (heldKeys.has('ArrowDown') || heldKeys.has('KeyS')) {
-          eng.adjustLaunchHeightDeg(-0.09 * fine, true);
+        try {
+          // Poll gamepad at 60Hz ONLY when connected; probe lazily every 500ms while disconnected (saves idle CPU!)
+          const nowMs = performance.now();
+          if (hasGamepadConnected || nowMs - lastGamepadProbeMs >= 500) {
+            lastGamepadProbeMs = nowMs;
+            gamepadCtrl.poll(eng, phaseRef.current);
+          }
+          if (heldKeys.size > 0) {
+            const fine = heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight') ? 0.35 : 1.0;
+            if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
+              eng.adjustAimDeg(-0.2 * fine, true);
+            }
+            if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) {
+              eng.adjustAimDeg(0.2 * fine, true);
+            }
+            if (heldKeys.has('ArrowUp') || heldKeys.has('KeyW')) {
+              eng.adjustLaunchHeightDeg(0.09 * fine, true);
+            }
+            if (heldKeys.has('ArrowDown') || heldKeys.has('KeyS')) {
+              eng.adjustLaunchHeightDeg(-0.09 * fine, true);
+            }
+          }
+        } catch (err) {
+          console.warn('[WallaceCreek] Input poll error:', err);
         }
       }
       aimRaf = window.requestAnimationFrame(tickAimKeys);
     };
     aimRaf = window.requestAnimationFrame(tickAimKeys);
+
+    const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+      const reason = ev.reason;
+      // Ignore benign aborted fetch rejections during fast preset switches or StrictMode teardown
+      if (reason && typeof reason === 'object' && 'name' in reason && (reason as { name?: string }).name === 'AbortError') {
+        ev.preventDefault();
+        return;
+      }
+      console.error('[WallaceCreek] Unhandled promise rejection:', reason);
+    };
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -342,10 +389,13 @@ export function App() {
 
     return () => {
       window.cancelAnimationFrame(aimRaf);
+      window.removeEventListener('gamepadconnected', onGamepadConnected);
+      window.removeEventListener('gamepaddisconnected', onGamepadDisconnected);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
   }, [handleToggleFullscreen, engineSessionKey, quitScreenOpen]);

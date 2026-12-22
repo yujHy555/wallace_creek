@@ -39,7 +39,12 @@ export class GamepadPollController {
 
   public poll(engine: WallaceCreekEngine, phase: GamePhase): void {
     if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
-    const pads = navigator.getGamepads();
+    let pads: (Gamepad | null)[];
+    try {
+      pads = navigator.getGamepads() ?? [];
+    } catch {
+      return;
+    }
     let gp: Gamepad | null = null;
     for (let i = 0; i < pads.length; i++) {
       if (pads[i] && pads[i]!.connected) {

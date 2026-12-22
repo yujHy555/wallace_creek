@@ -50,6 +50,18 @@ function getSafeAnisoLevel(scene: Scene): number {
   return Math.max(1, Math.min(4, maxAniso));
 }
 
+function safeHexToColor3(hex: string, fallbackHex: string): Color3 {
+  const raw = typeof hex === 'string' ? hex.trim() : '';
+  if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
+    try {
+      return Color3.FromHexString(raw);
+    } catch {
+      // fall through
+    }
+  }
+  return Color3.FromHexString(fallbackHex);
+}
+
 export type GreenMowPattern = 'stripes' | 'checkerboard' | 'diamond' | 'contour';
 
 export interface GreenTurfSettings {
@@ -130,8 +142,8 @@ export const DEFAULT_TEE_OUTER_TURF: GreenTurfSettings = {
   bladeGrain: 0.55,
   sheenNormalStrength: 0.22,
   roughness: 0.95,
-  lightHex: '#89b326',
-  darkHex: '#688e17',
+  lightHex: '#a7c755',
+  darkHex: '#8fb03f',
 };
 
 export const DEFAULT_FRINGE_TURF: FringeTurfSettings = {
@@ -511,8 +523,8 @@ export function createParametricGreenMaterial(
   assignMaterialAndDisposeOrphans(scene, turfMeshes, mat);
 
   const update = (cfg: GreenTurfSettings) => {
-    Color3.FromHexString(cfg.lightHex).toLinearSpaceToRef(plugin.lightLinear);
-    Color3.FromHexString(cfg.darkHex).toLinearSpaceToRef(plugin.darkLinear);
+    safeHexToColor3(cfg.lightHex, DEFAULT_GREEN_TURF.lightHex).toLinearSpaceToRef(plugin.lightLinear);
+    safeHexToColor3(cfg.darkHex, DEFAULT_GREEN_TURF.darkHex).toLinearSpaceToRef(plugin.darkLinear);
     plugin.stripeWidthM = cfg.stripeWidthM;
     plugin.mowAngleRad = (cfg.mowAngleDeg * Math.PI) / 180;
     plugin.stripeContrast = cfg.stripeContrast;
@@ -595,7 +607,7 @@ export function createRealisticFringeMaterial(
     normalTex.level = cfg.normalStrength;
     mat.roughness = Math.max(0.75, Math.min(1.0, cfg.roughness));
     mat.ambientTextureStrength = cfg.aoStrength;
-    const baseTint = Color3.FromHexString(cfg.tintHex);
+    const baseTint = safeHexToColor3(cfg.tintHex, DEFAULT_FRINGE_TURF.tintHex);
     mat.albedoColor = new Color3(
       Math.min(1.55, baseTint.r * 1.42),
       Math.min(1.65, baseTint.g * 1.46),
@@ -658,12 +670,12 @@ export const DEFAULT_ROUGH_GRASS: RoughGrassSettings = {
   tuftScaleM: 0.95,
   bladeDensity: 0.82,
   thicknessDepth: 0.72,
-  windSwayStrength: 0.42,
+  windSwayStrength: 0,
   patchVariation: 0.58,
   roughness: 0.96,
-  tipHex: '#8bc728',
-  baseHex: '#487a13',
-  accentHex: '#b2cf39',
+  tipHex: '#a0d151',
+  baseHex: '#8bb067',
+  accentHex: '#bed07e',
   mownEnabled: true,
   mownPattern: 'stripes',
   mownStripeWidthM: 2.2,
@@ -686,7 +698,7 @@ export const ROUGH_GRASS_PRESETS: RoughGrassPreset[] = [
       tuftScaleM: 0.78,
       bladeDensity: 0.72,
       thicknessDepth: 0.68,
-      windSwayStrength: 0.44,
+      windSwayStrength: 0,
       patchVariation: 0.54,
       roughness: 0.96,
       tipHex: '#7fb522',
@@ -712,7 +724,7 @@ export const ROUGH_GRASS_PRESETS: RoughGrassPreset[] = [
       tuftScaleM: 0.62,
       bladeDensity: 0.88,
       thicknessDepth: 0.84,
-      windSwayStrength: 0.68,
+      windSwayStrength: 0,
       patchVariation: 0.72,
       roughness: 0.97,
       tipHex: '#89ba2a',
@@ -733,7 +745,7 @@ export const ROUGH_GRASS_PRESETS: RoughGrassPreset[] = [
       tuftScaleM: 1.25,
       bladeDensity: 0.82,
       thicknessDepth: 0.9,
-      windSwayStrength: 0.56,
+      windSwayStrength: 0,
       patchVariation: 0.82,
       roughness: 0.98,
       tipHex: '#6da822',
@@ -762,7 +774,7 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
   public tuftScaleM = 0.95;
   public bladeDensity = 0.82;
   public thicknessDepth = 0.72;
-  public windSwayStrength = 0.42;
+  public windSwayStrength = 0.0;
   public patchVariation = 0.58;
   public styleId = 0.0;
   public timeSec = 0.0;
@@ -917,10 +929,8 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float invS = uRoughParamsA.x;
             float bDens = uRoughParamsA.y;
             float tDepth = uRoughParamsA.z;
-            float wSway = uRoughParamsA.w;
             float pVar = uRoughParamsB.x;
             float rStyle = uRoughParamsB.y;
-            float rTime = uRoughParamsB.z;
 
             vec3 wp3 = vPositionW;
             vec2 wp = wp3.xz;
@@ -937,24 +947,19 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float nearFade = 1.0 - smoothstep(10.0, 44.0, camDist);
             float ultraClose = 1.0 - smoothstep(2.5, 16.0, camDist);
 
-            // Living gentle breeze wave sweeping over the thicker rough grass
-            float windWave = sin(wp.x * 0.24 + wp.y * 0.18 - rTime * 1.45) * 0.5 + 0.5;
-            float gustMask = rGrassNoise(wp * 0.085 - vec2(rTime * 0.20, rTime * 0.15));
-            float swayDisp = (windWave * 0.65 + gustMask * 0.35 - 0.5) * 0.09 * wSway;
-            vec3 wpSway = wp3 + vec3(swayDisp, 0.0, swayDisp * 0.6);
-
+            // Strictly static world-space coordinates (ZERO UV swimming/ripple animation!)
             // Rotated secondary world coordinate (~37 deg + offset) to eliminate ALL repeating tile seams!
             vec2 wpRotXZ = vec2(
-              wpSway.x * 0.7986 - wpSway.z * 0.6018 + 7.31,
-              wpSway.x * 0.6018 + wpSway.z * 0.7986 - 5.49
+              wp3.x * 0.7986 - wp3.z * 0.6018 + 7.31,
+              wp3.x * 0.6018 + wp3.z * 0.7986 - 5.49
             );
 
             float freqNear = clamp(0.76 * invS, 0.34, 1.35);
             float freqFar = freqNear * 0.41;
 
-            vec2 uvTopNear = wpSway.xz * freqNear;
+            vec2 uvTopNear = wp3.xz * freqNear;
             vec2 uvTopFar = wpRotXZ * freqFar;
-            vec2 uvSideNear = mix(wpSway.xy, wpSway.zy, useXSide) * freqNear;
+            vec2 uvSideNear = mix(wp3.xy, wp3.zy, useXSide) * freqNear;
 
             // 3 Albedo fetches (near top + far rotated anti-tile + dominant slope side)
             vec3 albTopNear = texture2D(uRoughAlbedoTex, uvTopNear).rgb;
@@ -992,8 +997,7 @@ class StylizedRoughGrassPlugin extends MaterialPluginBase {
             float accentAmt = accentPatch * (0.14 + pVar * 0.30) * (rStyle > 1.5 ? 1.22 : 0.82);
             grassCol = mix(grassCol, uRoughAccentCol, clamp(accentAmt, 0.0, 0.52));
 
-            float breezeHighlight = windWave * gustMask * wSway * 0.11 * heightFactor;
-            float patchMod = (1.0 + (macroPatch - 0.5) * 0.22 * pVar + breezeHighlight) * aoMod;
+            float patchMod = (1.0 + (macroPatch - 0.5) * 0.22 * pVar) * aoMod;
 
             // Optional Manicured Mown Rough Pattern — organically feathered by real grass blades
             float mowOn = uRoughParamsB.w;
@@ -1087,13 +1091,13 @@ export function createStylizedRoughGrassMaterial(
   assignMaterialAndDisposeOrphans(scene, roughMeshes, mat);
 
   const update = (cfg: RoughGrassSettings) => {
-    Color3.FromHexString(cfg.tipHex).toLinearSpaceToRef(plugin.tipLinear);
-    Color3.FromHexString(cfg.baseHex).toLinearSpaceToRef(plugin.baseLinear);
-    Color3.FromHexString(cfg.accentHex).toLinearSpaceToRef(plugin.accentLinear);
+    safeHexToColor3(cfg.tipHex, DEFAULT_ROUGH_GRASS.tipHex).toLinearSpaceToRef(plugin.tipLinear);
+    safeHexToColor3(cfg.baseHex, DEFAULT_ROUGH_GRASS.baseHex).toLinearSpaceToRef(plugin.baseLinear);
+    safeHexToColor3(cfg.accentHex, DEFAULT_ROUGH_GRASS.accentHex).toLinearSpaceToRef(plugin.accentLinear);
     plugin.tuftScaleM = cfg.tuftScaleM;
     plugin.bladeDensity = cfg.bladeDensity;
     plugin.thicknessDepth = cfg.thicknessDepth;
-    plugin.windSwayStrength = cfg.windSwayStrength;
+    plugin.windSwayStrength = 0.0;
     plugin.patchVariation = cfg.patchVariation;
     plugin.styleId = roughStyleToFloat(cfg.style);
     plugin.mownEnabled = cfg.mownEnabled ? 1.0 : 0.0;
@@ -1109,8 +1113,8 @@ export function createStylizedRoughGrassMaterial(
   return {
     material: mat,
     update,
-    tick: (timeSec: number) => {
-      plugin.timeSec = timeSec;
+    tick: (_timeSec: number) => {
+      // Rough grass is strictly static (zero time-based UV animation)
     },
     dispose: () => {
       for (const t of allTex) t.dispose();
@@ -1538,9 +1542,9 @@ export function createStylizedBankMaterial(
   assignMaterialAndDisposeOrphans(scene, bankMeshes, mat);
 
   const update = (cfg: BankMaterialSettings) => {
-    Color3.FromHexString(cfg.topHex).toLinearSpaceToRef(plugin.topLinear);
-    Color3.FromHexString(cfg.deepHex).toLinearSpaceToRef(plugin.deepLinear);
-    Color3.FromHexString(cfg.mossHex).toLinearSpaceToRef(plugin.mossLinear);
+    safeHexToColor3(cfg.topHex, DEFAULT_BANK_MATERIAL.topHex).toLinearSpaceToRef(plugin.topLinear);
+    safeHexToColor3(cfg.deepHex, DEFAULT_BANK_MATERIAL.deepHex).toLinearSpaceToRef(plugin.deepLinear);
+    safeHexToColor3(cfg.mossHex, DEFAULT_BANK_MATERIAL.mossHex).toLinearSpaceToRef(plugin.mossLinear);
     plugin.strataScale = cfg.strataScale;
     plugin.grainDetail = cfg.grainDetail;
     plugin.wetlineHeightM = cfg.wetlineHeightM;
@@ -1602,9 +1606,9 @@ export const DEFAULT_BUNKER_SAND: BunkerSandSettings = {
   sandGrain: 0.32,
   duneWaves: 1.0,
   roughness: 0.96,
-  lightHex: '#f5d38c',
-  shadowHex: '#e0d4be',
-  accentHex: '#ceb69a',
+  lightHex: '#ffeec7',
+  shadowHex: '#ded3bf',
+  accentHex: '#eee1d0',
 };
 
 export interface BunkerSandPreset {
@@ -1874,9 +1878,9 @@ export function createStylizedBunkerSandMaterial(
   assignMaterialAndDisposeOrphans(scene, bunkerMeshes, mat);
 
   const update = (cfg: BunkerSandSettings) => {
-    Color3.FromHexString(cfg.lightHex).toLinearSpaceToRef(plugin.lightLinear);
-    Color3.FromHexString(cfg.shadowHex).toLinearSpaceToRef(plugin.shadowLinear);
-    Color3.FromHexString(cfg.accentHex).toLinearSpaceToRef(plugin.accentLinear);
+    safeHexToColor3(cfg.lightHex, DEFAULT_BUNKER_SAND.lightHex).toLinearSpaceToRef(plugin.lightLinear);
+    safeHexToColor3(cfg.shadowHex, DEFAULT_BUNKER_SAND.shadowHex).toLinearSpaceToRef(plugin.shadowLinear);
+    safeHexToColor3(cfg.accentHex, DEFAULT_BUNKER_SAND.accentHex).toLinearSpaceToRef(plugin.accentLinear);
     plugin.rakeWidthM = cfg.rakeWidthM;
     plugin.rakeAngleRad = (cfg.rakeAngleDeg * Math.PI) / 180;
     plugin.rakeDepth = cfg.rakeDepth;
@@ -1925,14 +1929,14 @@ export interface BunkerFringeSettings {
 
 export const DEFAULT_BUNKER_FRINGE: BunkerFringeSettings = {
   style: 'tour_lip',
-  tuftScaleM: 0.56,
-  bladeDetail: 0.82,
-  sandDustBlend: 0.36,
-  lipShadowDepth: 0.58,
+  tuftScaleM: 0.68,
+  bladeDetail: 0.84,
+  sandDustBlend: 0.34,
+  lipShadowDepth: 0.46,
   roughness: 0.96,
-  tipHex: '#7eb828',
-  baseHex: '#3e6912',
-  sandEdgeHex: '#cfb478',
+  tipHex: '#a0d151',
+  baseHex: '#7fa65a',
+  sandEdgeHex: '#f2e2c2',
 };
 
 export interface BunkerFringePreset {
@@ -1952,14 +1956,14 @@ export const BUNKER_FRINGE_PRESETS: BunkerFringePreset[] = [
     label: 'Links Fescue',
     settings: {
       style: 'links_fescue',
-      tuftScaleM: 0.46,
+      tuftScaleM: 0.56,
       bladeDetail: 0.92,
-      sandDustBlend: 0.48,
-      lipShadowDepth: 0.68,
+      sandDustBlend: 0.54,
+      lipShadowDepth: 0.58,
       roughness: 0.97,
-      tipHex: '#8cb336',
-      baseHex: '#435e16',
-      sandEdgeHex: '#d6be76',
+      tipHex: '#9ec44a',
+      baseHex: '#6c8d42',
+      sandEdgeHex: '#ebd6a6',
     },
   },
   {
@@ -1967,14 +1971,14 @@ export const BUNKER_FRINGE_PRESETS: BunkerFringePreset[] = [
     label: 'Emerald Collar',
     settings: {
       style: 'emerald_collar',
-      tuftScaleM: 0.64,
+      tuftScaleM: 0.78,
       bladeDetail: 0.78,
       sandDustBlend: 0.16,
-      lipShadowDepth: 0.48,
+      lipShadowDepth: 0.38,
       roughness: 0.95,
-      tipHex: '#6bbf2b',
-      baseHex: '#2f6611',
-      sandEdgeHex: '#9ac23a',
+      tipHex: '#89c93c',
+      baseHex: '#598f2c',
+      sandEdgeHex: '#d5cf8e',
     },
   },
   {
@@ -1982,14 +1986,14 @@ export const BUNKER_FRINGE_PRESETS: BunkerFringePreset[] = [
     label: 'Sandy Coastal',
     settings: {
       style: 'sandy_rim',
-      tuftScaleM: 0.52,
+      tuftScaleM: 0.64,
       bladeDetail: 0.86,
-      sandDustBlend: 0.72,
-      lipShadowDepth: 0.62,
+      sandDustBlend: 0.76,
+      lipShadowDepth: 0.52,
       roughness: 0.95,
-      tipHex: '#86b532',
-      baseHex: '#4a6918',
-      sandEdgeHex: '#e2ca90',
+      tipHex: '#a4cc56',
+      baseHex: '#7e9956',
+      sandEdgeHex: '#faebc8',
     },
   },
 ];
@@ -2001,18 +2005,30 @@ function bunkerFringeStyleToFloat(s: BunkerFringeStyleId): number {
   return 3.0;
 }
 
+/**
+ * Upgraded 1K Triplanar Photographic PBR Bunker Lip / Collar MaterialPlugin:
+ * Uses the crisp 1K short-grass Albedo, Normal & AO maps via branchless 2-plane triplanar projection
+ * so BOTH horizontal collar rims and steep vertical bunker-lip walls stay razor-sharp with ZERO blotchiness!
+ * Every Dev Zone slider, color swatch & preset drives visible, physically coherent GPU updates.
+ */
 class StylizedBunkerFringePlugin extends MaterialPluginBase {
-  public tipLinear = new Color3(0.21, 0.48, 0.02);
-  public baseLinear = new Color3(0.05, 0.14, 0.008);
-  public sandEdgeLinear = new Color3(0.62, 0.46, 0.19);
-  public tuftScaleM = 0.56;
-  public bladeDetail = 0.82;
-  public sandDustBlend = 0.36;
-  public lipShadowDepth = 0.58;
+  public tipLinear = new Color3(0.35, 0.64, 0.08);
+  public baseLinear = new Color3(0.21, 0.38, 0.10);
+  public sandEdgeLinear = new Color3(0.88, 0.76, 0.54);
+  public tuftScaleM = 0.68;
+  public bladeDetail = 0.84;
+  public sandDustBlend = 0.34;
+  public lipShadowDepth = 0.46;
   public styleId = 0.0;
+  public albedoTex: Texture;
+  public normalTex: Texture;
+  public aoTex: Texture;
 
-  constructor(material: PBRMaterial) {
+  constructor(material: PBRMaterial, albedoTex: Texture, normalTex: Texture, aoTex: Texture) {
     super(material, 'StylizedBunkerFringe', 204, { STYLIZED_BUNKER_FRINGE: true }, true, true);
+    this.albedoTex = albedoTex;
+    this.normalTex = normalTex;
+    this.aoTex = aoTex;
     this._enable(true);
   }
 
@@ -2026,6 +2042,10 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
 
   public override prepareDefines(defines: MaterialDefines): void {
     defines['STYLIZED_BUNKER_FRINGE'] = true;
+  }
+
+  public override getSamplers(samplers: string[]): void {
+    samplers.push('uBFringeAlbedoTex', 'uBFringeNormalTex', 'uBFringeAoTex');
   }
 
   public override getUniforms() {
@@ -2049,7 +2069,24 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
     };
   }
 
-  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+  public override isReadyForSubMesh(): boolean {
+    return this.albedoTex.isReady() && this.normalTex.isReady() && this.aoTex.isReady();
+  }
+
+  public override getActiveTextures(activeTextures: BaseTexture[]): void {
+    activeTextures.push(this.albedoTex, this.normalTex, this.aoTex);
+  }
+
+  public override hasTexture(texture: BaseTexture): boolean {
+    return texture === this.albedoTex || texture === this.normalTex || texture === this.aoTex;
+  }
+
+  public override bindForSubMesh(
+    uniformBuffer: UniformBuffer,
+    _scene: Scene,
+    _engine: AbstractEngine,
+    subMesh: SubMesh,
+  ): void {
     uniformBuffer.updateColor3('uBFringeTipCol', this.tipLinear);
     uniformBuffer.updateColor3('uBFringeBaseCol', this.baseLinear);
     uniformBuffer.updateColor3('uBFringeSandCol', this.sandEdgeLinear);
@@ -2061,6 +2098,12 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
       this.lipShadowDepth,
     );
     uniformBuffer.updateFloat4('uBFringeParamsB', this.styleId, 0.0, 0.0, 0.0);
+    const eff = subMesh.effect;
+    if (eff) {
+      eff.setTexture('uBFringeAlbedoTex', this.albedoTex);
+      eff.setTexture('uBFringeNormalTex', this.normalTex);
+      eff.setTexture('uBFringeAoTex', this.aoTex);
+    }
   }
 
   public override getCustomCode(shaderType: string) {
@@ -2068,6 +2111,10 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
     return {
       CUSTOM_FRAGMENT_DEFINITIONS: `
         #ifdef STYLIZED_BUNKER_FRINGE
+          uniform sampler2D uBFringeAlbedoTex;
+          uniform sampler2D uBFringeNormalTex;
+          uniform sampler2D uBFringeAoTex;
+
           float bfHash(vec2 p) {
             p = fract(p * vec2(157.3, 349.7));
             p += dot(p, p + 31.71);
@@ -2084,21 +2131,6 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
             float d = bfHash(i + vec2(1.0, 1.0));
             return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
           }
-
-          float bfTufts(vec2 x) {
-            vec2 n = floor(x);
-            vec2 f = fract(x);
-            float md = 8.0;
-            for (int j = -1; j <= 1; j++) {
-              for (int i = -1; i <= 1; i++) {
-                vec2 g = vec2(float(i), float(j));
-                vec2 o = vec2(bfHash(n + g), bfHash(n + g + vec2(17.3, 41.9)));
-                vec2 r = g + o - f;
-                md = min(md, dot(r, r));
-              }
-            }
-            return clamp(1.0 - sqrt(md) * 1.32, 0.0, 1.0);
-          }
         #endif
       `,
       CUSTOM_FRAGMENT_BEFORE_LIGHTS: `
@@ -2111,56 +2143,98 @@ class StylizedBunkerFringePlugin extends MaterialPluginBase {
             float fStyle = uBFringeParamsB.x;
 
             vec3 wp = vPositionW;
-            // Triplanar blend so steep vertical bunker-lip walls NEVER smear or stretch!
-            vec3 tw = pow(abs(normalW), vec3(4.0));
-            tw /= max(0.0001, tw.x + tw.y + tw.z);
+            // Crisp branchless 2-plane triplanar UV (top + dominant wall axis -> ZERO stretching on vertical bunker lips!)
+            vec3 absN = abs(normalW);
+            float topWeight = clamp(smoothstep(0.30, 0.76, absN.y), 0.0, 1.0);
+            float sideWeight = 1.0 - topWeight;
+            float useXSide = step(absN.z, absN.x);
+            vec3 nSign = sign(normalW + vec3(1e-5));
 
             float camDist = length(wp - vEyePosition.xyz);
             float nearFade = 1.0 - smoothstep(10.0, 44.0, camDist);
+            float ultraClose = 1.0 - smoothstep(2.5, 16.0, camDist);
 
-            // Single Voronoi pass + fast value noise (2x faster fragment shader with identical collar tuft look!)
-            vec2 cXZ = wp.xz * invS;
-            float tuftA = bfTufts(cXZ * 1.35);
-            float tuftB = bfNoise(cXZ * 3.8 + vec2(3.7, -5.2));
-            float bladeTri =
-              bfNoise(vec2(wp.z * 16.0, wp.y * 36.0)) * tw.x +
-              bfNoise(vec2(wp.x * 18.0, wp.z * 38.0)) * tw.y +
-              bfNoise(vec2(wp.x * 16.0, wp.y * 36.0)) * tw.z;
-            float microFibers =
-              bfNoise(wp.zy * 48.0) * tw.x +
-              bfNoise(wp.xz * 48.0) * tw.y +
-              bfNoise(wp.xy * 48.0) * tw.z;
-
-            // Organic sunlit collar clump height (0 = deep root thatch, 1 = crisp sunlit blade tips)
-            float clumpMix = mix(tuftA * 0.58 + tuftB * 0.42, bladeTri, 0.34 * bDet);
-            float heightF = clamp(mix(0.45, clumpMix, 0.42 + 0.58 * bDet), 0.0, 1.0);
-            vec3 turfCol = mix(uBFringeBaseCol, uBFringeTipCol, heightF);
-
-            // Crisp close-up grass fiber tips & micro-crevices
-            float grain = (bladeTri * 0.62 + microFibers * 0.38 - 0.5) * bDet * (0.28 + 0.22 * nearFade);
-            turfCol *= 1.0 + grain;
-
-            // Steepness along the overhanging bunker lip (0 = flat top grass, 1 = steep lip wall dipping into sand!)
-            float steepLip = 1.0 - smoothstep(0.42, 0.90, normalW.y);
-            // Warm sand-dusting & wild golden fescue blades clinging to the bunker rim edge!
-            float dustNoise = smoothstep(0.24, 0.78, bfNoise(wp.xz * 2.4 + vec2(wp.y * 3.0, 0.0)));
-            float wildMask = fStyle > 0.5 && fStyle < 1.5
-              ? clamp((steepLip * 0.65 + dustNoise * 0.55) * sDust, 0.0, 0.78)
-              : clamp((steepLip * 0.85 + (1.0 - heightF) * 0.28) * (0.45 + 0.55 * dustNoise) * sDust, 0.0, 0.82);
-            turfCol = mix(turfCol, uBFringeSandCol * (0.88 + 0.24 * microFibers), wildMask);
-
-            // Natural PGA bunker overhang lip crevice shading (adds tactile depth between rough & sand!)
-            float lipAO = 1.0 - steepLip * lipSh * 0.42;
-            surfaceAlbedo = clamp(turfCol * lipAO, vec3(0.01), vec3(1.0));
-
-            // Crisp 3D tufted collar grass normal relief!
-            float nStr = 0.26 + bDet * 0.44;
-            vec3 nOff = vec3(
-              (tuftA - tuftB) * 0.48 * nStr + (bladeTri - 0.5) * 0.38 * nStr * nearFade,
-              (bladeTri - 0.5) * 0.22 * nStr,
-              (tuftB - microFibers) * 0.42 * nStr + (microFibers - 0.5) * 0.32 * nStr * nearFade
+            // Anti-tiled rotated secondary coordinate so collar never shows repeating texture seams
+            vec2 wpRotXZ = vec2(
+              wp.x * 0.7986 - wp.z * 0.6018 + 6.13,
+              wp.x * 0.6018 + wp.z * 0.7986 - 4.27
             );
-            vec3 nCandBF = normalW + nOff;
+
+            // Style-tuned blade frequency (Links Fescue is finer/wilder; Emerald Collar is plush & even!)
+            float styleScale = (fStyle > 0.5 && fStyle < 1.5) ? 1.22 : (fStyle > 1.5 && fStyle < 2.5) ? 0.88 : 1.0;
+            float freqNear = clamp(0.78 * invS * styleScale, 0.36, 1.95);
+            float freqFar = freqNear * 0.44;
+
+            vec2 uvTopNear = wp.xz * freqNear;
+            vec2 uvTopFar = wpRotXZ * freqFar;
+            vec2 uvSideNear = mix(wp.xy, wp.zy, useXSide) * freqNear;
+
+            // Sample crisp 1K photographic grass Albedo + AO (zero blotchy procedural Voronoi!)
+            vec3 albTopNear = texture2D(uBFringeAlbedoTex, uvTopNear).rgb;
+            vec3 albSideNear = texture2D(uBFringeAlbedoTex, uvSideNear).rgb;
+            vec3 rawAlbNear = mix(albSideNear, albTopNear, topWeight);
+            vec3 rawAlbFar = texture2D(uBFringeAlbedoTex, uvTopFar).rgb;
+
+            vec3 linAlbNear = pow(max(rawAlbNear, vec3(0.001)), vec3(2.2));
+            vec3 linAlbFar = pow(max(rawAlbFar, vec3(0.001)), vec3(2.2));
+
+            float lumNear = dot(linAlbNear, vec3(0.299, 0.587, 0.114));
+            float lumFar = dot(linAlbFar, vec3(0.299, 0.587, 0.114));
+            float bladeNearH = clamp((lumNear - 0.055) / 0.26, 0.0, 1.0);
+            float bladeFarH = clamp((lumFar - 0.055) / 0.26, 0.0, 1.0);
+
+            float nearWeight = mix(0.42, 0.80, nearFade);
+            float bladeH = mix(bladeFarH, bladeNearH, nearWeight);
+            float crispDelta = clamp((bladeNearH - bladeFarH) * (0.45 * nearFade + 0.34 * ultraClose) * (0.35 + 0.65 * bDet), -0.28, 0.30);
+            float heightF = clamp(bladeH + crispDelta, 0.0, 1.0);
+
+            // 1K grass crevice Ambient Occlusion modulated cleanly by Lip Overhang Shadow & Blade Detail
+            float aoNear = texture2D(uBFringeAoTex, mix(uvSideNear, uvTopNear, topWeight)).r;
+            float aoTexVal = mix(0.68 + bladeFarH * 0.32, aoNear, nearWeight);
+            float aoMod = mix(1.0, clamp(aoTexVal * 1.10, 0.24, 1.0), 0.28 + bDet * 0.36 + lipSh * 0.28);
+
+            // Subtle natural organic meadow variation (fine-grained, never blotchy!)
+            float medVar = bfNoise(wp.xz * (0.95 * invS) + vec2(3.1, -2.7));
+            vec3 photoHueVar = clamp(linAlbNear / max(0.04, lumNear), vec3(0.80), vec3(1.22));
+            vec3 turfCol = mix(uBFringeBaseCol, uBFringeTipCol, smoothstep(0.06, 0.94, heightF));
+            turfCol *= mix(vec3(1.0), photoHueVar, 0.28 + 0.18 * nearFade);
+            turfCol *= (0.92 + 0.16 * medVar);
+
+            // Steepness along the overhanging bunker lip wall (0 = flat top grass, 1 = steep wall dipping into bunker sand!)
+            float steepLip = 1.0 - smoothstep(0.38, 0.92, normalW.y);
+            // Crisp fine-grained sand dusting & dry fescue edge feathering along the sand-meeting rim!
+            float sandGrain = bfNoise(wp.xz * 18.0 + vec2(wp.y * 14.0, 0.0));
+            float dustPatch = bfNoise(wp.xz * 2.8 + vec2(wp.y * 2.4, -1.9));
+            float sandMask;
+            if (fStyle > 0.5 && fStyle < 1.5) {
+              // Links Fescue: wispy golden fescue streaks across both top collar & lip face
+              sandMask = clamp((steepLip * 0.65 + smoothstep(0.32, 0.82, dustPatch * 0.65 + heightF * 0.35) * 0.55) * sDust, 0.0, 0.86);
+            } else if (fStyle > 2.5) {
+              // Sandy Coastal: generous windblown creamy sand climbing up the lower lip
+              sandMask = clamp((steepLip * 0.88 + (1.0 - heightF) * 0.35 + dustPatch * 0.28) * sDust, 0.0, 0.92);
+            } else {
+              // Tour Lip / Emerald Collar: clean organic sand dusting hugging steep lip crevices & roots
+              sandMask = clamp((steepLip * 0.78 + (1.0 - heightF) * 0.24) * (0.42 + 0.58 * dustPatch) * sDust, 0.0, 0.84);
+            }
+            vec3 dustySandCol = uBFringeSandCol * (0.90 + 0.20 * sandGrain);
+            turfCol = mix(turfCol, dustySandCol, sandMask);
+
+            // Tactile bunker overhang shadow depth along steep lip rim (responsive to Lip Overhang Shadow slider!)
+            float lipAO = 1.0 - steepLip * lipSh * 0.44;
+            surfaceAlbedo = clamp(turfCol * aoMod * lipAO, vec3(0.01), vec3(1.0));
+
+            // Crisp 1K triplanar Normal Map perturbation matching Rough & Fringe grass fidelity!
+            vec3 nTop = texture2D(uBFringeNormalTex, uvTopNear).rgb * 2.0 - 1.0;
+            vec3 nSide = texture2D(uBFringeNormalTex, uvSideNear).rgb * 2.0 - 1.0;
+            vec3 worldNTop = vec3(nTop.x, 0.0, nTop.y * nSign.y);
+            vec3 worldNSide = mix(
+              vec3(nSide.x * nSign.z, nSide.y, 0.0),
+              vec3(0.0, nSide.y, nSide.x * nSign.x),
+              useXSide
+            );
+            float nStr = (0.34 + bDet * 0.56 + ultraClose * 0.16) * (0.55 + 0.45 * nearFade);
+            vec3 triNorm = (worldNTop * topWeight + worldNSide * sideWeight) * nStr;
+            vec3 nCandBF = normalW + triNorm;
             normalW = length(nCandBF) > 1e-4 ? normalize(nCandBF) : normalW;
           }
         #endif
@@ -2180,22 +2254,34 @@ export function createStylizedBunkerFringeMaterial(
   bunkerFringeMeshes: AbstractMesh[],
   initial: BunkerFringeSettings,
 ): StylizedBunkerFringeRig {
+  const albedoTex = new Texture('/assets/textures/fringe/fringe_albedo.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  const normalTex = new Texture('/assets/textures/fringe/fringe_normal.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  const aoTex = new Texture('/assets/textures/fringe/fringe_ao.jpg', scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+
+  const safeAniso = getSafeAnisoLevel(scene);
+  const allTex = [albedoTex, normalTex, aoTex];
+  for (const t of allTex) {
+    t.wrapU = Texture.WRAP_ADDRESSMODE;
+    t.wrapV = Texture.WRAP_ADDRESSMODE;
+    t.anisotropicFilteringLevel = safeAniso;
+  }
+
   const mat = new PBRMaterial('wallaceStylizedBunkerFringeMat', scene);
   mat.albedoColor = Color3.White();
   mat.metallic = 0.0;
   mat.roughness = Math.max(0.82, initial.roughness);
-  mat.specularIntensity = 0.06;
-  mat.environmentIntensity = 0.22;
+  mat.specularIntensity = 0.04;
+  mat.environmentIntensity = 0.2;
   mat.backFaceCulling = false;
   mat.twoSidedLighting = true;
 
-  const plugin = new StylizedBunkerFringePlugin(mat);
+  const plugin = new StylizedBunkerFringePlugin(mat, albedoTex, normalTex, aoTex);
   assignMaterialAndDisposeOrphans(scene, bunkerFringeMeshes, mat);
 
   const update = (cfg: BunkerFringeSettings) => {
-    Color3.FromHexString(cfg.tipHex).toLinearSpaceToRef(plugin.tipLinear);
-    Color3.FromHexString(cfg.baseHex).toLinearSpaceToRef(plugin.baseLinear);
-    Color3.FromHexString(cfg.sandEdgeHex).toLinearSpaceToRef(plugin.sandEdgeLinear);
+    safeHexToColor3(cfg.tipHex, DEFAULT_BUNKER_FRINGE.tipHex).toLinearSpaceToRef(plugin.tipLinear);
+    safeHexToColor3(cfg.baseHex, DEFAULT_BUNKER_FRINGE.baseHex).toLinearSpaceToRef(plugin.baseLinear);
+    safeHexToColor3(cfg.sandEdgeHex, DEFAULT_BUNKER_FRINGE.sandEdgeHex).toLinearSpaceToRef(plugin.sandEdgeLinear);
     plugin.tuftScaleM = cfg.tuftScaleM;
     plugin.bladeDetail = cfg.bladeDetail;
     plugin.sandDustBlend = cfg.sandDustBlend;
@@ -2210,6 +2296,7 @@ export function createStylizedBunkerFringeMaterial(
     material: mat,
     update,
     dispose: () => {
+      for (const t of allTex) t.dispose();
       mat.dispose();
     },
   };
@@ -2232,6 +2319,10 @@ function applyInnerTeePerimeterBevel(meshes: AbstractMesh[]): void {
     if (wasFrozen) mesh.unfreezeWorldMatrix();
     mesh.computeWorldMatrix(true);
     const wm = mesh.getWorldMatrix();
+    if (Math.abs(wm.determinant()) <= 1e-8) {
+      if (wasFrozen) mesh.freezeWorldMatrix();
+      continue;
+    }
     const invWm = wm.clone().invert();
 
     const vertCount = pos.length / 3;

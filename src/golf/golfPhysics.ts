@@ -500,34 +500,47 @@ export function stepGolfBall(
           const vNormal = n.scale(vn);
           const vTang = state.vel.subtract(vNormal);
 
-          // High-trajectory landings on receptive greens/fringe absorb bounce & stick cleanly!
+          // Receptive PGA approach physics on greens/fringe:
+          // Approach shots stick softly with a slight natural forward hop & controlled release relative to descent angle,
+          // while dialing scroll-wheel backspin checks even tighter and unlocks authentic backward zip-back!
           const isGreenOrFringe = ground.surface === 'green' || ground.surface === 'fringe';
-          const highTrajStick = isGreenOrFringe ? Math.max(0, (steepness - 0.48) / 0.45) : 0;
+          const highTrajStick = isGreenOrFringe ? Math.max(0, (steepness - 0.45) / 0.45) : 0;
           const distFromStartM = Math.hypot(state.pos.x - state.startPos.x, state.pos.z - state.startPos.z);
-          // Approach & pitch shots landing on the green from >= 20m bite & stop much quicker!
-          const approachGreenCheck = ground.surface === 'green' && distFromStartM >= 20;
+          const approachGreenCheck = ground.surface === 'green' && distFromStartM >= 18;
+          const userSpin = Math.max(0, Math.min(1, state.userBackspin01));
           const effectiveRestitution =
-            prof.restitution * (1.0 - highTrajStick * 0.56) * (approachGreenCheck ? 0.68 : 1.0);
+            prof.restitution *
+            (1.0 - highTrajStick * 0.46) *
+            (approachGreenCheck ? 0.68 - userSpin * 0.16 : 1.0);
           const effectiveTangRet =
-            prof.tangentRetention * (1.0 - highTrajStick * 0.48) * (approachGreenCheck ? 0.66 : 1.0);
+            prof.tangentRetention *
+            (1.0 - highTrajStick * 0.38) *
+            (approachGreenCheck ? 0.64 - userSpin * 0.16 : 1.0);
 
-          // Spin-check / bite + authentic PGA zip-back on receptive greens & fairways after 1st bounce!
+          // Cap default spin check against post-retention speed so approaches always keep a slight forward release by default,
+          // and only reverse into backward zip-back when the user actively dials scroll-wheel backspin!
           const tangLen = vTang.length();
           let tangAfter = vTang.scale(effectiveTangRet);
-          if (tangLen > 0.2 && state.spinRadS.length() > 70) {
+          const tangAfterLen = tangAfter.length();
+          if (tangLen > 0.2 && tangAfterLen > 0.05 && state.spinRadS.length() > 70) {
             const rightAxis = Vector3.Cross(n, vTang).normalize();
             const backspinAmt = Math.max(0, -Vector3.Dot(state.spinRadS, rightAxis));
-            const userSpinBoost = state.userBackspin01 > 0 && state.bounceCount <= 1 ? 1 + state.userBackspin01 * 0.95 : 1;
-            const approachSpinBoost = approachGreenCheck ? 1.28 : 1.0;
+            const baseSpinFactor = isGreenOrFringe ? 0.115 + userSpin * 0.26 : 0.12 + userSpin * 0.16;
+            const userSpinBoost =
+              userSpin > 0 && state.bounceCount <= 1 ? 1.0 + userSpin * 1.9 : 1.0;
+            const steepCheckBonus = 1.0 + highTrajStick * (0.35 + userSpin * 0.4);
             const rawImpulse =
-              backspinAmt * BALL_RADIUS_M * (0.16 + highTrajStick * 0.14) * prof.spinBite * userSpinBoost * approachSpinBoost;
+              backspinAmt * BALL_RADIUS_M * baseSpinFactor * prof.spinBite * userSpinBoost * steepCheckBonus;
 
-            // Allow strong user-dialed backspin on greens/fringe/fairway to actually zip backward (screwback)!
             const allowZipBack =
-              state.userBackspin01 > 0.15 &&
+              userSpin > 0.15 &&
               (ground.surface === 'green' || ground.surface === 'fringe' || ground.surface === 'fairway');
-            const maxCheckRatio = allowZipBack ? 1.0 + state.userBackspin01 * 0.42 : isGreenOrFringe ? 0.96 : 0.88;
-            const checkImpulse = Math.min(tangLen * maxCheckRatio, rawImpulse);
+            const maxCheckRatio = allowZipBack
+              ? 1.0 + userSpin * 0.65
+              : isGreenOrFringe
+                ? 0.52 + highTrajStick * 0.16 + userSpin * 0.25
+                : 0.48 + userSpin * 0.3;
+            const checkImpulse = Math.min(tangAfterLen * maxCheckRatio, rawImpulse);
             tangAfter = tangAfter.subtract(vTang.scale(checkImpulse / tangLen));
           }
 
@@ -540,8 +553,8 @@ export function stepGolfBall(
             events.bounced = { surface: ground.surface, speedMs: impactSpeed, pos: state.pos.clone() };
           }
 
-          // Transition cleanly into rolling phase once vertical hop settles (sooner on soft greens/bunkers!)
-          const rollThresh = ground.surface === 'rock' || ground.surface === 'bridge' ? 0.5 : 0.85;
+          // Transition cleanly into rolling phase once vertical hop settles (1 soft receptive hop before gentle roll!)
+          const rollThresh = ground.surface === 'rock' || ground.surface === 'bridge' ? 0.45 : ground.surface === 'green' ? 0.78 : 0.75;
           if (newVn < rollThresh) {
             state.rolling = true;
             state.vel.y = 0;
@@ -593,8 +606,11 @@ export function stepGolfBall(
       state.vel.addInPlace(gSlope.scale(rollingSlopeFactor * h));
 
       // Apply surface rolling resistance opposing velocity
-      // Approach/pitch shots that flew >= 20m into a receptive green settle quicker (putts stay smooth Stimp 11.5!)
-      const approachGreenRollDrag = ground.surface === 'green' && state.carryM >= 20 ? 1.95 : 1.0;
+      // Approach shots stick softly on greens (~2-3m gentle forward release by default); scroll-wheel backspin checks tighter!
+      const approachGreenRollDrag =
+        ground.surface === 'green' && state.carryM >= 18
+          ? 1.75 + Math.max(0, Math.min(1, state.userBackspin01)) * 0.65
+          : 1.0;
       const spd = state.vel.length();
       const fricDecel = prof.rollingFriction * approachGreenRollDrag * GRAVITY * Math.max(0.3, n.y);
       if (spd > 1e-4) {

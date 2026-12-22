@@ -62,19 +62,19 @@ export const SURFACE_PHYSICS: Record<SurfaceType, SurfacePhysicsProfile> = {
   green: {
     label: 'GREEN',
     colorHex: '#4be05c',
-    restitution: 0.2, // Low receptive PGA bounce — sticks cleanly from high trajectories!
-    tangentRetention: 0.64,
+    restitution: 0.18, // Receptive championship green — crisp soft hop that sticks approaches!
+    tangentRetention: 0.56, // Absorbs approach energy cleanly with slight controlled forward release
     rollingFriction: 0.048, // Calm, approachable Championship green speed (Stimp ~9.8) for smoother, easier putting!
-    spinBite: 1.25, // High-spin wedges & lofted irons check & stick realistically
+    spinBite: 1.15, // Authentic tour turf-groove check; scroll-wheel backspin zips back strongly!
     liePowerMult: 1.0,
     lieSpinMult: 1.0,
   },
   bunker: {
     label: 'BUNKER',
     colorHex: '#e8c97b',
-    restitution: 0.05, // Heavy deadened sand thud
-    tangentRetention: 0.22,
-    rollingFriction: 0.96, // Very high sand friction — stops quickly!
+    restitution: 0.1, // Soft sand thud with slight realistic hop
+    tangentRetention: 0.4, // Retains modest forward skid/roll into sand
+    rollingFriction: 0.56, // Natural short sand roll-out down bunker slopes
     spinBite: 0.14,
     liePowerMult: 0.64,
     lieSpinMult: 0.72,

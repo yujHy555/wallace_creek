@@ -31,14 +31,17 @@ const ZONE_TO_INDEX: Record<CourseSeamZoneId, number> = {
 };
 
 const ZONE_BLEND_WIDTH_M: Record<CourseSeamZoneId, number> = {
-  green: 0.36,
-  fringe: 0.44,
-  rough: 0.78,
+  green: 0.34,
+  fringe: 0.46,
+  rough: 0.85,
   bank: 0.78,
-  bunker: 0.62,
-  bunker_fringe: 0.58,
-  tee_outer: 0.52,
+  bunker: 0.68,
+  bunker_fringe: 0.72,
+  tee_outer: 0.50,
 };
+
+const SEAM_ATTR_A = 'courseSeamA'; // vec4: [wGreen, wFringe, wRough, wBank]
+const SEAM_ATTR_B = 'courseSeamB'; // vec4: [wBunker, wBunkerFringe, wTeeOuter, 0]
 
 export interface CourseSeamPaletteHex {
   green: string;
@@ -50,38 +53,59 @@ export interface CourseSeamPaletteHex {
   tee_outer: string;
 }
 
+function safeSeamHex(hex: string, fallback: string): Color3 {
+  const raw = typeof hex === 'string' ? hex.trim() : '';
+  if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
+    try {
+      return Color3.FromHexString(raw);
+    } catch {
+      // fall through
+    }
+  }
+  return Color3.FromHexString(fallback);
+}
+
+/** Integer spatial hash key (zero string allocations!) */
+function packCellKey(ix: number, iz: number): number {
+  return (ix + 32768) * 65536 + (iz + 32768);
+}
+
 /**
- * Load-time spatial seam analyzer (runs once in ~10ms, 0.00ms runtime CPU cost!):
- * Finds every exact boundary where two course materials meet (Bunker <-> Bunker Lip <-> Rough <-> Bank <-> Fringe <-> Green <-> Outer Tee),
- * computes smooth world-space proximity + neighbor zone ID per vertex, and bakes it into VertexBuffer.UV2Kind!
+ * Fast, low-GC load-time spatial seam analyzer (flat Float32Arrays + integer spatial hash):
+ * Finds every exact boundary where two course materials meet
+ * (Bunker <-> Bunker Lip <-> Rough <-> Bank <-> Fringe <-> Green <-> Tee Box),
+ * and bakes smooth per-zone proximity weights into `courseSeamA` (vec4) + `courseSeamB` (vec4).
+ *
+ * Storing orthogonal per-zone weights (instead of an integer zone ID) guarantees linear GPU
+ * interpolation across triangles NEVER sweeps through unrelated material IDs (zero contour stripes!).
  */
 export function bakeCourseMaterialSeamUV2(
   zoneMeshes: Partial<Record<CourseSeamZoneId, AbstractMesh[]>>,
 ): void {
-  interface VertEntry {
-    x: number;
-    y: number;
-    z: number;
-    zoneIdx: number;
-  }
-
   interface MeshWork {
     mesh: AbstractMesh;
     zone: CourseSeamZoneId;
     zoneIdx: number;
-    wPts: Vector3[];
+    count: number;
+    wx: Float32Array;
+    wy: Float32Array;
+    wz: Float32Array;
   }
 
-  const cellSize = 0.35;
-  const grid = new Map<string, VertEntry[]>();
-  const keyOf = (ix: number, iz: number) => `${ix},${iz}`;
+  const cellSize = 0.45;
   const works: MeshWork[] = [];
+  const cellMap = new Map<number, number[]>();
+  const allX: number[] = [];
+  const allY: number[] = [];
+  const allZ: number[] = [];
+  const allZone: number[] = [];
+  const tmp = Vector3.Zero();
 
-  // 1. Gather all world-space vertices across the 7 course zones into a fast 2D spatial hash
   for (const [zoneKey, meshes] of Object.entries(zoneMeshes) as Array<[CourseSeamZoneId, AbstractMesh[]]>) {
     if (!meshes || meshes.length === 0) continue;
     const zoneIdx = ZONE_TO_INDEX[zoneKey];
     for (const mesh of meshes) {
+      if (mesh.isDisposed()) continue;
       const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
       if (!pos || pos.length < 9) continue;
       const wasFrozen = mesh.isWorldMatrixFrozen;
@@ -89,110 +113,133 @@ export function bakeCourseMaterialSeamUV2(
       mesh.computeWorldMatrix(true);
       const wm = mesh.getWorldMatrix();
       const count = pos.length / 3;
-      const wPts: Vector3[] = new Array(count);
+      const wx = new Float32Array(count);
+      const wy = new Float32Array(count);
+      const wz = new Float32Array(count);
+
       for (let i = 0; i < count; i++) {
-        const wp = Vector3.TransformCoordinates(new Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]), wm);
-        wPts[i] = wp;
-        const ix = Math.floor(wp.x / cellSize);
-        const iz = Math.floor(wp.z / cellSize);
-        const k = keyOf(ix, iz);
-        let bucket = grid.get(k);
+        Vector3.TransformCoordinatesFromFloatsToRef(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wm, tmp);
+        wx[i] = tmp.x;
+        wy[i] = tmp.y;
+        wz[i] = tmp.z;
+
+        const gIdx = allX.length;
+        allX.push(tmp.x);
+        allY.push(tmp.y);
+        allZ.push(tmp.z);
+        allZone.push(zoneIdx);
+
+        const k = packCellKey(Math.floor(tmp.x / cellSize), Math.floor(tmp.z / cellSize));
+        let bucket = cellMap.get(k);
         if (!bucket) {
           bucket = [];
-          grid.set(k, bucket);
+          cellMap.set(k, bucket);
         }
-        bucket.push({ x: wp.x, y: wp.y, z: wp.z, zoneIdx });
+        bucket.push(gIdx);
       }
+
       if (wasFrozen) mesh.freezeWorldMatrix();
-      works.push({ mesh, zone: zoneKey, zoneIdx, wPts });
+      works.push({ mesh, zone: zoneKey, zoneIdx, count, wx, wy, wz });
     }
   }
 
   if (works.length < 2) return;
 
-  // 2. Identify exact cross-material seam boundary vertices (touching a DIFFERENT material within 0.24m!)
-  interface SeamPoint {
-    x: number;
-    y: number;
-    z: number;
-    ownZone: number;
-    neighborZone: number;
-  }
+  // 2. Identify exact cross-material seam boundary vertices (touching a DIFFERENT material within 0.28m)
+  const seamCellSize = 0.75;
+  const seamMap = new Map<number, number[]>();
+  const seamX: number[] = [];
+  const seamY: number[] = [];
+  const seamZ: number[] = [];
+  const seamOwn: number[] = [];
+  const seamNbr: number[] = [];
+  const touchDistSq = 0.28 * 0.28;
 
-  const seamCellSize = 0.65;
-  const seamGrid = new Map<string, SeamPoint[]>();
-  const touchDistSq = 0.24 * 0.24;
-
-  for (const work of works) {
-    for (let i = 0; i < work.wPts.length; i++) {
-      const p = work.wPts[i];
-      const cx = Math.floor(p.x / cellSize);
-      const cz = Math.floor(p.z / cellSize);
+  for (let wi = 0; wi < works.length; wi++) {
+    const work = works[wi];
+    const { wx, wy, wz, count, zoneIdx } = work;
+    for (let i = 0; i < count; i++) {
+      const px = wx[i];
+      const py = wy[i];
+      const pz = wz[i];
+      const cx = Math.floor(px / cellSize);
+      const cz = Math.floor(pz / cellSize);
       let bestDistSq = touchDistSq;
       let bestNeighbor = 0;
 
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
-          const bucket = grid.get(keyOf(cx + dx, cz + dz));
+          const bucket = cellMap.get(packCellKey(cx + dx, cz + dz));
           if (!bucket) continue;
           for (let j = 0; j < bucket.length; j++) {
-            const other = bucket[j];
-            if (other.zoneIdx === work.zoneIdx) continue;
-            const ddx = p.x - other.x;
-            const ddy = p.y - other.y;
-            const ddz = p.z - other.z;
+            const gIdx = bucket[j];
+            if (allZone[gIdx] === zoneIdx) continue;
+            const ddx = px - allX[gIdx];
+            const ddy = py - allY[gIdx];
+            const ddz = pz - allZ[gIdx];
             const dSq = ddx * ddx + ddy * ddy + ddz * ddz;
             if (dSq < bestDistSq) {
               bestDistSq = dSq;
-              bestNeighbor = other.zoneIdx;
+              bestNeighbor = allZone[gIdx];
             }
           }
         }
       }
 
       if (bestNeighbor > 0) {
-        const sx = Math.floor(p.x / seamCellSize);
-        const sz = Math.floor(p.z / seamCellSize);
-        const sk = keyOf(sx, sz);
-        let sb = seamGrid.get(sk);
+        const sIdx = seamX.length;
+        seamX.push(px);
+        seamY.push(py);
+        seamZ.push(pz);
+        seamOwn.push(zoneIdx);
+        seamNbr.push(bestNeighbor);
+
+        const sk = packCellKey(Math.floor(px / seamCellSize), Math.floor(pz / seamCellSize));
+        let sb = seamMap.get(sk);
         if (!sb) {
           sb = [];
-          seamGrid.set(sk, sb);
+          seamMap.set(sk, sb);
         }
-        sb.push({ x: p.x, y: p.y, z: p.z, ownZone: work.zoneIdx, neighborZone: bestNeighbor });
+        sb.push(sIdx);
       }
     }
   }
 
-  // 3. Bake smooth seam proximity [0..1] + neighborZoneId [1..7] into UV2 for every course vertex!
-  for (const work of works) {
+  cellMap.clear();
+
+  // 3. Bake smooth orthogonal per-zone weights into `courseSeamA` (vec4) + `courseSeamB` (vec4)
+  for (let wi = 0; wi < works.length; wi++) {
+    const work = works[wi];
     const blendW = ZONE_BLEND_WIDTH_M[work.zone];
     const maxDistSq = blendW * blendW;
     const cellSearch = Math.ceil(blendW / seamCellSize);
-    const uv2 = new Float32Array(work.wPts.length * 2);
+    const { wx, wy, wz, count, zoneIdx } = work;
+    const seamA = new Float32Array(count * 4);
+    const seamB = new Float32Array(count * 4);
 
-    for (let i = 0; i < work.wPts.length; i++) {
-      const p = work.wPts[i];
-      const sx = Math.floor(p.x / seamCellSize);
-      const sz = Math.floor(p.z / seamCellSize);
+    for (let i = 0; i < count; i++) {
+      const px = wx[i];
+      const py = wy[i];
+      const pz = wz[i];
+      const sx = Math.floor(px / seamCellSize);
+      const sz = Math.floor(pz / seamCellSize);
       let bestDistSq = maxDistSq;
       let bestNeighbor = 0;
 
       for (let dz = -cellSearch; dz <= cellSearch; dz++) {
         for (let dx = -cellSearch; dx <= cellSearch; dx++) {
-          const sb = seamGrid.get(keyOf(sx + dx, sz + dz));
+          const sb = seamMap.get(packCellKey(sx + dx, sz + dz));
           if (!sb) continue;
           for (let j = 0; j < sb.length; j++) {
-            const sp = sb[j];
-            // Only query seam points that belong to this zone (so neighborZone is the exact adjacent surface!)
-            if (sp.ownZone !== work.zoneIdx) continue;
-            const ddx = p.x - sp.x;
-            const ddy = p.y - sp.y;
-            const ddz = p.z - sp.z;
+            const sIdx = sb[j];
+            if (seamOwn[sIdx] !== zoneIdx) continue;
+            const ddx = px - seamX[sIdx];
+            const ddy = py - seamY[sIdx];
+            const ddz = pz - seamZ[sIdx];
             const dSq = ddx * ddx + ddy * ddy + ddz * ddz;
             if (dSq < bestDistSq) {
               bestDistSq = dSq;
-              bestNeighbor = sp.neighborZone;
+              bestNeighbor = seamNbr[sIdx];
             }
           }
         }
@@ -201,34 +248,40 @@ export function bakeCourseMaterialSeamUV2(
       if (bestNeighbor > 0) {
         const dist = Math.sqrt(bestDistSq);
         const prox = Math.max(0, Math.min(1, 1.0 - dist / blendW));
-        uv2[i * 2] = prox;
-        uv2[i * 2 + 1] = bestNeighbor;
-      } else {
-        uv2[i * 2] = 0;
-        uv2[i * 2 + 1] = 0;
+        const base = i * 4;
+        if (bestNeighbor <= 4) {
+          seamA[base + (bestNeighbor - 1)] = prox;
+        } else if (bestNeighbor <= 7) {
+          seamB[base + (bestNeighbor - 5)] = prox;
+        }
       }
     }
 
     if (work.mesh instanceof Mesh) {
       work.mesh.makeGeometryUnique();
+      const engine = work.mesh.getScene().getEngine();
+      work.mesh.setVerticesBuffer(new VertexBuffer(engine, seamA, SEAM_ATTR_A, false, false, 4));
+      work.mesh.setVerticesBuffer(new VertexBuffer(engine, seamB, SEAM_ATTR_B, false, false, 4));
+    } else {
+      work.mesh.setVerticesData(SEAM_ATTR_A, seamA, false);
+      work.mesh.setVerticesData(SEAM_ATTR_B, seamB, false);
     }
-    work.mesh.setVerticesData(VertexBuffer.UV2Kind, uv2, false);
   }
 }
 
 /**
  * Reusable GPU PBR MaterialPlugin (priority 212 — runs right AFTER each surface's primary shader!)
- * Creates silky, organic, noise-feathered transitions wherever ANY two course materials meet!
- * Both sides blend symmetrically toward their exact midpoint right at the shared seam -> ZERO harsh polygon lines!
+ * Creates silky, organic, noise-feathered transitions wherever ANY two course materials meet,
+ * using orthogonal per-zone weights so interpolation NEVER creates false contour stripes!
  */
 class CourseSeamBlendPlugin extends MaterialPluginBase {
   public colGreen = new Color3(0.18, 0.56, 0.08);
   public colFringe = new Color3(0.11, 0.34, 0.04);
-  public colRough = new Color3(0.22, 0.44, 0.02);
+  public colRough = new Color3(0.32, 0.52, 0.10);
   public colBank = new Color3(0.38, 0.16, 0.05);
-  public colBunker = new Color3(0.84, 0.68, 0.44);
-  public colBunkerFringe = new Color3(0.16, 0.36, 0.02);
-  public colTeeOuter = new Color3(0.16, 0.52, 0.08);
+  public colBunker = new Color3(0.88, 0.78, 0.58);
+  public colBunkerFringe = new Color3(0.28, 0.48, 0.09);
+  public colTeeOuter = new Color3(0.36, 0.54, 0.08);
 
   constructor(material: PBRMaterial) {
     super(material, 'CourseSeamBlend', 212, { COURSE_SEAM_BLEND: true }, true, true);
@@ -245,6 +298,10 @@ class CourseSeamBlendPlugin extends MaterialPluginBase {
 
   public override prepareDefines(defines: MaterialDefines): void {
     defines['COURSE_SEAM_BLEND'] = true;
+  }
+
+  public override getAttributes(attributes: string[]): void {
+    attributes.push(SEAM_ATTR_A, SEAM_ATTR_B);
   }
 
   public override getUniforms() {
@@ -287,12 +344,16 @@ class CourseSeamBlendPlugin extends MaterialPluginBase {
       return {
         CUSTOM_VERTEX_DEFINITIONS: `
           #ifdef COURSE_SEAM_BLEND
-            varying vec2 vCourseSeam;
+            attribute vec4 courseSeamA;
+            attribute vec4 courseSeamB;
+            varying vec4 vCourseSeamA;
+            varying vec4 vCourseSeamB;
           #endif
         `,
         CUSTOM_VERTEX_MAIN_END: `
           #ifdef COURSE_SEAM_BLEND
-            vCourseSeam = uv2Updated;
+            vCourseSeamA = courseSeamA;
+            vCourseSeamB = courseSeamB;
           #endif
         `,
       };
@@ -302,7 +363,8 @@ class CourseSeamBlendPlugin extends MaterialPluginBase {
     return {
       CUSTOM_FRAGMENT_DEFINITIONS: `
         #ifdef COURSE_SEAM_BLEND
-          varying vec2 vCourseSeam;
+          varying vec4 vCourseSeamA;
+          varying vec4 vCourseSeamB;
 
           float sbHash(vec2 p) {
             p = fract(p * vec2(143.7, 371.9));
@@ -325,36 +387,37 @@ class CourseSeamBlendPlugin extends MaterialPluginBase {
       CUSTOM_FRAGMENT_BEFORE_LIGHTS: `
         #ifdef COURSE_SEAM_BLEND
           {
-            float sProx = vCourseSeam.x;
-            float nId = vCourseSeam.y;
-            if (sProx > 0.008 && nId > 0.5) {
+            float totalW =
+              vCourseSeamA.x + vCourseSeamA.y + vCourseSeamA.z + vCourseSeamA.w +
+              vCourseSeamB.x + vCourseSeamB.y + vCourseSeamB.z;
+            if (totalW > 0.008) {
+              float sProx = clamp(totalW, 0.0, 1.0);
+              vec3 nCol = (
+                uSeamCol1 * vCourseSeamA.x +
+                uSeamCol2 * vCourseSeamA.y +
+                uSeamCol3 * vCourseSeamA.z +
+                uSeamCol4 * vCourseSeamA.w +
+                uSeamCol5 * vCourseSeamB.x +
+                uSeamCol6 * vCourseSeamB.y +
+                uSeamCol7 * vCourseSeamB.z
+              ) / totalW;
+
               vec2 wp = vPositionW.xz;
-              // Crisp multi-octave organic edge feathering (grass blades, sand grains & soil clods — NEVER a straight CG line!)
-              float nMacro = sbNoise(wp * 4.8);
-              float nFine = sbNoise(wp * 18.5 + vec2(5.2, -3.7));
-              float nMicro = sbNoise(wp * 46.0);
-              float organicNoise = nMacro * 0.45 + nFine * 0.37 + nMicro * 0.18;
+              // Crisp multi-octave organic edge feathering (grass blades, sand grains & soil clods)
+              float nMacro = sbNoise(wp * 4.2);
+              float nFine = sbNoise(wp * 16.5 + vec2(5.2, -3.7));
+              float nMicro = sbNoise(wp * 42.0);
+              float organicNoise = nMacro * 0.44 + nFine * 0.36 + nMicro * 0.20;
 
-              // Shape symmetric fade so right at sProx=1.0 both materials meet seamlessly at their exact 50/50 midpoint!
+              // Silky symmetric 50/50 edge melt at sProx = 1.0 with zero false bands!
               float warped = clamp(sProx + (organicNoise - 0.5) * 0.52 * sProx, 0.0, 1.0);
-              float blendW = smoothstep(0.10, 1.0, warped) * 0.52;
+              float blendW = smoothstep(0.10, 0.98, warped) * 0.52;
 
-              // Pick live linear color of the exact neighboring material!
-              vec3 nCol = uSeamCol3;
-              if (nId < 1.5) nCol = uSeamCol1;
-              else if (nId < 2.5) nCol = uSeamCol2;
-              else if (nId < 3.5) nCol = uSeamCol3;
-              else if (nId < 4.5) nCol = uSeamCol4;
-              else if (nId < 5.5) nCol = uSeamCol5;
-              else if (nId < 6.5) nCol = uSeamCol6;
-              else nCol = uSeamCol7;
-
-              // Give the feathered neighbor fringe subtle crisp grain so it looks genuinely textured!
-              vec3 texturedNeighbor = nCol * (0.86 + 0.28 * (nFine * 0.65 + nMicro * 0.35));
+              vec3 texturedNeighbor = nCol * (0.90 + 0.20 * (nFine * 0.62 + nMicro * 0.38));
               surfaceAlbedo = mix(surfaceAlbedo, texturedNeighbor, blendW);
 
-              // Subtle grounded turf/earth contact AO kiss along the transition crest
-              float crestAO = 1.0 - smoothstep(0.35, 0.95, sProx) * (1.0 - nFine) * 0.08;
+              // Subtle grounded turf/sand contact crease along the seam
+              float crestAO = 1.0 - smoothstep(0.45, 0.96, sProx) * (1.0 - nFine) * 0.03;
               surfaceAlbedo = clamp(surfaceAlbedo * crestAO, vec3(0.01), vec3(1.0));
             }
           }
@@ -376,13 +439,13 @@ export function createCourseSeamBlendController(
   let currentPalette = { ...initialPalette };
 
   const applyPaletteToPlugin = (p: CourseSeamBlendPlugin, pal: CourseSeamPaletteHex) => {
-    Color3.FromHexString(pal.green).toLinearSpaceToRef(p.colGreen);
-    Color3.FromHexString(pal.fringe).toLinearSpaceToRef(p.colFringe);
-    Color3.FromHexString(pal.rough).toLinearSpaceToRef(p.colRough);
-    Color3.FromHexString(pal.bank).toLinearSpaceToRef(p.colBank);
-    Color3.FromHexString(pal.bunker).toLinearSpaceToRef(p.colBunker);
-    Color3.FromHexString(pal.bunker_fringe).toLinearSpaceToRef(p.colBunkerFringe);
-    Color3.FromHexString(pal.tee_outer).toLinearSpaceToRef(p.colTeeOuter);
+    safeSeamHex(pal.green, '#74b228').toLinearSpaceToRef(p.colGreen);
+    safeSeamHex(pal.fringe, '#6eb826').toLinearSpaceToRef(p.colFringe);
+    safeSeamHex(pal.rough, '#95c05c').toLinearSpaceToRef(p.colRough);
+    safeSeamHex(pal.bank, '#b8743c').toLinearSpaceToRef(p.colBank);
+    safeSeamHex(pal.bunker, '#efe0c2').toLinearSpaceToRef(p.colBunker);
+    safeSeamHex(pal.bunker_fringe, '#93be54').toLinearSpaceToRef(p.colBunkerFringe);
+    safeSeamHex(pal.tee_outer, '#9bbc4a').toLinearSpaceToRef(p.colTeeOuter);
   };
 
   return {

@@ -192,14 +192,19 @@ export class SceneMaterialInspector {
     if (!firstValid) return;
 
     if (!this.highlightLayer) {
-      const hl = new HighlightLayer('wallaceDevSelectHighlight', firstValid.getScene(), {
-        mainTextureRatio: 0.5,
-        blurHorizontalSize: 1.0,
-        blurVerticalSize: 1.0,
-      });
-      hl.innerGlow = false;
-      hl.outerGlow = true;
-      this.highlightLayer = hl;
+      try {
+        const hl = new HighlightLayer('wallaceDevSelectHighlight', firstValid.getScene(), {
+          mainTextureRatio: 0.5,
+          blurHorizontalSize: 1.0,
+          blurVerticalSize: 1.0,
+        });
+        hl.innerGlow = false;
+        hl.outerGlow = true;
+        this.highlightLayer = hl;
+      } catch {
+        this.highlightLayer = null;
+        return;
+      }
     }
 
     const outlineCol = Color3.FromHexString('#ffe14d');

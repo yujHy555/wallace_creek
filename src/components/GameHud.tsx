@@ -352,7 +352,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     {
       id: 'flyover',
       label: 'FLYOVER',
-      title: phase === 'flyover' ? 'Stop Flythrough' : 'Hole Flythrough',
+      title: phase === 'flyover' ? 'Stop Flythrough' : 'Hole Flythrough: Tee → Green → 360° Orbit',
       activeClass: phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : undefined,
       icon: <Plane className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
@@ -985,7 +985,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                             className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
                               phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
                             }`}
-                            title={phase === 'flyover' ? 'Cancel Flythrough (V)' : 'Hole Flythrough (V)'}
+                            title={
+                              phase === 'flyover'
+                                ? 'Cancel Flythrough (V)'
+                                : 'Hole Flythrough: Tee → Green → 360° Orbit (V)'
+                            }
                           >
                             <Plane className={topIconCls} strokeWidth={2.35} />
                           </button>

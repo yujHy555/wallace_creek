@@ -570,28 +570,40 @@ class GolfAudioManager {
       // Natural ocean wave interval (6.5s – 11.5s) with organic surge, cresting foam & receding wash!
       const delayMs = 6500 + Math.random() * 5000;
       this.waveTimer = window.setTimeout(() => {
-        if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
-          this.playDistantSeaWave(this.ctx, this.ambientMasterGain);
+        try {
+          if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+            this.playDistantSeaWave(this.ctx, this.ambientMasterGain);
+          }
+        } catch {
+          // ignore transient OS audio device switch errors
         }
-        scheduleSeaWave();
+        if (this.ambientStarted) scheduleSeaWave();
       }, delayMs);
     };
     // Trigger first gentle distant wave soon after audio unlocks
     this.waveTimer = window.setTimeout(() => {
-      if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
-        this.playDistantSeaWave(this.ctx, this.ambientMasterGain);
+      try {
+        if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+          this.playDistantSeaWave(this.ctx, this.ambientMasterGain);
+        }
+      } catch {
+        // ignore transient OS audio device switch errors
       }
-      scheduleSeaWave();
+      if (this.ambientStarted) scheduleSeaWave();
     }, 1800);
 
     // 4. Organic Woodland Songbirds (varied natural chirps & melodic trills every 2.2 – 5.8s)
     const scheduleBird = () => {
       const delayMs = 2100 + Math.random() * 3800;
       this.birdTimer = window.setTimeout(() => {
-        if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
-          this.playWoodlandBird(this.ctx, this.ambientMasterGain);
+        try {
+          if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+            this.playWoodlandBird(this.ctx, this.ambientMasterGain);
+          }
+        } catch {
+          // ignore transient OS audio device switch errors
         }
-        scheduleBird();
+        if (this.ambientStarted) scheduleBird();
       }, delayMs);
     };
     scheduleBird();
@@ -600,17 +612,25 @@ class GolfAudioManager {
     const scheduleSeagull = () => {
       const delayMs = 12000 + Math.random() * 14000;
       this.seagullTimer = window.setTimeout(() => {
-        if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
-          this.playCoastalSeagull(this.ctx, this.ambientMasterGain);
+        try {
+          if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+            this.playCoastalSeagull(this.ctx, this.ambientMasterGain);
+          }
+        } catch {
+          // ignore transient OS audio device switch errors
         }
-        scheduleSeagull();
+        if (this.ambientStarted) scheduleSeagull();
       }, delayMs);
     };
     this.seagullTimer = window.setTimeout(() => {
-      if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
-        this.playCoastalSeagull(this.ctx, this.ambientMasterGain);
+      try {
+        if (!this._muted && this.ctx && this.ctx.state === 'running' && this.ambientMasterGain) {
+          this.playCoastalSeagull(this.ctx, this.ambientMasterGain);
+        }
+      } catch {
+        // ignore transient OS audio device switch errors
       }
-      scheduleSeagull();
+      if (this.ambientStarted) scheduleSeagull();
     }, 5200);
   }
 

@@ -1620,22 +1620,6 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 
                     <label className="block">
                       <div className="flex justify-between mb-0.5">
-                        <span>Wind Breeze Wave</span>
-                        <span>{Math.round(roughGrass.windSwayStrength * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        value={roughGrass.windSwayStrength}
-                        onChange={(e) => onUpdateRoughGrass({ windSwayStrength: Number(e.target.value) })}
-                        className="w-full accent-lime-400 cursor-pointer"
-                      />
-                    </label>
-
-                    <label className="block">
-                      <div className="flex justify-between mb-0.5">
                         <span>Meadow Patch Variation</span>
                         <span>{Math.round(roughGrass.patchVariation * 100)}%</span>
                       </div>

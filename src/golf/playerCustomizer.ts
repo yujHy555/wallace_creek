@@ -255,14 +255,26 @@ export function createPlayerCustomizer(
   brim.rotation.x = 0.12; // Classic sporty downward brow tilt!
   registerCapMesh(brim, brimMat);
 
+  const safeHex = (hex: string, fb: string): Color3 => {
+    const raw = typeof hex === 'string' ? hex.trim() : '';
+    if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
+      try {
+        return Color3.FromHexString(raw);
+      } catch {
+        // fall through
+      }
+    }
+    return Color3.FromHexString(fb);
+  };
+
   const update = (cfg: PlayerAppearanceSettings) => {
     const bright = cfg.brightness ?? 1.28;
     capRoot.setEnabled(cfg.hatEnabled && Boolean(headBoneNode));
     capRoot.position.set(0, cfg.hatOffsetY, cfg.hatOffsetZ);
     capRoot.scaling.setAll(cfg.hatScale);
 
-    const crownCol = Color3.FromHexString(cfg.hatColorHex);
-    const brimCol = Color3.FromHexString(cfg.hatBrimHex);
+    const crownCol = safeHex(cfg.hatColorHex, DEFAULT_PLAYER_APPEARANCE.hatColorHex);
+    const brimCol = safeHex(cfg.hatBrimHex, DEFAULT_PLAYER_APPEARANCE.hatBrimHex);
     crownMat.albedoColor = crownCol;
     brimMat.albedoColor = brimCol;
     crownMat.roughness = cfg.hatRoughness;
@@ -283,10 +295,10 @@ export function createPlayerCustomizer(
     }
 
     for (const p of outfitPlugins) {
-      Color3.FromHexString(cfg.shirtHex).toLinearSpaceToRef(p.shirtLinear);
-      Color3.FromHexString(cfg.pantsHex).toLinearSpaceToRef(p.pantsLinear);
-      Color3.FromHexString(cfg.shoesHex).toLinearSpaceToRef(p.shoesLinear);
-      Color3.FromHexString(cfg.hairHex).toLinearSpaceToRef(p.hairLinear);
+      safeHex(cfg.shirtHex, DEFAULT_PLAYER_APPEARANCE.shirtHex).toLinearSpaceToRef(p.shirtLinear);
+      safeHex(cfg.pantsHex, DEFAULT_PLAYER_APPEARANCE.pantsHex).toLinearSpaceToRef(p.pantsLinear);
+      safeHex(cfg.shoesHex, DEFAULT_PLAYER_APPEARANCE.shoesHex).toLinearSpaceToRef(p.shoesLinear);
+      safeHex(cfg.hairHex, DEFAULT_PLAYER_APPEARANCE.hairHex).toLinearSpaceToRef(p.hairLinear);
       p.brightness = bright;
     }
   };
