@@ -285,8 +285,9 @@ export function createAnimatedFlagstick(
         flagPivot.rotation.y = Math.atan2(-wz, wx) + gentleWander;
       }
 
-      // Silky smooth flagstick lift when putting close to the cup
-      currentLift += (targetLift - currentLift) * 0.12;
+      // Snappy pull-out when a putt heads into the cup, smooth calm re-insertion right back into the hole!
+      const liftLerp = targetLift > currentLift ? 0.24 : 0.14;
+      currentLift += (targetLift - currentLift) * liftLerp;
       stickPivot.position.y = currentLift;
     },
     dispose: () => {

@@ -197,6 +197,7 @@ export function createDistantBirdFlocks(
   mesh.isPickable = false;
   mesh.receiveShadows = false;
   mesh.alwaysSelectAsActiveMesh = true;
+  mesh.doNotSyncBoundingInfo = true;
 
   // Center the distant flocks out past the island green over the open sea bay & distant peaks
   const toPin = new Vector3(pinPos.x - teePos.x, 0, pinPos.z - teePos.z);
@@ -267,6 +268,7 @@ export function createDistantBirdFlocks(
   const scratchMat = new Matrix();
 
   let elapsed = 0;
+  let bufferBound = false;
 
   const update = (dt: number, cameraPos: Vector3) => {
     elapsed += dt;
@@ -330,7 +332,14 @@ export function createDistantBirdFlocks(
       scratchMat.copyToArray(matrices, i * 16);
     }
 
-    mesh.thinInstanceSetBuffer('matrix', matrices, 16, false);
+    if (!bufferBound) {
+      // Allocate the GPU matrix VertexBuffer ONCE — never destroy/recreate buffers per frame!
+      mesh.thinInstanceSetBuffer('matrix', matrices, 16, false);
+      bufferBound = true;
+    } else {
+      // In-place GPU buffer sub-data update (zero gl.deleteBuffer/gl.createBuffer/VAO churn!)
+      mesh.thinInstanceBufferUpdated('matrix');
+    }
   };
 
   // Seed initial matrices immediately so frame 0 renders cleanly

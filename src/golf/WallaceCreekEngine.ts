@@ -133,6 +133,8 @@ export type CameraMode = 'address' | 'scout' | 'putting' | 'green_inspect' | 'gr
 
 export type ShotCurveMode = 'straight' | 'draw' | 'fade';
 
+export type SwingStyleMode = 'classic' | 'flow';
+
 export type HdriPresetId = 'morning' | 'puresky_2k' | 'golden' | 'sunset' | 'anime_sky';
 
 export interface LightingSettings {
@@ -307,20 +309,47 @@ export interface CameraSettings {
   pullbackUpM: number;
   /** Pullback camera button: seconds to stay pulled back before returning (0.5 .. 8.0, default 3.0) */
   pullbackHoldSec: number;
+  /** Mobile Shot/Address camera distance behind ball in metres (5.0 .. 18.0) */
+  mobileShotBackDist: number;
+  /** Mobile Shot/Address camera height above ball in metres (1.0 .. 8.0) */
+  mobileShotHeightM: number;
+  /** Mobile Shot/Address camera horizontal side offset in metres (-3.5 .. 3.5) */
+  mobileShotSideOffsetM: number;
+  /** Mobile Shot/Address look-target Y offset (-8.0 .. 4.0) */
+  mobileShotTargetY: number;
+  /** Mobile Putting camera distance behind ball in metres (1.5 .. 9.0) */
+  mobilePuttBackDist: number;
+  /** Mobile Putting camera height above ball in metres (0.4 .. 4.5) */
+  mobilePuttHeightM: number;
+  /** Mobile Putting look-target Y offset (-4.0 .. 2.0) */
+  mobilePuttTargetY: number;
+  /** Mobile camera vertical FOV in degrees (34 .. 72) */
+  mobileFovDeg: number;
+  /** Dev Zone helper: preview Mobile Camera profile live even while testing on Desktop! */
+  previewMobileCamOnDesktop: boolean;
 }
 
 export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
-  shotBackDist: 9.6,
-  shotHeightM: 3.2,
-  shotSideOffsetM: 0.35,
+  shotBackDist: 6.8,
+  shotHeightM: 2.2,
+  shotSideOffsetM: 0.55,
   shotTargetY: -2.7,
   puttBackDist: 4.8,
-  puttHeightM: 0.6,
+  puttHeightM: 1.1,
   puttTargetY: -0.35,
-  fovDeg: 45,
+  fovDeg: 50,
   pullbackBackM: 5.0,
   pullbackUpM: 2.0,
   pullbackHoldSec: 3.0,
+  mobileShotBackDist: 10.2,
+  mobileShotHeightM: 1.65,
+  mobileShotSideOffsetM: 0.45,
+  mobileShotTargetY: -3.0,
+  mobilePuttBackDist: 5.3,
+  mobilePuttHeightM: 0.75,
+  mobilePuttTargetY: -0.6,
+  mobileFovDeg: 52,
+  previewMobileCamOnDesktop: false,
 };
 
 export interface PostProcessSettings {
@@ -397,6 +426,8 @@ export interface GameHudSnapshot {
   clubIndex: number;
   club: GolfClub;
   shotShape: ShotShapeMode;
+  /** Swing style: 'classic' (live backswing during meter) vs 'flow' (all 3 clicks first, then fluid proportional swing!) */
+  swingStyle: SwingStyleMode;
   /** Optional Draw / Fade shot shaping mode ('straight' = zero intentional curve!) */
   shotCurveMode: ShotCurveMode;
   /** True while the 1-Click Curve Strength Bar is actively sweeping waiting for click to lock */
@@ -507,12 +538,27 @@ interface OccludableProp {
   maxZ: number;
 }
 
+export interface GraphicsHealthEvent {
+  type: 'context_lost' | 'context_restored' | 'fatal';
+  message: string;
+}
+
+const DRAW_BASE_COL = Color3.FromHexString('#1de9a6');
+const DRAW_RIM_COL = Color3.FromHexString('#eafff7');
+const FADE_BASE_COL = Color3.FromHexString('#ff9430');
+const FADE_RIM_COL = Color3.FromHexString('#fff5d6');
+const MIDDAY_MIST_COL = Color3.FromHexString('#c2d8ea');
+const MORNING_MIST_COL = Color3.FromHexString('#c9dae8');
+const GOLDEN_MIST_COL = Color3.FromHexString('#e8c49c');
+const SUNSET_MIST_COL = Color3.FromHexString('#d8a08c');
+
 export class WallaceCreekEngine {
   private canvas: HTMLCanvasElement;
   private engine: Engine;
   private scene: Scene;
   private camera: FreeCamera;
   private onHudUpdate: (snap: GameHudSnapshot) => void;
+  private onGraphicsHealth?: (evt: GraphicsHealthEvent) => void;
   private readonly isMobile: boolean;
 
   // Lighting & post-processing
@@ -645,6 +691,13 @@ export class WallaceCreekEngine {
   private strokeNumber = 1;
   private clubIndex = 10; // Pitching Wedge default
   private shotShape: ShotShapeMode = 'standard';
+  private swingStyle: SwingStyleMode = 'classic';
+  private flowSwingStage: 'none' | 'backswing' | 'pause' | 'downswing' = 'none';
+  private flowStageElapsed = 0;
+  private flowBackswingPeakSec = MIXAMO_T_BACKSWING_MAX;
+  private flowBackswingDurSec = 0.48;
+  private flowDownswingDurSec = 0.24;
+  private flowUseShortArc = false;
   private shotCurveMode: ShotCurveMode = 'straight';
   private shotCurveSelecting = false;
   private shotCurveSweep01 = 0;
@@ -677,6 +730,7 @@ export class WallaceCreekEngine {
   private settleTimer = 0;
   private banner: ShotResultBanner | null = null;
   private bannerTimer = 0;
+  private flagPullHoldSec = 0;
 
   // Predicted shot landing (for minimap + aiming ring)
   private predictedLandingPos = Vector3.Zero();
@@ -688,7 +742,7 @@ export class WallaceCreekEngine {
 
   // Camera state
   private cameraMode: CameraMode = 'address';
-  private pullbackTimerSec = 0;
+  private pullbackActive = false;
   private camPosCurrent = new Vector3(0, 6, 8);
   private camTargetCurrent = new Vector3(0, 0, -40);
   private flightCamDirXZ = new Vector3(0, 0, -1);
@@ -697,6 +751,7 @@ export class WallaceCreekEngine {
   private camYawUserOffset = 0;
   private ballGridVisible = true;
   private isDragging = false;
+  private isTouchDrag = false;
   private activePointerId: number | null = null;
   private dragLastX = 0;
   private dragLastY = 0;
@@ -708,13 +763,27 @@ export class WallaceCreekEngine {
   private lastHudPushMs = 0;
   private smoothedFps = 60;
   private scratchRay = new Ray(Vector3.Zero(), new Vector3(0, -1, 0), 140);
+  private cachedAutoFogColor = Color3.FromHexString('#c2d8ea');
+  private bootTimerId: number | null = null;
+  private hdriLoadToken = 0;
+  private hdriAbortController: AbortController | null = null;
+  private hdriTimeoutId: number | null = null;
+  private pageHidden = false;
+  private contextLost = false;
+  private consecutiveRenderErrors = 0;
+  private renderHalted = false;
   private disposed = false;
 
-  constructor(canvas: HTMLCanvasElement, onHudUpdate: (snap: GameHudSnapshot) => void) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    onHudUpdate: (snap: GameHudSnapshot) => void,
+    onGraphicsHealth?: (evt: GraphicsHealthEvent) => void,
+  ) {
     // Use fast self-hosted Meshopt WASM decoder (25KB local, zero CDN latency) for compressed course GLBs!
     MeshoptCompression.Configuration.decoder.url = '/assets/decoders/meshopt_decoder.js';
     this.canvas = canvas;
     this.onHudUpdate = onHudUpdate;
+    this.onGraphicsHealth = onGraphicsHealth;
     this.isMobile =
       (typeof window !== 'undefined' &&
         (window.matchMedia?.('(pointer: coarse)').matches ||
@@ -726,9 +795,10 @@ export class WallaceCreekEngine {
       stencil: true,
       antialias: !this.isMobile,
       powerPreference: 'high-performance',
+      doNotHandleContextLost: false,
     });
-    // Smart adaptive DPR: ultra-snappy 1.0x on mobile & high-res desktop for max FPS everywhere!
-    const dprCap = this.isMobile ? 1.0 : window.innerWidth > 1600 ? 1.0 : 1.25;
+    // Smart adaptive DPR: crisp 1.0x on mobile & >=1440px desktop prevents GPU VRAM/fillrate spikes!
+    const dprCap = this.isMobile ? 1.0 : window.innerWidth >= 1440 ? 1.0 : 1.15;
     this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, dprCap));
 
     this.scene = new Scene(this.engine);
@@ -804,21 +874,92 @@ export class WallaceCreekEngine {
 
     this.bindInputEvents();
 
+    this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    this.canvas.addEventListener('webglcontextlost', this.handleWebglContextLost);
+    this.canvas.addEventListener('webglcontextrestored', this.handleWebglContextRestored);
+
     this.engine.runRenderLoop(() => {
-      if (this.disposed) return;
-      const dt = Math.min(0.05, this.engine.getDeltaTime() / 1000);
-      this.tick(dt);
-      this.scene.render();
+      if (this.disposed || this.pageHidden || this.contextLost || this.renderHalted) return;
+      try {
+        const dt = Math.min(0.05, this.engine.getDeltaTime() / 1000);
+        this.tick(dt);
+        this.scene.render();
+        this.consecutiveRenderErrors = 0;
+      } catch (err) {
+        this.consecutiveRenderErrors++;
+        console.error('[WallaceCreekEngine] Render frame error:', err);
+        if (this.consecutiveRenderErrors >= 8) {
+          this.renderHalted = true;
+          this.engine.stopRenderLoop();
+          this.onGraphicsHealth?.({
+            type: 'fatal',
+            message: err instanceof Error ? err.message : 'Repeated 3D render error — paused to prevent crash.',
+          });
+        }
+      }
     });
 
     window.addEventListener('resize', this.handleResize);
-    void this.loadHole(WALLACE_CREEK_COURSE[0]);
+    // Defer heavy GLB + HDRI network/GPU startup by 1 tick so React StrictMode's instant unmount
+    // cancels cleanly before launching a duplicate WebGL load & shader compile!
+    this.bootTimerId = window.setTimeout(() => {
+      this.bootTimerId = null;
+      if (this.disposed) return;
+      this.loadHdriPreset(this.lighting.hdriPreset);
+      void this.loadHole(WALLACE_CREEK_COURSE[0]);
+    }, 0);
   }
 
+  private yieldToBrowser(): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, 0));
+  }
+
+  private handleVisibilityChange = () => {
+    this.pageHidden = document.hidden;
+    if (this.pageHidden) {
+      golfAudio.suspend();
+    } else {
+      golfAudio.resume();
+    }
+  };
+
+  private handleWebglContextLost = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+    golfAudio.suspend();
+    console.warn('[WallaceCreekEngine] WebGL context lost — pausing render loop safely.');
+    this.onGraphicsHealth?.({
+      type: 'context_lost',
+      message: 'Graphics driver reset or lost WebGL context. Waiting to restore...',
+    });
+  };
+
+  private handleWebglContextRestored = () => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.consecutiveRenderErrors = 0;
+    this.engine.resize();
+    if (!this.pageHidden) golfAudio.resume();
+    console.info('[WallaceCreekEngine] WebGL context restored.');
+    this.onGraphicsHealth?.({
+      type: 'context_restored',
+      message: 'Graphics context restored.',
+    });
+  };
+
   private handleResize = () => {
+    if (this.disposed || this.contextLost) return;
     this.engine.resize();
     this.updateAdaptiveCameraFov();
   };
+
+  private isUsingMobileCameraProfile(): boolean {
+    if (this.cameraSettings.previewMobileCamOnDesktop) return true;
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    return this.isMobile || (h <= 520 && w > h) || w < 768;
+  }
 
   /**
    * Adapts vertical FOV smoothly for mobile portrait, tablet, and widescreen monitors so the
@@ -828,9 +969,12 @@ export class WallaceCreekEngine {
     const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
     const aspect = w / h;
-    const baseRad = (Math.max(32, Math.min(72, this.cameraSettings.fovDeg)) * Math.PI) / 180;
+    const activeFovDeg = this.isUsingMobileCameraProfile()
+      ? this.cameraSettings.mobileFovDeg
+      : this.cameraSettings.fovDeg;
+    const baseRad = (Math.max(32, Math.min(74, activeFovDeg)) * Math.PI) / 180;
     if (aspect < 0.72) {
-      this.camera.fov = Math.min(1.22, baseRad + 0.24);
+      this.camera.fov = Math.min(1.25, baseRad + 0.24);
     } else if (aspect < 1.0) {
       const t = (aspect - 0.72) / 0.28;
       this.camera.fov = baseRad + (1 - t) * 0.2;
@@ -871,14 +1015,14 @@ export class WallaceCreekEngine {
       csm.normalBias = 0.014;
       csm.darkness = 0.18;
       csm.usePercentageCloserFiltering = true;
-      csm.filteringQuality = this.isMobile ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_HIGH;
+      // Low PCF on mobile (ultra-snappy touch response!) and Medium PCF on desktop (crisp shadows, zero GPU TDR!)
+      csm.filteringQuality = this.isMobile ? ShadowGenerator.QUALITY_LOW : ShadowGenerator.QUALITY_MEDIUM;
       this.shadowGen = csm;
     } catch {
       this.shadowGen = null;
     }
 
-    // Load crisp 2K PureSky HDRI dome + IBL reflections, tracking full GPU readiness before reveal!
-    this.loadHdriPreset(this.lighting.hdriPreset);
+    // HDRI dome + IBL loading is kicked off right after mount via bootTimerId (prevents duplicate StrictMode GPU loads!)
 
     // SSAO2 starts OFF by default so desktop & mobile stay locked at 100+ FPS (zero extra G-buffer pass!),
     // while our 1-draw-call GPU ContactShadowSystem + tight Cascade-0 CSM deliver crisp grounded contact shadows at 0.05ms!
@@ -1164,8 +1308,10 @@ export class WallaceCreekEngine {
     if (this.phase === 'menu' || this.phase === 'loading') return;
     if (this.cameraMode === 'green_inspect') {
       this.cameraMode = this.ballState.surface === 'green' ? 'putting' : 'address';
+      golfAudio.playCameraZoom('in');
     } else {
       this.cameraMode = 'green_inspect';
+      golfAudio.playCameraZoom('sweep');
     }
     this.pushHudSnapshot(true);
   }
@@ -1174,20 +1320,17 @@ export class WallaceCreekEngine {
     const presetCfg = TIME_OF_DAY_PRESETS.find((p) => p.id === this.lighting.hdriPreset);
     const lowSunT = Math.max(0, Math.min(1, 1 - (this.lighting.sunElevationDeg - 7) / 26));
     // Soft atmospheric alpine mist colors harmonized with each HDRI horizon (never harsh neon cyan!)
-    const middayMist = Color3.FromHexString('#c2d8ea');
-    const morningMist = Color3.FromHexString('#c9dae8');
-    const goldenMist = Color3.FromHexString('#e8c49c');
-    const sunsetMist = Color3.FromHexString('#d8a08c');
     const basePresetMist =
       presetCfg?.id === 'morning'
-        ? morningMist
+        ? MORNING_MIST_COL
         : presetCfg?.id === 'golden'
-          ? goldenMist
+          ? GOLDEN_MIST_COL
           : presetCfg?.id === 'sunset'
-            ? sunsetMist
-            : middayMist;
-    const lowTarget = this.lighting.timeOfDayHour < 11 ? morningMist : sunsetMist;
-    return Color3.Lerp(basePresetMist, lowTarget, lowSunT * 0.55);
+            ? SUNSET_MIST_COL
+            : MIDDAY_MIST_COL;
+    const lowTarget = this.lighting.timeOfDayHour < 11 ? MORNING_MIST_COL : SUNSET_MIST_COL;
+    Color3.LerpToRef(basePresetMist, lowTarget, lowSunT * 0.55, this.cachedAutoFogColor);
+    return this.cachedAutoFogColor;
   }
 
   private applyPostProcessSettings(): void {
@@ -1426,13 +1569,6 @@ export class WallaceCreekEngine {
     this.directionArrowMat.albedoColor = Color3.FromHexString('#ffd84d');
     this.directionArrowMat.emissiveColor = Color3.FromHexString('#ffbd24');
 
-    const compassGoldMat = new StandardMaterial('aaaCompassGoldUnlitMat', this.scene);
-    compassGoldMat.emissiveColor = Color3.FromHexString('#ffdf5e');
-    compassGoldMat.diffuseColor = Color3.Black();
-    compassGoldMat.specularColor = Color3.Black();
-    compassGoldMat.disableLighting = true;
-    compassGoldMat.backFaceCulling = false;
-
     // 2. Modern Sleek Tactical 512x512 Glowing Golf Compass Texture (segmented dual rings + 36 precision degree ticks + crisp chevron pointer!)
     const haloTex = new DynamicTexture('wallaceCompassHaloTex', 512, this.scene, true);
     const ctx = haloTex.getContext() as unknown as CanvasRenderingContext2D;
@@ -1567,7 +1703,6 @@ export class WallaceCreekEngine {
     this.ballCompassRing = compassDisc;
     this.directionChevrons = [];
     registerArrowMesh(compassDisc);
-    void compassGoldMat;
 
     this.directionArrowRoot.setEnabled(false);
 
@@ -1812,6 +1947,16 @@ export class WallaceCreekEngine {
   }
 
   private loadHdriPreset(preset: HdriPresetId): void {
+    if (this.disposed) return;
+    const loadToken = ++this.hdriLoadToken;
+    this.hdriAbortController?.abort();
+    const abortCtrl = new AbortController();
+    this.hdriAbortController = abortCtrl;
+    if (this.hdriTimeoutId !== null) {
+      window.clearTimeout(this.hdriTimeoutId);
+      this.hdriTimeoutId = null;
+    }
+
     const cfg = TIME_OF_DAY_PRESETS.find((p) => p.id === preset) ?? TIME_OF_DAY_PRESETS[1];
     // On mobile phones, load our 1K compressed RGBE HDRI (1.43 MB vs 5.45 MB -> 4x faster load & decode!)
     const url =
@@ -1836,7 +1981,7 @@ export class WallaceCreekEngine {
       this.hdrTex = null;
     }
 
-    // 1. Load true 2K/4K floating-point HDRI for physical PBR IBL reflections (256px on mobile for 4x faster GPU startup!)
+    // 1. Load true 2K/4K floating-point HDRI for physical PBR IBL reflections (128px on mobile for 4x faster GPU startup!)
     let iblReady = Promise.resolve();
     try {
       const hdr = new HDRCubeTexture(url, this.scene, this.isMobile ? 128 : 256, false, true, false, true);
@@ -1846,9 +1991,14 @@ export class WallaceCreekEngine {
           resolve();
           return;
         }
-        const timer = window.setTimeout(() => resolve(), 14000);
+        const timer = window.setTimeout(() => {
+          if (this.hdriTimeoutId === timer) this.hdriTimeoutId = null;
+          resolve();
+        }, 14000);
+        this.hdriTimeoutId = timer;
         hdr.onLoadObservable.addOnce(() => {
           window.clearTimeout(timer);
+          if (this.hdriTimeoutId === timer) this.hdriTimeoutId = null;
           resolve();
         });
       });
@@ -1858,18 +2008,20 @@ export class WallaceCreekEngine {
       iblReady = Promise.resolve();
     }
 
-    // 2. Decode equirectangular HDRI sky dome (2x downsampled on mobile -> 4x faster load & 4x less VRAM!)
+    // 2. Decode equirectangular HDRI sky dome (downsample 4K -> 2K on desktop & 2K -> 1K on mobile to prevent 130MB RAM/VRAM spikes!)
     const domeReady = (async () => {
       try {
-        const res = await fetch(url);
-        if (!res.ok) return;
+        const res = await fetch(url, { signal: abortCtrl.signal });
+        if (!res.ok || this.disposed || loadToken !== this.hdriLoadToken) return;
         const buf = await res.arrayBuffer();
+        if (this.disposed || loadToken !== this.hdriLoadToken) return;
         const bytes = new Uint8Array(buf);
         const info = HDRTools.RGBE_ReadHeader(bytes);
         const floats = HDRTools.RGBE_ReadPixels(bytes, info);
+        if (this.disposed || loadToken !== this.hdriLoadToken) return;
         const srcW = info.width;
         const srcH = info.height;
-        const ds = this.isMobile && srcW >= 2048 ? 2 : 1;
+        const ds = this.isMobile && srcW >= 2048 ? 2 : srcW >= 4096 ? 2 : 1;
         const w = Math.floor(srcW / ds);
         const h = Math.floor(srcH / ds);
         const rgba = new Uint8Array(w * h * 4);
@@ -1898,21 +2050,48 @@ export class WallaceCreekEngine {
           }
         }
 
-        if (this.disposed) return;
+        // Soft 2-pixel seamless wrap feather across the 0 <-> w-1 equirectangular edge so even slight source HDRI
+        // edge mismatches are 100% invisible!
+        for (let y = 0; y < h; y++) {
+          const oL = (y * w) * 4;
+          const oR = (y * w + (w - 1)) * 4;
+          for (let c = 0; c < 3; c++) {
+            const avg = Math.round((rgba[oL + c] + rgba[oR + c]) * 0.5);
+            rgba[oL + c] = avg;
+            rgba[oR + c] = avg;
+          }
+        }
+
+        if (this.disposed || loadToken !== this.hdriLoadToken) return;
+
+        // Clean any stale sky dome resources before creating the new ones
+        if (this.skybox) {
+          this.skybox.dispose();
+          this.skybox = null;
+        }
+        if (this.skyDomeMat) {
+          this.skyDomeMat.dispose();
+          this.skyDomeMat = null;
+        }
+        if (this.skyDomeTex) {
+          this.skyDomeTex.dispose();
+          this.skyDomeTex = null;
+        }
 
         // invertY = false so top-down RGBE sky zenith maps right-side-up to the top of the sky dome!
+        // generateMipMaps = false + BILINEAR + WRAP_U completely eliminates the GPU atan() derivative mipmap seam!
         const tex = RawTexture.CreateRGBATexture(
           rgba,
           w,
           h,
           this.scene,
-          true,
           false,
-          Texture.TRILINEAR_SAMPLINGMODE,
+          false,
+          Texture.BILINEAR_SAMPLINGMODE,
         );
         tex.wrapU = Texture.WRAP_ADDRESSMODE;
         tex.wrapV = Texture.CLAMP_ADDRESSMODE;
-        tex.anisotropicFilteringLevel = this.isMobile ? 2 : 8;
+        tex.anisotropicFilteringLevel = 1;
         this.skyDomeTex = tex;
 
         // True 1:1 Unstretched Spherical Equirectangular Sky Dome Shader:
@@ -1948,8 +2127,9 @@ export class WallaceCreekEngine {
               // Optional gentle uniform elevation offset (keeps clouds 1:1 undistorted!)
               float shiftedElev = clamp(elevAngle + uSkyVerticalOffset * 0.42, -1.55, 1.55);
               // Uniform isotropic zoom only when user explicitly scales below 1.0 (default 1.0 = exact native 1:1!)
-              float u = fract(azim / 6.2831853 + 0.5);
-              float v = clamp(0.5 - (shiftedElev / 3.14159265) * uSkyCloudScale, 0.004, 0.996);
+              // Hardware WRAP_U handles seamless 0<->1 wrap with zero atan()/fract() branch-cut artifacts!
+              float u = azim / 6.28318530718 + 0.5;
+              float v = clamp(0.5 - (shiftedElev / 3.14159265359) * uSkyCloudScale, 0.004, 0.996);
               vec2 baseUv = vec2(u, v);
 
               vec3 sky = texture2D(uSkyTex, baseUv).rgb;
@@ -1960,8 +2140,8 @@ export class WallaceCreekEngine {
               if (aboveHoriz > 0.01) {
                 vec2 sOff = vec2(0.0012, 0.0018);
                 vec3 sAvg = (
-                  texture2D(uSkyTex, vec2(fract(baseUv.x + sOff.x), baseUv.y)).rgb +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x - sOff.x), baseUv.y)).rgb +
+                  texture2D(uSkyTex, vec2(baseUv.x + sOff.x, baseUv.y)).rgb +
+                  texture2D(uSkyTex, vec2(baseUv.x - sOff.x, baseUv.y)).rgb +
                   texture2D(uSkyTex, vec2(baseUv.x, clamp(baseUv.y + sOff.y, 0.004, 0.996))).rgb +
                   texture2D(uSkyTex, vec2(baseUv.x, clamp(baseUv.y - sOff.y, 0.004, 0.996))).rgb
                 ) * 0.25;
@@ -1982,10 +2162,10 @@ export class WallaceCreekEngine {
                 vec2 blurOff = vec2(0.004, 0.003) * softHorizonMask;
                 vec3 skyBlur = (
                   sky * 0.4 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.15 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.15 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x + blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.15 +
-                  texture2D(uSkyTex, vec2(fract(baseUv.x - blurOff.x), clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.15
+                  texture2D(uSkyTex, vec2(baseUv.x + blurOff.x, clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.15 +
+                  texture2D(uSkyTex, vec2(baseUv.x - blurOff.x, clamp(baseUv.y + blurOff.y, 0.004, 0.996))).rgb * 0.15 +
+                  texture2D(uSkyTex, vec2(baseUv.x + blurOff.x, clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.15 +
+                  texture2D(uSkyTex, vec2(baseUv.x - blurOff.x, clamp(baseUv.y - blurOff.y, 0.004, 0.996))).rgb * 0.15
                 );
                 sky = mix(sky, mix(skyBlur, uFogColor, 0.22), softHorizonMask * 0.52);
               }
@@ -2033,7 +2213,7 @@ export class WallaceCreekEngine {
         dome.rotation.y = (this.lighting.sunAzimuthDeg * Math.PI) / 180 + this.skyDriftRad;
         this.skybox = dome;
       } catch {
-        if (this.hdrTex && !this.skybox) {
+        if (!this.disposed && loadToken === this.hdriLoadToken && this.hdrTex && !this.skybox) {
           this.skybox = this.scene.createDefaultSkybox(this.hdrTex, true, 1500, 0.0);
         }
       }
@@ -2154,6 +2334,7 @@ export class WallaceCreekEngine {
         activeGlbUrl,
         this.scene,
         (evt) => {
+          if (this.disposed) return;
           if (evt.lengthComputable && evt.total > 0) {
             this.loadProgress = Math.min(92, Math.round(12 + (evt.loaded / evt.total) * 80));
             this.loadMessage = `Loading 3D Course Mesh (${this.loadProgress}%)...`;
@@ -2162,6 +2343,7 @@ export class WallaceCreekEngine {
         },
         '.glb',
       );
+      if (this.disposed) return;
 
       this.loadProgress = 95;
       this.loadMessage = 'Calibrating terrain physics & Mixamo golfer...';
@@ -2199,16 +2381,23 @@ export class WallaceCreekEngine {
 
       for (const mesh of result.meshes) {
         const lowerName = mesh.name.toLowerCase();
+        const lowerMatName = (mesh.material?.name ?? '').toLowerCase();
 
-        // Hide Blender reference mockup planes!
+        // Hide Blender reference mockup planes AND completely remove brown/white background mountains for max FPS & mobile responsiveness!
         if (
           lowerName.includes('menu_temp_overlay') ||
           lowerName.includes('golf_game_with_characters') ||
-          lowerName.includes('overlay')
+          lowerName.includes('overlay') ||
+          lowerName.includes('mountain') ||
+          lowerMatName === 'material' ||
+          lowerMatName === 'material_1'
         ) {
           mesh.isVisible = false;
           mesh.isPickable = false;
           mesh.setEnabled(false);
+          if (lowerName.includes('mountain') || lowerMatName === 'material' || lowerMatName === 'material_1') {
+            mesh.dispose(false, true);
+          }
           continue;
         }
 
@@ -2661,7 +2850,6 @@ export class WallaceCreekEngine {
       // Expand shoreline foam map bounds so concentric waves ripple cleanly around BOTH creek banks AND coastal sea rocks!
       if (this.stylizedWater && waterShoreBounds) {
         this.coastalSeaScenery?.dispose();
-    this.distantBirdFlocks?.dispose();
         const approxTee = teeBallSource
           ? teeBallSource.getBoundingInfo().boundingBox.centerWorld.clone()
           : this.teePos;
@@ -2695,6 +2883,10 @@ export class WallaceCreekEngine {
           sMaxZ = Math.max(sMaxZ, r.z + r.radius + 8);
         }
 
+        // Yield once before heavy raycast shore bake so browser/GPU never freezes during startup
+        await this.yieldToBrowser();
+        if (this.disposed) return;
+
         const shoreCfg = bakeWaterShoreMap(
           this.scene,
           sMinX,
@@ -2714,7 +2906,7 @@ export class WallaceCreekEngine {
             }
             return bestY;
           },
-          this.isMobile ? 96 : 224,
+          this.isMobile ? 96 : 144,
         );
         this.stylizedWater.setShoreMap(shoreCfg);
       }
@@ -2754,7 +2946,7 @@ export class WallaceCreekEngine {
 
       // Enforce tight hardware camera frustum culling on ALL static course/environment meshes so off-screen geometry costs 0 GPU!
       for (const mesh of result.meshes) {
-        if (mesh.skeleton || mesh.getTotalVertices() <= 0) continue;
+        if (mesh.isDisposed() || mesh.skeleton || mesh.getTotalVertices() <= 0) continue;
         const nLow = mesh.name.toLowerCase();
         if (nLow.includes('golf_game_with_characters') || nLow.includes('man_low') || nLow.includes('mixamo') || nLow.includes('golfclub')) {
           continue;
@@ -2817,6 +3009,10 @@ export class WallaceCreekEngine {
         );
       }
 
+      // Yield briefly before pine scatter & contact-shadow raycast bakes so main thread stays responsive
+      await this.yieldToBrowser();
+      if (this.disposed) return;
+
       // Scatter lush spatially-chunked ThinInstance pine forest across the open right-side rough hillside
       // (per-chunk hardware camera frustum culling -> off-screen chunks cost ZERO GPU processing!)
       this.pineForestScatter?.dispose();
@@ -2874,6 +3070,9 @@ export class WallaceCreekEngine {
         armatureNode.setParent(this.golferPivot);
       }
 
+      await this.yieldToBrowser();
+      if (this.disposed) return;
+
       // Pre-build 3D putting green break grid directly over the real island green mesh
       this.greenGrid.rebuild(this.teePos, this.pinPos, this.sampleTerrain, true);
 
@@ -2886,6 +3085,7 @@ export class WallaceCreekEngine {
       this.pushHudSnapshot(true);
 
       await this.hdrReadyPromise;
+      if (this.disposed) return;
       this.applyLightingSettings();
 
       // Position menu camera cleanly BEFORE warmup render so first visible frame is 100% ready
@@ -2901,18 +3101,22 @@ export class WallaceCreekEngine {
       this.camera.setTarget(this.camTargetCurrent);
 
       await this.scene.whenReadyAsync(true);
+      if (this.disposed) return;
       this.loadProgress = 100;
       this.loadMessage = 'Ready!';
       this.pushHudSnapshot(true);
 
       // Render 2 full warmup frames behind the loading screen so GPU upload is 100% done before reveal
-      this.scene.render();
-      this.scene.render();
+      if (!this.contextLost) {
+        this.scene.render();
+        this.scene.render();
+      }
 
       // Roll fresh randomized alpine wind & reveal the fully-loaded 3D Main Menu!
       this.randomizeWind();
       this.enterMenu();
     } catch (err) {
+      if (this.disposed) return;
       this.loadMessage = `Failed to load course GLB: ${err instanceof Error ? err.message : String(err)}`;
       this.pushHudSnapshot(true);
     }
@@ -3514,7 +3718,11 @@ export class WallaceCreekEngine {
     this.alignGolferToBallAndAim(true);
     this.scrubGolferToSeconds(MIXAMO_T_ADDRESS);
 
+    const wasPlaying = this.phase !== 'loading' && this.phase !== 'menu';
     this.phase = 'menu';
+    if (wasPlaying) {
+      golfAudio.playCameraZoom('out');
+    }
     this.pushHudSnapshot(true);
   }
 
@@ -3577,6 +3785,7 @@ export class WallaceCreekEngine {
       this.camTargetCurrent.copyFrom(this.pinPos);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
+      golfAudio.playCameraZoom('sweep');
       this.pushHudSnapshot(true);
     }
   }
@@ -3710,12 +3919,17 @@ export class WallaceCreekEngine {
       this.camTargetCurrent.copyFrom(this.pinPos);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
+      golfAudio.playCameraZoom('sweep');
     } else {
       // Go straight to Direct Swing Mode (club, aim, height & 3-click swing all ready immediately!)
+      const wasActivePhase = this.phase !== 'loading';
       this.phase = 'aiming';
       this.waterSplashPos = null;
       const ideal = this.computeIdealCamera();
       this.camPosCurrent.copyFrom(ideal.pos);
+      if (wasActivePhase) {
+        golfAudio.playCameraZoom('in');
+      }
       this.camTargetCurrent.copyFrom(ideal.target);
     }
 
@@ -4244,8 +4458,8 @@ export class WallaceCreekEngine {
 
     if (this.drawArrowShaderMat) {
       this.drawArrowShaderMat.setFloat('uTime', t);
-      this.drawArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#1de9a6'));
-      this.drawArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#eafff7'));
+      this.drawArrowShaderMat.setColor3('uBaseColor', DRAW_BASE_COL);
+      this.drawArrowShaderMat.setColor3('uRimColor', DRAW_RIM_COL);
       this.drawArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
       const pulse = this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96;
       this.drawArrowShaderMat.setFloat('uAlphaScale', Math.min(1, this.drawArrowAnimT * 1.2) * pulse);
@@ -4253,8 +4467,8 @@ export class WallaceCreekEngine {
 
     if (this.fadeArrowShaderMat) {
       this.fadeArrowShaderMat.setFloat('uTime', t);
-      this.fadeArrowShaderMat.setColor3('uBaseColor', Color3.FromHexString('#ff9430'));
-      this.fadeArrowShaderMat.setColor3('uRimColor', Color3.FromHexString('#fff5d6'));
+      this.fadeArrowShaderMat.setColor3('uBaseColor', FADE_BASE_COL);
+      this.fadeArrowShaderMat.setColor3('uRimColor', FADE_RIM_COL);
       this.fadeArrowShaderMat.setFloat('uBend', 0.24 + activeMag * 0.22);
       const pulse = this.shotCurveSelecting ? 0.88 + 0.12 * Math.sin(t * 8.0) : 0.96;
       this.fadeArrowShaderMat.setFloat('uAlphaScale', Math.min(1, this.fadeArrowAnimT * 1.2) * pulse);
@@ -4363,6 +4577,7 @@ export class WallaceCreekEngine {
       this.camTargetCurrent.copyFrom(ideal.target);
       this.camera.position.copyFrom(this.camPosCurrent);
       this.camera.setTarget(this.camTargetCurrent);
+      golfAudio.playCameraZoom('in');
       this.updateShotPreview();
       this.updateSetupArrows();
       this.pushHudSnapshot(true);
@@ -4389,7 +4604,6 @@ export class WallaceCreekEngine {
       }
       // CLICK 1: Start backswing & seamless power gauge sweep rightward from SWEET_U!
       // Aim/Height & Draw/Fade arrows animate smoothly OUT while Modern Compass stays active pulsing in sync with the swing!
-      this.pullbackTimerSec = 0;
       this.phase = 'backswing';
       this.meterPower01 = 0.02;
       this.meterPowerDir = 1;
@@ -4456,15 +4670,47 @@ export class WallaceCreekEngine {
 
     const club = PGA_TOUR_CLUBS[this.clubIndex];
     const isPutt = club.category === 'putter';
-    // Start downswing smoothly from the EXACT current held backswing timestamp (ZERO snap or sudden jump!)
-    this.swingAnimSec = this.currentGolferSec;
     this.swingTargetFinishSec =
       MIXAMO_T_IMPACT + (MIXAMO_T_FINISH_MAX - MIXAMO_T_IMPACT) * (isPutt ? 0.22 : 0.32 + 0.68 * Math.min(1, lockedPower));
+
+    if (this.swingStyle === 'flow') {
+      // FLOW HIT: All 3 clicks finished first! Now animate ONE unbroken athletic backswing -> peak -> downswing -> impact
+      // calibrated directly to how far the user pushed the power meter!
+      const backAmp = isPutt
+        ? 0.08 + 0.26 * Math.min(1.04, lockedPower)
+        : 0.14 + 0.86 * Math.min(1.02, lockedPower);
+      this.flowBackswingPeakSec = MIXAMO_T_ADDRESS + (MIXAMO_T_BACKSWING_MAX - MIXAMO_T_ADDRESS) * backAmp;
+      this.flowUseShortArc = isPutt || lockedPower < 0.78;
+      this.flowBackswingDurSec = isPutt
+        ? 0.26 + Math.min(1, lockedPower) * 0.20
+        : 0.32 + Math.min(1, lockedPower) * 0.30;
+      this.flowDownswingDurSec = isPutt
+        ? 0.16 + Math.min(1, lockedPower) * 0.08
+        : 0.18 + Math.min(1, lockedPower) * 0.09;
+      this.flowSwingStage = 'backswing';
+      this.flowStageElapsed = 0;
+      this.swingAnimSec = MIXAMO_T_ADDRESS;
+    } else {
+      // CLASSIC (Default): Start downswing smoothly from the EXACT current held backswing timestamp (ZERO snap or jump!)
+      this.flowSwingStage = 'none';
+      this.swingAnimSec = this.currentGolferSec;
+    }
 
     // Hide aiming guide once committed
     if (this.aimPreviewLines) this.aimPreviewLines.isVisible = false;
     this.landingRing.isVisible = false;
     this.pushHudSnapshot(true);
+  }
+
+  public setSwingStyle(style: SwingStyleMode): void {
+    if (this.swingStyle === style) return;
+    this.swingStyle = style;
+    golfAudio.playUiClick(style === 'flow' ? 760 : 560);
+    this.pushHudSnapshot(true);
+  }
+
+  public toggleSwingStyle(): void {
+    this.setSwingStyle(this.swingStyle === 'classic' ? 'flow' : 'classic');
   }
 
   public randomizePinOnGreen(): void {
@@ -4622,6 +4868,7 @@ export class WallaceCreekEngine {
     golfAudio.playUiClick(610);
 
     const club = PGA_TOUR_CLUBS[this.clubIndex];
+    const prevCamMode = this.cameraMode;
     if (club.category === 'putter') {
       this.cameraMode = 'putting';
       this.launchHeightDeltaDeg = 0;
@@ -4633,8 +4880,10 @@ export class WallaceCreekEngine {
       this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
       this.greenGrid.setVisible(true);
       if (this.phase === 'setup_height') this.phase = 'aiming';
+      if (prevCamMode !== 'putting') golfAudio.playCameraZoom('in');
     } else if (this.cameraMode === 'putting') {
       this.cameraMode = 'address';
+      golfAudio.playCameraZoom('out');
     }
 
     this.updateShotPreview();
@@ -4644,30 +4893,35 @@ export class WallaceCreekEngine {
   /**
    * Live in-flight backspin decision mechanic:
    * ONLY active on shots struck from >= 100m away, and ONLY once the ball is within 50m of
-   * landing on the green (before 1st bounce)! Scrolling backwards dials in crisp tour spin-back!
+   * landing on the green (before 1st bounce)! Scroll backward (+) or forward (−) to dial
+   * the optimal backspin amount — locked automatically the moment the ball lands!
    */
   public adjustBackspin(delta01: number): void {
     if (this.phase !== 'flight' || !this.backspinEligible || !this.backspinWindowActive || this.ballState.hasBounced) {
       return;
     }
-    const next = Math.max(0, Math.min(1, Math.round((this.userBackspin01 + delta01) * 10) / 10));
+    const next = Math.max(0, Math.min(1, Math.round((this.userBackspin01 + delta01) * 20) / 20));
     if (next !== this.userBackspin01) {
-      const added = next - this.userBackspin01;
+      const delta = next - this.userBackspin01;
       this.userBackspin01 = next;
       this.ballState.userBackspin01 = next;
 
-      // Inject real-time backspin angular velocity directly into the flying ball's 3D spin vector!
-      if (added > 0) {
+      // Inject or remove real-time backspin angular velocity directly on the flying ball's 3D spin vector!
+      if (Math.abs(delta) > 1e-4) {
         const horizVel = new Vector3(this.ballState.vel.x, 0, this.ballState.vel.z);
         const fwd = horizVel.lengthSquared() > 0.2 ? horizVel.normalize() : this.aimDirXZ;
         const right = Vector3.Cross(Vector3.Up(), fwd).normalize();
-        const extraRadS = added * 3800 * ((2 * Math.PI) / 60);
+        const extraRadS = delta * 3800 * ((2 * Math.PI) / 60);
         this.ballState.spinRadS.addInPlace(right.scale(-extraRadS));
-        // Shift glowing shot tracer to electric gold-magenta to visually reward active backspin!
-        this.tracerMat.emissiveColor = new Color3(1.0, 0.32, 0.88);
+        // Blend glowing shot tracer toward electric gold-magenta proportional to dialed backspin!
+        this.tracerMat.emissiveColor.set(
+          1.0,
+          0.89 - next * 0.57,
+          0.48 + next * 0.40,
+        );
       }
 
-      golfAudio.playUiClick(580 + next * 360);
+      golfAudio.playUiClick(540 + next * 400);
       this.pushHudSnapshot(true);
     }
   }
@@ -4683,42 +4937,45 @@ export class WallaceCreekEngine {
   }
 
   public toggleCameraPullback(): void {
-    if (!this.isInSetupPhase()) return;
-    if (this.pullbackTimerSec > 0) {
-      this.pullbackTimerSec = 0;
-      golfAudio.playUiClick(470);
+    if (this.phase === 'loading' || this.phase === 'menu' || this.phase === 'flyover') return;
+    if (this.pullbackActive) {
+      this.pullbackActive = false;
+      golfAudio.playCameraZoom('in');
     } else {
-      // Ensure we are on address or putting camera so pullback zooms smoothly straight out from shot view!
+      // Ensure we are on address or putting camera so pullback zooms smoothly straight out from shot view
+      // and stays pulled back until the user clicks the pullback button again!
       if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect' || this.cameraMode === 'green_orbit') {
         const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
         this.cameraMode = isPutt ? 'putting' : 'address';
       }
-      this.pullbackTimerSec = Math.max(0.5, this.cameraSettings.pullbackHoldSec);
-      golfAudio.playUiClick(620);
+      this.pullbackActive = true;
+      golfAudio.playCameraZoom('out');
     }
     this.pushHudSnapshot(true);
   }
 
   public toggleGreenOrbit(): void {
     if (!this.isInSetupPhase()) return;
-    golfAudio.playUiClick(690);
     if (this.cameraMode === 'green_orbit') {
       const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
       this.cameraMode = isPutt ? 'putting' : 'address';
+      golfAudio.playCameraZoom('in');
     } else {
       this.cameraMode = 'green_orbit';
+      golfAudio.playCameraZoom('orbit');
     }
     this.pushHudSnapshot(true);
   }
 
   public toggleCameraScout(): void {
     if (!this.isInSetupPhase()) return;
-    golfAudio.playUiClick(520);
     if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect' || this.cameraMode === 'green_orbit') {
       const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
       this.cameraMode = isPutt ? 'putting' : 'address';
+      golfAudio.playCameraZoom('in');
     } else {
       this.cameraMode = 'scout';
+      golfAudio.playCameraZoom('out');
     }
     this.pushHudSnapshot(true);
   }
@@ -4792,7 +5049,7 @@ export class WallaceCreekEngine {
       this.skybox.rotation.y = (this.lighting.sunAzimuthDeg * Math.PI) / 180 + this.skyDriftRad;
     }
     if (this.stylizedWater) {
-      const autoHoriz = this.computeAutoFogColor();
+      const autoHoriz = this.cachedAutoFogColor;
       this.coastalSeaScenery?.updateHorizonColor(autoHoriz);
       this.distantBirdFlocks?.update(dt, this.camera.position);
       this.stylizedWater.update(
@@ -4810,22 +5067,46 @@ export class WallaceCreekEngine {
       const pulse = 1.0 + Math.sin(this.elapsedTotal * 4.5) * 0.08;
       this.landingRing.scaling.set(pulse, 1, pulse);
     }
-    if (this.animatedFlagstick) {
-      const distToPin = Math.hypot(this.pinPos.x - this.ballState.pos.x, this.pinPos.z - this.ballState.pos.z);
-      const lift = this.cameraMode === 'putting' && distToPin < 3.5 ? 2.4 : 0;
-      this.animatedFlagstick.setLift(lift);
-      this.animatedFlagstick.update(this.elapsedTotal, this.windSpeedMs, this.windDirDeg, this.camera.position);
-    } else if (this.flagNode) {
-      const distToPin = Math.hypot(this.pinPos.x - this.ballState.pos.x, this.pinPos.z - this.ballState.pos.z);
-      const lift = this.cameraMode === 'putting' && distToPin < 3.5 ? 2.2 : 0;
-      this.flagNode.position.y = this.flagBasePos.y + lift;
+    // Caddy flagstick tending: keep flag IN the cup by default; ONLY pull it out during a putt
+    // when the rolling ball is approaching on a makeable line toward the hole, then lower it right back in!
+    const isRollingPutt =
+      this.phase === 'flight' &&
+      this.ballState.active &&
+      PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
+    if (isRollingPutt) {
+      const toPinX = this.pinPos.x - this.ballState.pos.x;
+      const toPinZ = this.pinPos.z - this.ballState.pos.z;
+      const distToPin = Math.hypot(toPinX, toPinZ);
+      const vx = this.ballState.vel.x;
+      const vz = this.ballState.vel.z;
+      const spd = Math.hypot(vx, vz);
+      if (distToPin < 1.9 && spd > 0.06) {
+        const invSpd = 1 / spd;
+        const dirX = vx * invSpd;
+        const dirZ = vz * invSpd;
+        const invDist = distToPin > 1e-4 ? 1 / distToPin : 0;
+        const approachCos = (toPinX * dirX + toPinZ * dirZ) * invDist;
+        const perpMissM = Math.abs(toPinX * dirZ - toPinZ * dirX);
+        const headingIntoCup =
+          (approachCos > 0.72 && perpMissM <= 0.34) || (distToPin < 0.38 && approachCos > 0.25);
+        if (headingIntoCup) {
+          this.flagPullHoldSec = Math.max(this.flagPullHoldSec, 0.55);
+        }
+      }
+    } else if (this.phase === 'loading' || this.phase === 'menu' || this.phase === 'flyover') {
+      this.flagPullHoldSec = 0;
     }
 
-    if (this.pullbackTimerSec > 0) {
-      this.pullbackTimerSec = Math.max(0, this.pullbackTimerSec - dt);
-      if (this.pullbackTimerSec === 0) {
-        this.pushHudSnapshot(true);
-      }
+    if (this.flagPullHoldSec > 0) {
+      this.flagPullHoldSec = Math.max(0, this.flagPullHoldSec - dt);
+    }
+
+    const wantFlagOut = this.flagPullHoldSec > 0;
+    if (this.animatedFlagstick) {
+      this.animatedFlagstick.setLift(wantFlagOut ? 2.4 : 0);
+      this.animatedFlagstick.update(this.elapsedTotal, this.windSpeedMs, this.windDirDeg, this.camera.position);
+    } else if (this.flagNode) {
+      this.flagNode.position.y = this.flagBasePos.y + (wantFlagOut ? 2.2 : 0);
     }
 
     if (this.bannerTimer > 0) {
@@ -4934,6 +5215,7 @@ export class WallaceCreekEngine {
 
     if (t >= 1) {
       this.phase = 'aiming';
+      golfAudio.playCameraZoom('in');
       this.updateShotPreview();
       this.updateSetupArrows();
       this.pushHudSnapshot(true);
@@ -4941,8 +5223,8 @@ export class WallaceCreekEngine {
   }
 
   private tickAiming(dt: number): void {
-    // Silky exponential spring-damped glide for refined, precision-controlled Aim & Height!
-    const followK = 1 - Math.exp(-24 * dt);
+    // Ultra-responsive spring-damped glide (near-instant 1:1 on touchscreens, silky precision on desktop mouse!)
+    const followK = 1 - Math.exp(-(this.isTouchDrag ? 44 : 26) * dt);
     if (Math.abs(this.pendingAimDeltaDeg) > 0.002) {
       const step = this.pendingAimDeltaDeg * followK;
       this.pendingAimDeltaDeg -= step;
@@ -5015,11 +5297,17 @@ export class WallaceCreekEngine {
 
     this.meterPointerU = powerToArcU(this.meterPower01);
 
-    // Real-time Mixamo backswing synced proportionally to current power gauge!
-    const isPutt = club.category === 'putter';
-    const backAmp = isPutt ? 0.22 * this.meterPower01 : 0.16 + 0.84 * Math.min(1, this.meterPower01);
-    const targetSec = MIXAMO_T_ADDRESS + (MIXAMO_T_BACKSWING_MAX - MIXAMO_T_ADDRESS) * backAmp;
-    this.scrubGolferToSeconds(targetSec);
+    if (this.swingStyle === 'flow') {
+      // Flow Hit: golfer stays poised & focused at address until ALL 3 clicks finish!
+      const calmAddress = MIXAMO_T_ADDRESS + (Math.sin(this.elapsedTotal * 2.2) * 0.5 + 0.5) * 0.014;
+      this.scrubGolferToSeconds(calmAddress);
+    } else {
+      // Classic (Default): Real-time Mixamo backswing synced proportionally to current power gauge!
+      const isPutt = club.category === 'putter';
+      const backAmp = isPutt ? 0.22 * this.meterPower01 : 0.16 + 0.84 * Math.min(1, this.meterPower01);
+      const targetSec = MIXAMO_T_ADDRESS + (MIXAMO_T_BACKSWING_MAX - MIXAMO_T_ADDRESS) * backAmp;
+      this.scrubGolferToSeconds(targetSec);
+    }
     this.updateCameraSmooth(dt);
   }
 
@@ -5028,13 +5316,19 @@ export class WallaceCreekEngine {
     this.meterPointerU -= this.meterAccuracyReturnSpeedU * dt;
     this.meterAccuracyPos = Math.max(-1, Math.min(1, (this.meterPointerU - ARC_SWEET_U) / 0.14));
 
-    // Golfer HOLDS poised calmly at the top of the backswing until Click 3 — ZERO premature jerk!
-    const lockedPower = this.meterLockedPower01 ?? 0.85;
-    const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
-    const peakScale = isPutt ? 0.22 * lockedPower : 0.18 + 0.82 * Math.min(1, lockedPower);
-    const peakSec = MIXAMO_T_ADDRESS + (MIXAMO_T_BACKSWING_MAX - MIXAMO_T_ADDRESS) * peakScale;
-    const subtleHoldCoil = Math.sin(this.elapsedTotal * 3.0) * 0.006;
-    this.scrubGolferToSeconds(peakSec + subtleHoldCoil);
+    if (this.swingStyle === 'flow') {
+      // Flow Hit: golfer stays ready over the ball waiting for Click 3 to lock accuracy!
+      const readyCoil = MIXAMO_T_ADDRESS + (Math.sin(this.elapsedTotal * 2.8) * 0.5 + 0.5) * 0.012;
+      this.scrubGolferToSeconds(readyCoil);
+    } else {
+      // Classic (Default): Golfer HOLDS poised calmly at the top of the backswing until Click 3 — ZERO premature jerk!
+      const lockedPower = this.meterLockedPower01 ?? 0.85;
+      const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
+      const peakScale = isPutt ? 0.22 * lockedPower : 0.18 + 0.82 * Math.min(1, lockedPower);
+      const peakSec = MIXAMO_T_ADDRESS + (MIXAMO_T_BACKSWING_MAX - MIXAMO_T_ADDRESS) * peakScale;
+      const subtleHoldCoil = Math.sin(this.elapsedTotal * 3.0) * 0.006;
+      this.scrubGolferToSeconds(peakSec + subtleHoldCoil);
+    }
 
     if (this.meterPointerU <= ARC_MIN_U) {
       this.meterPointerU = ARC_MIN_U;
@@ -5045,7 +5339,51 @@ export class WallaceCreekEngine {
 
   private tickDownswing(dt: number): void {
     const club = PGA_TOUR_CLUBS[this.clubIndex];
-    // Smooth, natural tour-tempo downswing from held backswing apex cleanly through impact!
+
+    if (this.flowSwingStage !== 'none') {
+      this.flowStageElapsed += dt;
+      if (this.flowSwingStage === 'backswing') {
+        const u = Math.min(1, this.flowStageElapsed / Math.max(0.12, this.flowBackswingDurSec));
+        // Smooth athletic backswing ease-in-out right up to the user's clicked power height!
+        const ease = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+        this.swingAnimSec = MIXAMO_T_ADDRESS + (this.flowBackswingPeakSec - MIXAMO_T_ADDRESS) * ease;
+        this.scrubGolferToSeconds(this.swingAnimSec);
+        if (u >= 1) {
+          this.flowSwingStage = 'pause';
+          this.flowStageElapsed = 0;
+        }
+      } else if (this.flowSwingStage === 'pause') {
+        // Brief 0.055s natural tour-tempo coil at the top of backswing before unleashing downswing
+        this.scrubGolferToSeconds(this.flowBackswingPeakSec);
+        if (this.flowStageElapsed >= 0.055) {
+          this.flowSwingStage = 'downswing';
+          this.flowStageElapsed = 0;
+        }
+      } else if (this.flowSwingStage === 'downswing') {
+        const u = Math.min(1, this.flowStageElapsed / Math.max(0.10, this.flowDownswingDurSec));
+        // Accelerating quadratic whip into impact!
+        const accel = u * u;
+        if (this.flowUseShortArc) {
+          // Partial pitch / chip / putt: whip cleanly back down along the exact partial backswing arc into the ball!
+          this.swingAnimSec = this.flowBackswingPeakSec - (this.flowBackswingPeakSec - MIXAMO_T_ADDRESS) * accel;
+        } else {
+          // Full swing (>=78% power): clear hips seamlessly through full Mixamo downswing to impact!
+          this.swingAnimSec = this.flowBackswingPeakSec + (MIXAMO_T_IMPACT - this.flowBackswingPeakSec) * accel;
+        }
+        this.scrubGolferToSeconds(this.swingAnimSec);
+        if (u >= 1 && !this.impactTriggered) {
+          this.impactTriggered = true;
+          this.flowSwingStage = 'none';
+          this.swingAnimSec = MIXAMO_T_IMPACT;
+          this.scrubGolferToSeconds(MIXAMO_T_IMPACT);
+          this.launchBallAtImpact();
+        }
+      }
+      this.updateCameraSmooth(dt);
+      return;
+    }
+
+    // Classic (Default): Smooth, natural tour-tempo downswing from held backswing apex cleanly through impact!
     const downswingRate = club.category === 'putter' ? 1.05 : 1.32;
     this.swingAnimSec += downswingRate * dt;
     this.scrubGolferToSeconds(this.swingAnimSec);
@@ -5353,34 +5691,34 @@ export class WallaceCreekEngine {
 
     if (this.cameraMode === 'putting') {
       const cs = this.cameraSettings;
-      const isShortLand = this.canvas.clientHeight <= 520 && this.canvas.clientWidth > this.canvas.clientHeight;
-      const pullBack = this.pullbackTimerSec > 0 ? cs.pullbackBackM : 0;
-      const pullUp = this.pullbackTimerSec > 0 ? cs.pullbackUpM : 0;
-      const pBack = cs.puttBackDist + (isShortLand ? 0.5 : 0) + pullBack;
-      const pHeight = cs.puttHeightM + (isShortLand ? 0.15 : 0) + pullUp;
-      const pTargetY = cs.puttTargetY - (isShortLand ? 0.25 : 0);
+      const useMob = this.isUsingMobileCameraProfile();
+      const pullBack = this.pullbackActive ? cs.pullbackBackM : 0;
+      const pullUp = this.pullbackActive ? cs.pullbackUpM : 0;
+      const pBack = (useMob ? cs.mobilePuttBackDist : cs.puttBackDist) + pullBack;
+      const pHeight = (useMob ? cs.mobilePuttHeightM : cs.puttHeightM) + pullUp;
+      const pTargetY = useMob ? cs.mobilePuttTargetY : cs.puttTargetY;
       const pos = this.ballState.pos.subtract(dir.scale(pBack)).add(new Vector3(0, pHeight, 0));
       const target = this.ballState.pos.add(dir.scale(6.8)).add(new Vector3(0, pTargetY, 0));
       return { pos, target };
     }
 
-    // Iconic behind-golfer arcade tee/fairway framing — calibrated via live CameraSettings so the golfer
-    // ALWAYS fits cleanly ABOVE the big bottom-center SwingMeter with ZERO overlap across all screens!
+    // Iconic behind-golfer arcade tee/fairway framing — calibrated independently for Desktop & Mobile via Dev Zone CAM!
     const cosO = Math.cos(this.camYawUserOffset);
     const sinO = Math.sin(this.camYawUserOffset);
     const viewDir = new Vector3(dir.x * cosO + right.x * sinO, 0, dir.z * cosO + right.z * sinO).normalize();
     const viewRight = Vector3.Cross(Vector3.Up(), viewDir).normalize();
 
     const cs = this.cameraSettings;
-    const isShortLand = this.canvas.clientHeight <= 520 && this.canvas.clientWidth > this.canvas.clientHeight;
-    const pullBack = this.pullbackTimerSec > 0 ? cs.pullbackBackM : 0;
-    const pullUp = this.pullbackTimerSec > 0 ? cs.pullbackUpM : 0;
-    const backDist = cs.shotBackDist + (isShortLand ? 0.9 : 0) + pullBack;
-    const upDist = cs.shotHeightM + (isShortLand ? 0.25 : 0) + pullUp;
-    const targetY = cs.shotTargetY - (isShortLand ? 0.55 : 0);
+    const useMob = this.isUsingMobileCameraProfile();
+    const pullBack = this.pullbackActive ? cs.pullbackBackM : 0;
+    const pullUp = this.pullbackActive ? cs.pullbackUpM : 0;
+    const backDist = (useMob ? cs.mobileShotBackDist : cs.shotBackDist) + pullBack;
+    const upDist = (useMob ? cs.mobileShotHeightM : cs.shotHeightM) + pullUp;
+    const sideOffset = useMob ? cs.mobileShotSideOffsetM : cs.shotSideOffsetM;
+    const targetY = useMob ? cs.mobileShotTargetY : cs.shotTargetY;
     const pos = this.ballState.pos
       .subtract(viewDir.scale(backDist))
-      .add(viewRight.scale(cs.shotSideOffsetM))
+      .add(viewRight.scale(sideOffset))
       .add(new Vector3(0, upDist, 0));
     const target = this.ballState.pos.add(viewDir.scale(26)).add(new Vector3(0, targetY, 0));
     return { pos, target };
@@ -5390,7 +5728,9 @@ export class WallaceCreekEngine {
     const ideal = this.computeIdealCamera();
     const isOrbit = this.cameraMode === 'green_orbit';
     const safePos = isOrbit ? ideal.pos : this.applyTerrainSpringArm(this.ballState.pos, ideal.pos);
-    const k = Math.min(1, dt * (isOrbit ? 3.6 : 6.5));
+    // Super-responsive 1:1 camera glide during touch aiming on mobile (zero sluggish rubber-band lag!)
+    const trackRate = isOrbit ? 3.6 : this.isTouchDrag && this.isDragging ? 24.0 : this.isDragging ? 14.0 : 7.5;
+    const k = 1 - Math.exp(-trackRate * dt);
     Vector3.LerpToRef(this.camPosCurrent, safePos, k, this.camPosCurrent);
     Vector3.LerpToRef(this.camTargetCurrent, ideal.target, k, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
@@ -5765,7 +6105,7 @@ export class WallaceCreekEngine {
 
   private bindInputEvents(): void {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
-    this.canvas.addEventListener('wheel', this.onCanvasWheel, { passive: false });
+    window.addEventListener('wheel', this.onCanvasWheel, { passive: false });
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
@@ -5774,21 +6114,23 @@ export class WallaceCreekEngine {
 
   private onWindowBlur = () => {
     this.isDragging = false;
+    this.isTouchDrag = false;
     this.activePointerId = null;
     this.pendingAimDeltaDeg = 0;
     this.pendingHeightDeltaDeg = 0;
   };
 
   private onCanvasWheel = (e: WheelEvent) => {
-    // Only allow scroll-wheel backspin during the active 50m in-flight window on >= 100m shots!
+    // Only allow scroll-wheel backspin during the active 50m in-flight window on >= 100m shots before 1st bounce!
     if (this.phase !== 'flight' || !this.backspinEligible || !this.backspinWindowActive || this.ballState.hasBounced) {
       return;
     }
-    if (e.deltaY > 0) {
-      e.preventDefault();
-      // Scrolling middle mouse wheel BACKWARDS (deltaY > 0) engages crisp live backspin!
-      this.adjustBackspin(0.35);
-    }
+    if (Math.abs(e.deltaY) < 1) return;
+    e.preventDefault();
+    // Scroll BACKWARD (deltaY > 0) adds backspin (+10%); scroll FORWARD (deltaY < 0) dials it back (−10%)
+    // so the player can fine-tune the optimal amount before it locks when the ball lands!
+    const step = e.deltaY > 0 ? 0.1 : -0.1;
+    this.adjustBackspin(step);
   };
 
   private onPointerDown = (e: PointerEvent) => {
@@ -5842,6 +6184,7 @@ export class WallaceCreekEngine {
         }
       }
       this.isDragging = true;
+      this.isTouchDrag = e.pointerType === 'touch';
       this.activePointerId = e.pointerId;
       this.dragLastX = e.clientX;
       this.dragLastY = e.clientY;
@@ -5861,10 +6204,29 @@ export class WallaceCreekEngine {
     this.dragLastX = e.clientX;
     this.dragLastY = e.clientY;
 
+    const isTouch = e.pointerType === 'touch';
     const fineMult = e.shiftKey ? 0.35 : 1.0;
     const isPutting = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter' || this.ballState.surface === 'green';
 
-    // Direct Swing Mode: ultra-refined, silky precision aiming & height control (Shift for micro-fine!)
+    if (isTouch) {
+      // Mobile touchscreen: buttery, 1:1 responsive thumb aiming & loft control with zero sluggishness!
+      if (!isPutting && Math.abs(dy) > Math.abs(dx) * 1.55 && Math.abs(dy) > 0.6) {
+        const clampedDy = Math.max(-90, Math.min(90, dy));
+        const deltaH = -clampedDy * 0.088;
+        this.adjustLaunchHeightDeg(deltaH * 0.72, true);
+        this.pendingHeightDeltaDeg += deltaH * 0.28;
+      } else if (Math.abs(dx) > 0.1) {
+        const touchSens = isPutting ? 0.088 : 0.148;
+        const clampedDx = Math.max(-100, Math.min(100, dx));
+        const deltaDeg = clampedDx * touchSens;
+        // Apply 78% instantaneously on touch move + 22% silk micro-glide so screen feels directly glued to finger!
+        this.adjustAimDeg(deltaDeg * 0.78, true);
+        this.pendingAimDeltaDeg += deltaDeg * 0.22;
+      }
+      return;
+    }
+
+    // Desktop mouse: ultra-refined, silky precision aiming & height control (Shift for micro-fine!)
     if (!isPutting && Math.abs(dy) > Math.abs(dx) * 1.45 && Math.abs(dy) > 0.35) {
       const clampedDy = Math.max(-40, Math.min(40, dy));
       this.pendingHeightDeltaDeg += -clampedDy * 0.036 * fineMult;
@@ -5877,6 +6239,7 @@ export class WallaceCreekEngine {
 
   private onPointerUp = (_e?: PointerEvent) => {
     this.isDragging = false;
+    this.isTouchDrag = false;
     this.activePointerId = null;
     if (this.previewDirty) {
       this.previewDirty = false;
@@ -5900,13 +6263,14 @@ export class WallaceCreekEngine {
   }
 
   private pushHudSnapshot(force: boolean): void {
+    if (this.disposed) return;
     const now = performance.now();
     const highFreq =
       this.phase === 'backswing' ||
       this.phase === 'accuracy' ||
       this.phase === 'flight' ||
       this.shotCurveSelecting;
-    const minInterval = highFreq ? 16 : 90;
+    const minInterval = highFreq ? (this.isMobile ? 28 : 16) : this.isMobile ? 160 : 90;
     if (!force && now - this.lastHudPushMs < minInterval) return;
     this.lastHudPushMs = now;
 
@@ -5940,6 +6304,7 @@ export class WallaceCreekEngine {
       clubIndex: this.clubIndex,
       club,
       shotShape: this.shotShape,
+      swingStyle: this.swingStyle,
       shotCurveMode: this.shotCurveMode,
       shotCurveSelecting: this.shotCurveSelecting,
       shotCurveSweep01: this.shotCurveSweep01,
@@ -5962,7 +6327,7 @@ export class WallaceCreekEngine {
       lastTotalM: this.ballState.totalDistM,
       lastApexM: this.ballState.apexM,
       cameraMode: this.cameraMode,
-      pullbackActive: this.pullbackTimerSec > 0,
+      pullbackActive: this.pullbackActive,
       greenGridVisible: this.greenGrid.isVisible(),
       ballGridVisible: this.ballGridVisible && this.greenGrid.areBeadsVisible(),
       muted: golfAudio.muted,
@@ -5993,20 +6358,56 @@ export class WallaceCreekEngine {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
+    this.hdriLoadToken++;
+    if (this.bootTimerId !== null) {
+      window.clearTimeout(this.bootTimerId);
+      this.bootTimerId = null;
+    }
+    if (this.hdriTimeoutId !== null) {
+      window.clearTimeout(this.hdriTimeoutId);
+      this.hdriTimeoutId = null;
+    }
+    this.hdriAbortController?.abort();
+    this.hdriAbortController = null;
+
+    this.engine.stopRenderLoop();
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.canvas.removeEventListener('webglcontextlost', this.handleWebglContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.handleWebglContextRestored);
     window.removeEventListener('resize', this.handleResize);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
-    this.canvas.removeEventListener('wheel', this.onCanvasWheel);
+    window.removeEventListener('wheel', this.onCanvasWheel);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
     window.removeEventListener('blur', this.onWindowBlur);
+
+    // Clear global debug handle so disposed Scene/Engine/meshes can be garbage collected!
+    const winRec = window as unknown as Record<string, { engine?: unknown } | undefined>;
+    if (winRec.__wallaceDebug?.engine === this) {
+      delete winRec.__wallaceDebug;
+    }
+
+    golfAudio.suspend();
     this.greenGrid.dispose();
     this.turfImpactFx.dispose();
     this.flyingGolfTee.dispose();
     this.contactShadows.dispose();
     this.menuFlybyClouds.dispose();
     this.ssaoPipeline?.dispose();
+    this.pipeline?.dispose();
+    this.shadowGen?.dispose();
+    this.hdrTex?.dispose();
+    this.skyDomeTex?.dispose();
+    this.skyDomeMat?.dispose();
+    this.skybox?.dispose();
+    this.aimPreviewLines?.dispose();
+    this.directionArrowMat?.dispose();
+    this.heightArrowMat?.dispose();
+    this.compassHaloMat?.dispose();
+    this.tracerMat?.dispose();
     this.glowArrowShaderMat?.dispose();
     this.softCloudShaderMat?.dispose();
     this.drawArrowShaderMat?.dispose();
@@ -6035,6 +6436,10 @@ export class WallaceCreekEngine {
     this.sunCoronaMat?.dispose();
     this.pixelArtPostProcess?.dispose(this.camera);
     this.clearShotTracer();
+    this.pickableSurfaces = [];
+    this.treeMeshColliders = [];
+    this.occludableProps = [];
+    this.cloudMeshes = [];
     this.scene.dispose();
     this.engine.dispose();
   }

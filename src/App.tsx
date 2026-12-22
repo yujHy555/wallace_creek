@@ -28,10 +28,12 @@ import {
   WallaceCreekEngine,
   type CameraSettings,
   type GameHudSnapshot,
+  type GraphicsHealthEvent,
   type HdriPresetId,
   type LightingSettings,
   type PostProcessSettings,
   type ShotCurveMode,
+  type SwingStyleMode,
 } from './golf/WallaceCreekEngine';
 
 const INITIAL_SNAPSHOT: GameHudSnapshot = {
@@ -50,6 +52,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   clubIndex: 10,
   club: PGA_TOUR_CLUBS[10],
   shotShape: 'standard',
+  swingStyle: 'classic',
   launchHeightDeltaDeg: 0,
   actualLaunchDeg: PGA_TOUR_CLUBS[10].launchDeg,
   shotCurveMode: 'straight',
@@ -108,6 +111,8 @@ export function App() {
   const [snap, setSnap] = useState<GameHudSnapshot>(INITIAL_SNAPSHOT);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [quitScreenOpen, setQuitScreenOpen] = useState(false);
+  const [engineSessionKey, setEngineSessionKey] = useState(0);
+  const [graphicsAlert, setGraphicsAlert] = useState<GraphicsHealthEvent | null>(null);
   const [gamepadStatus, setGamepadStatus] = useState<GamepadStatusInfo>({
     connected: false,
     name: 'No controller detected',
@@ -175,10 +180,20 @@ export function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const engine = new WallaceCreekEngine(canvas, (nextSnap) => {
-      phaseRef.current = nextSnap.phase;
-      setSnap(nextSnap);
-    });
+    const engine = new WallaceCreekEngine(
+      canvas,
+      (nextSnap) => {
+        phaseRef.current = nextSnap.phase;
+        setSnap(nextSnap);
+      },
+      (healthEvt) => {
+        if (healthEvt.type === 'context_restored') {
+          setGraphicsAlert(null);
+        } else {
+          setGraphicsAlert(healthEvt);
+        }
+      },
+    );
     engineRef.current = engine;
 
     const heldKeys = new Set<string>();
@@ -187,7 +202,7 @@ export function App() {
 
     const tickAimKeys = () => {
       const eng = engineRef.current;
-      if (eng) {
+      if (eng && !document.hidden) {
         gamepadCtrl.poll(eng, phaseRef.current);
         const fine = heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight') ? 0.35 : 1.0;
         if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) {
@@ -264,7 +279,7 @@ export function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [handleToggleFullscreen]);
+  }, [handleToggleFullscreen, engineSessionKey]);
 
   return (
     <div
@@ -273,11 +288,42 @@ export function App() {
       }`}
     >
       <canvas
+        key={engineSessionKey}
         ref={canvasRef}
         className={`w-full h-full block outline-none touch-none ${
           snap.objectPickMode ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
         }`}
       />
+      {graphicsAlert && (
+        <div className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-6 pointer-events-auto">
+          <div className="max-w-md w-full rounded-2xl border border-amber-400/40 bg-slate-900/95 text-white p-6 shadow-2xl text-center space-y-4">
+            <h2 className="text-lg font-black tracking-wide text-amber-300">
+              {graphicsAlert.type === 'context_lost' ? 'WebGL Graphics Context Paused' : '3D Engine Safety Pause'}
+            </h2>
+            <p className="text-sm text-sky-100/85 leading-relaxed">{graphicsAlert.message}</p>
+            <div className="flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setGraphicsAlert(null);
+                  setSnap(INITIAL_SNAPSHOT);
+                  setEngineSessionKey((k) => k + 1);
+                }}
+                className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition"
+              >
+                Restore 3D Engine
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-sm cursor-pointer transition"
+              >
+                Full Reload
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <GameHud
         snap={snap}
         gamepadStatus={gamepadStatus}
@@ -305,6 +351,8 @@ export function App() {
         onAdjustBackspin={(d) => engineRef.current?.adjustBackspin(d)}
         onCycleClub={(d) => engineRef.current?.cycleClub(d)}
         onSetShotShape={(s) => engineRef.current?.setShotShape(s)}
+        onToggleSwingStyle={() => engineRef.current?.toggleSwingStyle()}
+        onSetSwingStyle={(style: SwingStyleMode) => engineRef.current?.setSwingStyle(style)}
         onSelectCurveMode={(m: ShotCurveMode) => engineRef.current?.selectShotCurveMode(m)}
         onLockCurve={(v?: number) => engineRef.current?.lockShotCurve(v)}
         onToggleScout={() => engineRef.current?.toggleCameraScout()}

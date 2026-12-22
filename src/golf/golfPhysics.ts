@@ -306,6 +306,28 @@ export function stepGolfBall(
 
   for (let s = 0; s < subSteps; s++) {
     if (!state.active) break;
+    state.flightAgeSec += h;
+
+    // Global safety watchdog: guard against NaN propagation or infinite airborne bounce loops!
+    if (
+      !Number.isFinite(state.pos.x) ||
+      !Number.isFinite(state.pos.y) ||
+      !Number.isFinite(state.pos.z) ||
+      !Number.isFinite(state.vel.x) ||
+      !Number.isFinite(state.vel.y) ||
+      !Number.isFinite(state.vel.z) ||
+      state.flightAgeSec >= 24.0
+    ) {
+      if (!Number.isFinite(state.pos.x) || !Number.isFinite(state.pos.y) || !Number.isFinite(state.pos.z)) {
+        state.pos.copyFrom(state.startPos);
+        state.outOfBounds = true;
+      }
+      state.vel.set(0, 0, 0);
+      state.spinRadS.set(0, 0, 0);
+      state.active = false;
+      events.stopped = true;
+      break;
+    }
 
     // 1. Cup capture check (real 108mm diameter cup with realistic speed threshold!)
     const dxPin = state.pos.x - pinPos.x;
@@ -599,13 +621,14 @@ export function stepGolfBall(
       if (nextGround.hit) {
         state.surface = nextGround.surface;
         if (nextGround.surface === 'water') {
+          const rollImpactSpd = Math.max(3, state.vel.length());
           const surfaceHitPos = new Vector3(state.pos.x, nextGround.y, state.pos.z);
           state.pos.y = nextGround.y - 0.45;
           state.active = false;
           state.inWater = true;
           state.vel.set(0, 0, 0);
           events.waterHazard = true;
-          events.bounced = { surface: 'water', speedMs: Math.max(3, state.vel.length()), pos: surfaceHitPos };
+          events.bounced = { surface: 'water', speedMs: rollImpactSpd, pos: surfaceHitPos };
           events.stopped = true;
           break;
         }
@@ -613,7 +636,6 @@ export function stepGolfBall(
       }
 
       // Check if ball has come to rest (including anti-oscillation crease anchor watchdog!)
-      state.flightAgeSec += h;
       const distFromAnchor = Vector3.Distance(state.pos, state.anchorPos);
       if (distFromAnchor < 0.14) {
         state.anchorTimer += h;

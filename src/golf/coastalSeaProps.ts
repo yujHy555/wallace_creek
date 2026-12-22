@@ -182,21 +182,9 @@ export function createCoastalSeaScenery(
   mistMat.backFaceCulling = false;
   mistMat.alpha = 0.40;
 
-  // Inner soft mist veil drifting ONLY out by the distant back sea-mountain base (~390m radius)
-  const mountainMistVeil = MeshBuilder.CreateCylinder(
-    'wallaceMountainMistVeil',
-    { diameter: 780, height: 74, tessellation: 40, cap: Mesh.NO_CAP },
-    scene,
-  );
-  mountainMistVeil.position.set(midCourse.x, waterLevelY + 24, midCourse.z);
-  mountainMistVeil.material = mistMat;
-  mountainMistVeil.isPickable = false;
-  mountainMistVeil.applyFog = false;
-  mountainMistVeil.freezeWorldMatrix();
-
   const farHorizonVeil = MeshBuilder.CreateCylinder(
     'wallaceFarHorizonSoftBlurVeil',
-    { diameter: 1240, height: 150, tessellation: 40, cap: Mesh.NO_CAP },
+    { diameter: 1240, height: 150, tessellation: 32, cap: Mesh.NO_CAP },
     scene,
   );
   farHorizonVeil.position.set(midCourse.x, waterLevelY + 46, midCourse.z);
@@ -211,7 +199,6 @@ export function createCoastalSeaScenery(
       mistMat.emissiveColor.copyFrom(col);
     },
     dispose: () => {
-      mountainMistVeil.dispose();
       farHorizonVeil.dispose();
       mistMat.dispose();
       mistTex.dispose();

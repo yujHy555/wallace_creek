@@ -163,6 +163,7 @@ export class SceneMaterialInspector {
   private records = new Map<string, InternalMaterialRecord>();
   private meshToId = new Map<AbstractMesh, string>();
   private highlightLayer: HighlightLayer | null = null;
+  private cachedCatalog: SceneMaterialItem[] | null = null;
 
   public setHighlightOutline(id: string | null): void {
     if (this.highlightLayer) {
@@ -199,20 +200,27 @@ export class SceneMaterialInspector {
   public dispose(): void {
     this.highlightLayer?.dispose();
     this.highlightLayer = null;
+    this.records.clear();
+    this.meshToId.clear();
+    this.cachedCatalog = null;
   }
 
   public indexSceneMeshes(meshes: AbstractMesh[]): void {
     this.records.clear();
     this.meshToId.clear();
+    this.cachedCatalog = null;
 
     for (const mesh of meshes) {
-      if (!mesh.material || mesh.getTotalVertices() <= 0) continue;
+      if (mesh.isDisposed() || !mesh.material || mesh.getTotalVertices() <= 0) continue;
       const matName = mesh.material.name ?? '';
       const lower = matName.toLowerCase();
 
-      // Skip internal HUD/FX/sky/parametric-turf materials (turf, rough & banks have dedicated TURF studio controls!)
+      // Skip internal HUD/FX/sky/parametric-turf & removed mountain materials!
       if (
         !matName ||
+        lower === 'material' ||
+        lower === 'material_1' ||
+        mesh.name.toLowerCase().includes('mountain') ||
         lower.includes('wallaceparametricturf') ||
         lower.includes('wallacerealisticfringe') ||
         lower.includes('wallacestylizedrough') ||
@@ -271,6 +279,7 @@ export class SceneMaterialInspector {
   }
 
   public getCatalog(): SceneMaterialItem[] {
+    if (this.cachedCatalog) return this.cachedCatalog;
     const order: Record<SceneMaterialItem['category'], number> = {
       Trees: 0,
       Props: 1,
@@ -278,7 +287,7 @@ export class SceneMaterialInspector {
       Course: 3,
       Player: 4,
     };
-    return Array.from(this.records.values())
+    this.cachedCatalog = Array.from(this.records.values())
       .map((r) => ({
         id: r.id,
         label: r.label,
@@ -288,6 +297,7 @@ export class SceneMaterialInspector {
         modified: r.modified,
       }))
       .sort((a, b) => order[a.category] - order[b.category] || a.label.localeCompare(b.label));
+    return this.cachedCatalog;
   }
 
   public updateMaterial(id: string, partial: Partial<EditableMaterialParams>): void {
@@ -295,6 +305,7 @@ export class SceneMaterialInspector {
     if (!rec) return;
     rec.current = { ...rec.current, ...partial };
     rec.modified = true;
+    this.cachedCatalog = null;
     for (const mat of rec.materials) {
       applyParamsToMaterial(mat, rec.current);
     }
@@ -305,6 +316,7 @@ export class SceneMaterialInspector {
     if (!rec) return;
     rec.current = { ...rec.initial };
     rec.modified = false;
+    this.cachedCatalog = null;
     for (const mat of rec.materials) {
       applyParamsToMaterial(mat, rec.current);
     }

@@ -11,6 +11,7 @@ import {
   GripHorizontal,
   Leaf,
   Sliders,
+  Smartphone,
   Sparkles,
   Sun,
   User,
@@ -77,6 +78,8 @@ interface DevZonePanelProps {
   windDirDeg: number;
   fps: number;
   hideTopPill?: boolean;
+  externalOpen?: boolean;
+  onExternalOpenChange?: (open: boolean) => void;
   onApplyPreset: (id: HdriPresetId) => void;
   onUpdateLighting: (partial: Partial<LightingSettings>) => void;
   onUpdateCameraSettings: (partial: Partial<CameraSettings>) => void;
@@ -144,6 +147,8 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   windDirDeg,
   fps,
   hideTopPill = false,
+  externalOpen,
+  onExternalOpenChange,
   onApplyPreset,
   onUpdateLighting,
   onUpdateCameraSettings,
@@ -165,7 +170,13 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
   onToggleGreenInspect,
   onUpdateWind,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = externalOpen !== undefined ? externalOpen : internalOpen;
+  const setOpen = (next: boolean) => {
+    setInternalOpen(next);
+    onExternalOpenChange?.(next);
+  };
+  const [copiedMobileCam, setCopiedMobileCam] = useState(false);
   const [tab, setTab] = useState<'sky' | 'post' | 'turf' | 'obj' | 'player' | 'cam'>('sky');
   const [turfZone, setTurfZone] = useState<'green' | 'tee_outer' | 'fringe' | 'rough' | 'bank' | 'bunker' | 'bunker_fringe'>('green');
   const [objCat, setObjCat] = useState<'All' | SceneMaterialItem['category']>('All');
@@ -2698,10 +2709,10 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                 </label>
               </div>
 
-              {/* Camera Pullback Icon Settings (-5m back, +2m up, 3s hold default!) */}
+              {/* Camera Pullback Toggle Settings (-5m back, +2m up, stays pulled back until clicked again!) */}
               <div className="bg-slate-950/45 rounded-2xl p-3 border border-amber-300/35 space-y-2.5">
                 <div className="text-[10px] font-black text-amber-300 uppercase">
-                  PULLBACK CAMERA BUTTON
+                  PULLBACK CAMERA BUTTON (TOGGLE ON/OFF)
                 </div>
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
@@ -2734,20 +2745,203 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
                     className="w-full accent-amber-400 cursor-pointer"
                   />
                 </label>
+              </div>
 
+              {/* ==================== DEDICATED MOBILE CAMERA CONTROLS ==================== */}
+              <div className="bg-slate-950/60 rounded-2xl p-3 border-2 border-fuchsia-400/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 text-[10px] font-black text-fuchsia-300 uppercase">
+                    <Smartphone className="w-3.5 h-3.5" />
+                    MOBILE CAMERA CONTROLS
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateCameraSettings({
+                          previewMobileCamOnDesktop: !cameraSettings.previewMobileCamOnDesktop,
+                        })
+                      }
+                      className={`px-2 py-0.5 rounded-full text-[9.5px] font-black cursor-pointer transition ${
+                        cameraSettings.previewMobileCamOnDesktop
+                          ? 'bg-fuchsia-400 text-slate-950'
+                          : 'bg-slate-700 hover:bg-slate-600 text-white'
+                      }`}
+                      title="Preview the Mobile Camera framing live right now even on Desktop"
+                    >
+                      {cameraSettings.previewMobileCamOnDesktop ? 'PREVIEWING MOBILE' : 'PREVIEW ON DESKTOP'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const mobileCamJson = JSON.stringify(
+                          {
+                            mobileShotBackDist: cameraSettings.mobileShotBackDist,
+                            mobileShotHeightM: cameraSettings.mobileShotHeightM,
+                            mobileShotSideOffsetM: cameraSettings.mobileShotSideOffsetM,
+                            mobileShotTargetY: cameraSettings.mobileShotTargetY,
+                            mobileFovDeg: cameraSettings.mobileFovDeg,
+                            mobilePuttBackDist: cameraSettings.mobilePuttBackDist,
+                            mobilePuttHeightM: cameraSettings.mobilePuttHeightM,
+                            mobilePuttTargetY: cameraSettings.mobilePuttTargetY,
+                          },
+                          null,
+                          2,
+                        );
+                        try {
+                          await navigator.clipboard.writeText(mobileCamJson);
+                        } catch {
+                          const ta = document.createElement('textarea');
+                          ta.value = mobileCamJson;
+                          document.body.appendChild(ta);
+                          ta.select();
+                          document.execCommand('copy');
+                          document.body.removeChild(ta);
+                        }
+                        setCopiedMobileCam(true);
+                        window.setTimeout(() => setCopiedMobileCam(false), 2200);
+                      }}
+                      className={`px-2 py-0.5 rounded-full text-[9.5px] font-black cursor-pointer transition ${
+                        copiedMobileCam ? 'bg-emerald-400 text-slate-950' : 'bg-sky-600 hover:bg-sky-500 text-white'
+                      }`}
+                      title="Copy Mobile Camera JSON values to paste & save as permanent defaults"
+                    >
+                      {copiedMobileCam ? 'COPIED!' : 'COPY MOBILE CAM'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="text-[9.5px] text-fuchsia-200/80 font-bold">
+                  Mobile Shot / Tee / Fairway Camera
+                </div>
                 <label className="block">
                   <div className="flex justify-between mb-0.5">
-                    <span>Pullback Hold Duration</span>
-                    <span>{cameraSettings.pullbackHoldSec.toFixed(1)} s</span>
+                    <span>Mobile Shot Distance Behind</span>
+                    <span>{cameraSettings.mobileShotBackDist.toFixed(1)} m</span>
                   </div>
                   <input
                     type="range"
-                    min={0.5}
+                    min={5.0}
+                    max={18.0}
+                    step={0.1}
+                    value={cameraSettings.mobileShotBackDist}
+                    onChange={(e) => onUpdateCameraSettings({ mobileShotBackDist: Number(e.target.value) })}
+                    className="w-full accent-fuchsia-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mobile Shot Camera Height</span>
+                    <span>{cameraSettings.mobileShotHeightM.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.0}
                     max={8.0}
-                    step={0.5}
-                    value={cameraSettings.pullbackHoldSec}
-                    onChange={(e) => onUpdateCameraSettings({ pullbackHoldSec: Number(e.target.value) })}
-                    className="w-full accent-amber-400 cursor-pointer"
+                    step={0.05}
+                    value={cameraSettings.mobileShotHeightM}
+                    onChange={(e) => onUpdateCameraSettings({ mobileShotHeightM: Number(e.target.value) })}
+                    className="w-full accent-fuchsia-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mobile Shot Side Offset</span>
+                    <span>{cameraSettings.mobileShotSideOffsetM.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-3.5}
+                    max={3.5}
+                    step={0.05}
+                    value={cameraSettings.mobileShotSideOffsetM}
+                    onChange={(e) => onUpdateCameraSettings({ mobileShotSideOffsetM: Number(e.target.value) })}
+                    className="w-full accent-fuchsia-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mobile Shot Look Pitch</span>
+                    <span>{cameraSettings.mobileShotTargetY.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-8.0}
+                    max={4.0}
+                    step={0.05}
+                    value={cameraSettings.mobileShotTargetY}
+                    onChange={(e) => onUpdateCameraSettings({ mobileShotTargetY: Number(e.target.value) })}
+                    className="w-full accent-fuchsia-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mobile Field of View (FOV)</span>
+                    <span>{Math.round(cameraSettings.mobileFovDeg)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={34}
+                    max={72}
+                    step={1}
+                    value={cameraSettings.mobileFovDeg}
+                    onChange={(e) => onUpdateCameraSettings({ mobileFovDeg: Number(e.target.value) })}
+                    className="w-full accent-fuchsia-400 cursor-pointer"
+                  />
+                </label>
+
+                <div className="text-[9.5px] text-lime-200/85 font-bold pt-1 border-t border-fuchsia-300/20">
+                  Mobile Green Putting Camera
+                </div>
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mobile Putt Distance Behind</span>
+                    <span>{cameraSettings.mobilePuttBackDist.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.5}
+                    max={9.0}
+                    step={0.1}
+                    value={cameraSettings.mobilePuttBackDist}
+                    onChange={(e) => onUpdateCameraSettings({ mobilePuttBackDist: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mobile Putt Camera Height</span>
+                    <span>{cameraSettings.mobilePuttHeightM.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={4.5}
+                    step={0.05}
+                    value={cameraSettings.mobilePuttHeightM}
+                    onChange={(e) => onUpdateCameraSettings({ mobilePuttHeightM: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </label>
+
+                <label className="block">
+                  <div className="flex justify-between mb-0.5">
+                    <span>Mobile Putt Look Pitch</span>
+                    <span>{cameraSettings.mobilePuttTargetY.toFixed(2)} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-4.0}
+                    max={2.0}
+                    step={0.05}
+                    value={cameraSettings.mobilePuttTargetY}
+                    onChange={(e) => onUpdateCameraSettings({ mobilePuttTargetY: Number(e.target.value) })}
+                    className="w-full accent-lime-400 cursor-pointer"
                   />
                 </label>
               </div>

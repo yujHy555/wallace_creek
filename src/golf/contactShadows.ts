@@ -41,6 +41,7 @@ export class ContactShadowSystem {
   private ballContactShadow: Mesh;
   private ballShadowMat: StandardMaterial;
   private golferMat: StandardMaterial;
+  private golferStanceMat: StandardMaterial;
 
   constructor(scene: Scene) {
 
@@ -97,7 +98,8 @@ export class ContactShadowSystem {
       { width: 1.05, height: 0.72, subdivisions: 1 },
       scene,
     );
-    this.golferStanceShadow.material = createShadowMat('wallaceGolferStanceAoMat', 0.36);
+    this.golferStanceMat = createShadowMat('wallaceGolferStanceAoMat', 0.36);
+    this.golferStanceShadow.material = this.golferStanceMat;
     this.golferStanceShadow.position.set(0, 0.012, 0);
     this.golferStanceShadow.isPickable = false;
     this.golferStanceShadow.parent = this.golferShadowRoot;
@@ -414,6 +416,7 @@ export class ContactShadowSystem {
     this.golferStanceShadow.dispose();
     this.golferShadowRoot.dispose();
     this.golferMat.dispose();
+    this.golferStanceMat.dispose();
     this.staticMasterMesh.dispose();
     this.staticMat.dispose();
     this.aoTex.dispose();

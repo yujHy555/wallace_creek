@@ -25,6 +25,21 @@ body,
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   font-family: var(--font-arcade);
+  touch-action: manipulation;
+}
+
+button,
+[role='button'] {
+  touch-action: manipulation;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .safe-hud {

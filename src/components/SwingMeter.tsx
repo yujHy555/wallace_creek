@@ -88,15 +88,21 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
 
   let ctaLabel =
     club.category === 'putter'
-      ? 'TAP OR SPACE TO PUTT!'
+      ? snap.swingStyle === 'flow'
+        ? 'FLOW PUTT · TAP OR SPACE!'
+        : 'TAP OR SPACE TO PUTT!'
       : shotCurveSelecting
         ? `CLICK OR SPACE TO LOCK ${shotCurveMode.toUpperCase()} (${curvePct}%)!`
         : shotCurveMode !== 'straight' && Math.abs(shotCurveLockedAmount) > 0.01
           ? `${shotCurveMode.toUpperCase()} ${curvePct}% LOCKED · TAP TO SWING!`
-          : `TAP OR SPACE TO SWING! · LOFT ${snap.actualLaunchDeg}°`;
+          : snap.swingStyle === 'flow'
+            ? `FLOW HIT (3-CLICK FIRST) · LOFT ${snap.actualLaunchDeg}°`
+            : `TAP OR SPACE TO SWING! · LOFT ${snap.actualLaunchDeg}°`;
   if (phase === 'backswing') ctaLabel = `LOCK POWER! (${Math.round(activePower * 100)}% · ${estDistM} M)`;
   else if (phase === 'accuracy') ctaLabel = 'HIT GREEN SWEET SPOT!';
-  else if (phase === 'flight' || phase === 'downswing') {
+  else if (phase === 'downswing' && snap.swingStyle === 'flow') {
+    ctaLabel = `FLOW SWING · ${Math.round(activePower * 100)}% POWER`;
+  } else if (phase === 'flight' || phase === 'downswing') {
     ctaLabel =
       lastCarryM > 0
         ? `CARRY ${lastCarryM.toFixed(1)} M · TOTAL ${lastTotalM.toFixed(1)} M · APEX ${lastApexM.toFixed(1)} M`
@@ -105,15 +111,16 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
     ctaLabel = 'TAP OR SPACE TO PLAY!';
   }
 
-  const handleCurveBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleCurveBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
     e.stopPropagation();
     if (!onLockCurve || shotCurveMode === 'straight') return;
     if (shotCurveSelecting) {
-      // 1-Click lock right at the live sweeping needle position!
+      // Instant 0ms 1-Tap lock right at the live sweeping needle position!
       onLockCurve();
       return;
     }
-    // If already locked, tapping directly on the active half of the bar lets you adjust instantly!
+    // If already locked, tapping directly on the active half of the bar adjusts instantly!
     const rect = e.currentTarget.getBoundingClientRect();
     const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     if (shotCurveMode === 'draw' && normX <= 0.52) {
@@ -194,8 +201,8 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
           {/* 1-Click Draw (Center -> Left) / Fade (Center -> Right) Curve Strength Bar */}
           {shotCurveMode !== 'straight' && (
             <div
-              onClick={handleCurveBarClick}
-              className="relative w-full cursor-pointer rounded-full overflow-visible"
+              onPointerDown={handleCurveBarPointerDown}
+              className="relative w-full cursor-pointer rounded-full overflow-visible touch-none"
               style={{
                 height: compact ? 18 : 28,
                 background: 'linear-gradient(180deg, rgba(13,26,60,0.95), rgba(8,16,38,0.98))',
@@ -281,10 +288,15 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
         </div>
       )}
 
-      {/* Extra-Large Prominent Smiling Glowing Arcade 3-Click Swing Arc (consistent proportional scale!) */}
+      {/* Extra-Large Prominent Smiling Glowing Arcade 3-Click Swing Arc (0ms instant touch/pointer response!) */}
       <div
-        onClick={onSwingClick}
-        className="relative cursor-pointer w-full opacity-100"
+        onPointerDown={(e) => {
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          e.preventDefault();
+          e.stopPropagation();
+          onSwingClick();
+        }}
+        className="relative cursor-pointer w-full opacity-100 touch-none"
         style={{
           maxWidth: compact ? 450 : 680,
           aspectRatio: '420 / 126',
@@ -300,24 +312,26 @@ export const SwingMeter: React.FC<SwingMeterProps> = ({
               <stop offset="78%" stopColor="#ff7b1c" />
               <stop offset="100%" stopColor="#ef1d26" />
             </linearGradient>
-            <filter id="cyanGlow" x="-15%" y="-30%" width="130%" height="160%">
-              <feGaussianBlur stdDeviation="4.5" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
+            {!compact && (
+              <filter id="cyanGlow" x="-15%" y="-30%" width="130%" height="160%">
+                <feGaussianBlur stdDeviation="4.5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            )}
           </defs>
 
-          {/* Outer luminous cyan arcade aura */}
+          {/* Outer luminous cyan arcade aura (lightweight zero-blur stroke on mobile for instant 60 FPS taps!) */}
           <path
             d="M 69 39 A 282 282 0 0 0 351 39"
             fill="none"
             stroke="#56f0ff"
-            strokeWidth="33"
+            strokeWidth={compact ? '36' : '33'}
             strokeLinecap="round"
-            opacity="0.44"
-            filter="url(#cyanGlow)"
+            opacity={compact ? '0.32' : '0.44'}
+            filter={compact ? undefined : 'url(#cyanGlow)'}
           />
 
           {/* Crisp dark navy cartoon rim */}

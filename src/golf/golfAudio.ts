@@ -13,6 +13,9 @@ class GolfAudioManager {
   private seagullTimer: number | null = null;
   private waveTimer: number | null = null;
   private ambientNoiseBuf: AudioBuffer | null = null;
+  private ambientScheduledSources: AudioScheduledSourceNode[] = [];
+  private ambientCleanupNodes: AudioNode[] = [];
+  private lastCamZoomMs = 0;
   private _muted = false;
 
   public get muted(): boolean {
@@ -33,9 +36,23 @@ class GolfAudioManager {
       if (Ctor) this.ctx = new Ctor();
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  /** Pauses audio processing cleanly when browser tab is hidden/minimized (saves CPU/driver load). */
+  public suspend(): void {
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  /** Resumes audio processing cleanly when browser tab becomes active again. */
+  public resume(): void {
+    if (this.ctx && this.ctx.state === 'suspended' && !this._muted) {
+      void this.ctx.resume().catch(() => {});
+    }
   }
 
   public unlockAndPreload(): void {
@@ -78,6 +95,14 @@ class GolfAudioManager {
     gain.gain.value = Math.max(0.05, Math.min(1.2, volume));
     src.connect(gain);
     gain.connect(ctx.destination);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        gain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
     src.start(0);
     return true;
   }
@@ -139,6 +164,122 @@ class GolfAudioManager {
     if (!this.playBuffer('hole', 0.95, 1.0)) {
       this.playUiClick(880);
     }
+  }
+
+  /**
+   * Subtle, sleek futuristic drone/lens-servo zoom whoosh for automated camera moves & transitions.
+   * Layered with an airy filtered sweep + delicate glassy harmonic glide (zero harshness, auto-disconnects!).
+   */
+  public playCameraZoom(kind: 'in' | 'out' | 'sweep' | 'orbit' = 'sweep'): void {
+    if (this._muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastCamZoomMs < 180) return;
+    this.lastCamZoomMs = nowMs;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const dur =
+      kind === 'sweep' ? 0.56 : kind === 'orbit' ? 0.52 : kind === 'out' ? 0.36 : 0.32;
+
+    // 1. Airy silk-filtered futuristic whoosh layer
+    const sampleCount = Math.max(256, Math.floor(ctx.sampleRate * dur));
+    const noiseBuf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    let lpState = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      // Soft pink-ish smoothed noise so it feels silky & futuristic rather than static hiss
+      lpState = lpState * 0.72 + (Math.random() * 2 - 1) * 0.28;
+      data[i] = lpState;
+    }
+
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = noiseBuf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = kind === 'orbit' ? 3.2 : 2.4;
+    if (kind === 'out') {
+      bp.frequency.setValueAtTime(340, now);
+      bp.frequency.exponentialRampToValueAtTime(1280, now + dur * 0.85);
+    } else if (kind === 'in') {
+      bp.frequency.setValueAtTime(1180, now);
+      bp.frequency.exponentialRampToValueAtTime(320, now + dur * 0.85);
+    } else if (kind === 'orbit') {
+      bp.frequency.setValueAtTime(380, now);
+      bp.frequency.exponentialRampToValueAtTime(1450, now + dur * 0.55);
+      bp.frequency.exponentialRampToValueAtTime(640, now + dur);
+    } else {
+      bp.frequency.setValueAtTime(320, now);
+      bp.frequency.exponentialRampToValueAtTime(1120, now + dur * 0.45);
+      bp.frequency.exponentialRampToValueAtTime(420, now + dur);
+    }
+
+    const noiseGain = ctx.createGain();
+    const noisePeak = kind === 'sweep' ? 0.055 : 0.048;
+    noiseGain.gain.setValueAtTime(0.0001, now);
+    noiseGain.gain.linearRampToValueAtTime(noisePeak, now + dur * 0.24);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    noiseSrc.connect(bp);
+    bp.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noiseSrc.onended = () => {
+      try {
+        noiseSrc.disconnect();
+        bp.disconnect();
+        noiseGain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
+    noiseSrc.start(now);
+    noiseSrc.stop(now + dur + 0.03);
+
+    // 2. Subtle glassy futuristic servo harmonic glide (clean pure fifth shimmer, very refined!)
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    osc1.type = 'sine';
+    osc2.type = 'triangle';
+
+    const fStart = kind === 'out' ? 270 : kind === 'in' ? 460 : kind === 'orbit' ? 310 : 290;
+    const fEnd = kind === 'out' ? 460 : kind === 'in' ? 275 : kind === 'orbit' ? 540 : 410;
+
+    osc1.frequency.setValueAtTime(fStart, now);
+    osc1.frequency.exponentialRampToValueAtTime(fEnd, now + dur * 0.88);
+    osc2.frequency.setValueAtTime(fStart * 1.498, now);
+    osc2.frequency.exponentialRampToValueAtTime(fEnd * 1.498, now + dur * 0.88);
+
+    const toneFilter = ctx.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.frequency.setValueAtTime(1600, now);
+
+    const toneGain = ctx.createGain();
+    const tonePeak = kind === 'orbit' ? 0.026 : 0.021;
+    toneGain.gain.setValueAtTime(0.0001, now);
+    toneGain.gain.linearRampToValueAtTime(tonePeak, now + dur * 0.22);
+    toneGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc1.connect(toneFilter);
+    osc2.connect(toneFilter);
+    toneFilter.connect(toneGain);
+    toneGain.connect(ctx.destination);
+
+    osc1.onended = () => {
+      try {
+        osc1.disconnect();
+        osc2.disconnect();
+        toneFilter.disconnect();
+        toneGain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + dur + 0.03);
+    osc2.stop(now + dur + 0.03);
   }
 
   public playUiClick(freq = 560): void {
@@ -239,6 +380,8 @@ class GolfAudioManager {
     windSrc.start();
     gustLfo.start();
     gustAmpLfo.start();
+    this.ambientScheduledSources.push(windSrc, gustLfo, gustAmpLfo);
+    this.ambientCleanupNodes.push(master, windFilter, windGain, gustDepth, gustAmpDepth);
     this.windGain = windGain;
     this.windFilter = windFilter;
 
@@ -257,6 +400,8 @@ class GolfAudioManager {
     creekHp.connect(creekGain);
     creekGain.connect(master);
     creekSrc.start();
+    this.ambientScheduledSources.push(creekSrc);
+    this.ambientCleanupNodes.push(creekHp, creekGain);
 
     this.ambientNoiseBuf = noiseBuf;
 
@@ -275,6 +420,8 @@ class GolfAudioManager {
     oceanBaseLp.connect(oceanBaseGain);
     oceanBaseGain.connect(master);
     oceanBaseSrc.start();
+    this.ambientScheduledSources.push(oceanBaseSrc);
+    this.ambientCleanupNodes.push(oceanBaseLp, oceanBaseGain);
 
     const scheduleSeaWave = () => {
       // Natural ocean wave interval (6.5s – 11.5s) with organic surge, cresting foam & receding wash!
@@ -367,6 +514,16 @@ class GolfAudioManager {
       g.connect(dest);
     }
 
+    src.onended = () => {
+      try {
+        src.disconnect();
+        lp.disconnect();
+        g.disconnect();
+        pan?.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
     src.start(now, Math.random() * 3.0);
     src.stop(now + totalDur + 0.1);
   }
@@ -430,6 +587,21 @@ class GolfAudioManager {
       formant.connect(env);
       env.connect(target);
 
+      const isLastCall = c === callCount - 1;
+      osc1.onended = () => {
+        try {
+          osc1.disconnect();
+          osc2.disconnect();
+          g1.disconnect();
+          g2.disconnect();
+          formant.disconnect();
+          env.disconnect();
+          if (isLastCall) pan?.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
+
       osc1.start(t0);
       osc2.start(t0);
       osc1.stop(tEnd + 0.04);
@@ -471,7 +643,9 @@ class GolfAudioManager {
             ];
 
     const vol = 0.018 + Math.random() * 0.02;
-    for (const n of notes) {
+    for (let idx = 0; idx < notes.length; idx++) {
+      const n = notes[idx];
+      const isLastNote = idx === notes.length - 1;
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sine';
@@ -484,6 +658,15 @@ class GolfAudioManager {
 
       osc.connect(g);
       g.connect(target);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          g.disconnect();
+          if (isLastNote) pan?.disconnect();
+        } catch {
+          // already disconnected
+        }
+      };
       osc.start(now + n.t);
       osc.stop(now + n.t + n.dur + 0.02);
     }
@@ -502,6 +685,27 @@ class GolfAudioManager {
       window.clearTimeout(this.waveTimer);
       this.waveTimer = null;
     }
+    for (const s of this.ambientScheduledSources) {
+      try {
+        s.stop();
+        s.disconnect();
+      } catch {
+        // already stopped
+      }
+    }
+    this.ambientScheduledSources = [];
+    for (const node of this.ambientCleanupNodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // already disconnected
+      }
+    }
+    this.ambientCleanupNodes = [];
+    this.ambientMasterGain = null;
+    this.windGain = null;
+    this.windFilter = null;
+    this.ambientStarted = false;
   }
 
   private playNoiseBurst(durSec: number, cutoffHz: number, volume: number): void {
@@ -523,6 +727,15 @@ class GolfAudioManager {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
     src.start();
   }
 }
