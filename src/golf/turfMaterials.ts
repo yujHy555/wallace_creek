@@ -1161,7 +1161,7 @@ export const DEFAULT_BANK_MATERIAL: BankMaterialSettings = {
   roughness: 0.9,
   topHex: '#d49052',
   deepHex: '#7d441f',
-  mossHex: '#6ea31e',
+  mossHex: '#8fb85a',
 };
 
 export interface BankMaterialPreset {
@@ -1470,8 +1470,8 @@ class StylizedBankPlugin extends MaterialPluginBase {
             float aboveWaterMask = smoothstep(bWetH * 0.5, bWetH * 1.45, hAboveWater);
             float mossEdge = smoothstep(0.24, 0.74, bankFbm(wp.xz * 0.85) + (strataH - 0.5) * 0.32);
             float mossAmt = clamp(upFacing * aboveWaterMask * (0.45 + 0.55 * mossEdge) * bMoss * 1.25, 0.0, 0.94);
-            // Deep soft under-moss shadow right below overhanging grass lip!
-            float underLipShadow = (1.0 - mossAmt) * smoothstep(0.18, 0.45, normalW.y) * aboveWaterMask * bMoss * 0.24;
+            // Deep soft under-moss shadow right below overhanging grass lip (kept very subtle to avoid dark seam lines!)
+            float underLipShadow = (1.0 - mossAmt) * smoothstep(0.18, 0.45, normalW.y) * aboveWaterMask * bMoss * 0.06;
             bankCol *= 1.0 - underLipShadow;
             vec3 painterlyMoss = uBankMossCol * (0.84 + 0.32 * edgeWear + (fineSoil - 0.5) * 0.18);
             bankCol = mix(bankCol, painterlyMoss, mossAmt);
@@ -1529,9 +1529,9 @@ export function createStylizedBankMaterial(
   const mat = new PBRMaterial('wallaceStylizedBankMat', scene);
   mat.albedoColor = Color3.White();
   mat.metallic = 0.0;
-  mat.roughness = Math.max(0.7, initial.roughness);
-  mat.specularIntensity = 0.26;
-  mat.environmentIntensity = 0.36;
+  mat.roughness = Math.max(0.76, initial.roughness);
+  mat.specularIntensity = 0.11;
+  mat.environmentIntensity = 0.22;
   // Two-sided on creek banks so shoreline walls stay 100% solid from every angle!
   mat.backFaceCulling = false;
   mat.twoSidedLighting = true;

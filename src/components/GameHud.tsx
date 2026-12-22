@@ -112,6 +112,8 @@ interface GameHudProps {
   onToggleGreenInspect: () => void;
   onUpdateWind: (speedMs: number, dirDeg: number) => void;
   onRandomizeWind: () => void;
+  onInspectMapArea: (worldX: number, worldZ: number) => void;
+  onCancelMapInspect: () => void;
 }
 
 interface ViewportProfile {
@@ -219,12 +221,25 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleGreenInspect,
   onUpdateWind,
   onRandomizeWind,
+  onInspectMapArea,
+  onCancelMapInspect,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'controls' | 'course'>('controls');
   const [devZoneOpen, setDevZoneOpen] = useState(false);
-  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [openAccordion, setOpenAccordion] = useState<'cameras' | 'course' | 'options' | null>(null);
   const vp = useViewportProfile();
+
+  const toggleAccordion = (key: 'cameras' | 'course' | 'options') => {
+    setOpenAccordion((prev) => (prev === key ? null : key));
+  };
+
+  // Auto-fold any open edge accordion when starting a swing or watching flight so the view stays spotless!
+  useEffect(() => {
+    if (snap.phase === 'backswing' || snap.phase === 'accuracy' || snap.phase === 'flight') {
+      setOpenAccordion(null);
+    }
+  }, [snap.phase]);
 
   const {
     phase,
@@ -246,6 +261,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     backspinEligible,
     backspinWindowActive,
     cameraMode,
+    mapInspectTip,
     pullbackActive,
     greenGridVisible,
     ballGridVisible,
@@ -299,43 +315,56 @@ export const GameHud: React.FC<GameHudProps> = ({
       action();
     };
 
-  // Only allocate the 12 mobile tool buttons & Lucide icons on compact viewports (0 allocation on desktop!)
-  const mobileToolItems: Array<{
+  type AccordionItem = {
     id: string;
     label: string;
     title: string;
     activeClass?: string;
+    useNativeClick?: boolean;
     icon: React.ReactNode;
     onPress: () => void;
-  }> = vp.isCompact
-    ? [
+  };
+
+  const accIconCls = vp.isCompact ? 'w-5.5 h-5.5' : 'w-7 h-7 sm:w-8 sm:h-8';
+
+  // Unified Accordion Menus (ALL 14 tools organized cleanly across ALL versions: 1920x1080, ultrawide, laptop, tablet & mobile!)
+  const cameraAccordionItems: AccordionItem[] = [
     {
-      id: 'flow',
-      label: swingStyle === 'flow' ? 'FLOW ON' : 'FLOW HIT',
-      title: swingStyle === 'flow' ? 'Flow Hit Active — Tap for Classic' : 'Classic Swing — Tap for Flow Hit',
-      activeClass: swingStyle === 'flow' ? 'arcade-btn-gold' : undefined,
-      icon: <Zap className="w-6 h-6" strokeWidth={2.4} />,
-      onPress: () => onToggleSwingStyle(),
+      id: 'scout',
+      label: 'SCOUT',
+      title: 'Toggle Scout / Green Camera (C)',
+      activeClass: cameraMode === 'scout' ? 'arcade-btn-green ring-2 ring-yellow-300' : undefined,
+      icon: <Camera className={accIconCls} strokeWidth={2.35} />,
+      onPress: () => {
+        clickSfx(650);
+        onToggleScout();
+      },
     },
     {
       id: 'pullback',
       label: pullbackActive ? 'RETURN' : 'PULLBACK',
-      title: pullbackActive ? 'Return Camera to Shot View' : 'Pull Camera Back (stays pulled back until clicked again)',
+      title: pullbackActive
+        ? 'Return Camera to Shot View'
+        : 'Pull Camera Back (stays pulled back until clicked again)',
       activeClass: pullbackActive ? 'arcade-btn-gold animate-pulse' : undefined,
-      icon: <ZoomOut className="w-6 h-6" strokeWidth={2.4} />,
+      icon: <ZoomOut className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
         clickSfx(640);
         onTogglePullback();
       },
     },
     {
-      id: 'pin',
-      label: 'NEW PIN',
-      title: 'Move Pin to Random Position on Green',
-      icon: <Flag className="w-6 h-6 text-rose-300" strokeWidth={2.4} />,
+      id: 'flyover',
+      label: 'FLYOVER',
+      title:
+        phase === 'flyover'
+          ? 'Cancel Flythrough (V)'
+          : 'Hole Flythrough: Tee → Green → 360° Orbit (V)',
+      activeClass: phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : undefined,
+      icon: <Plane className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
-        clickSfx(720);
-        onRandomizePin();
+        clickSfx(680);
+        onToggleFlyover();
       },
     },
     {
@@ -343,29 +372,21 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: '360° CAM',
       title: '360° Continuous Green Fly-Around',
       activeClass: cameraMode === 'green_orbit' ? 'arcade-btn-gold animate-pulse' : undefined,
-      icon: <Orbit className="w-6 h-6" strokeWidth={2.4} />,
+      icon: <Orbit className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
         clickSfx(690);
         onToggleGreenOrbit();
       },
     },
-    {
-      id: 'flyover',
-      label: 'FLYOVER',
-      title: phase === 'flyover' ? 'Stop Flythrough' : 'Hole Flythrough: Tee → Green → 360° Orbit',
-      activeClass: phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : undefined,
-      icon: <Plane className="w-6 h-6" strokeWidth={2.4} />,
-      onPress: () => {
-        clickSfx(680);
-        onToggleFlyover();
-      },
-    },
+  ];
+
+  const courseAccordionItems: AccordionItem[] = [
     {
       id: 'grid',
       label: 'GRID',
-      title: 'Toggle 3D Green Grid',
+      title: 'Toggle 3D Green Grid (G)',
       activeClass: greenGridVisible ? 'arcade-btn-green' : undefined,
-      icon: <Grid3X3 className="w-6 h-6" strokeWidth={2.4} />,
+      icon: <Grid3X3 className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
         clickSfx(600);
         onToggleGreenGrid();
@@ -374,19 +395,40 @@ export const GameHud: React.FC<GameHudProps> = ({
     {
       id: 'beads',
       label: 'BEADS',
-      title: 'Toggle Ball Grid / Break Beads',
+      title: 'Toggle Ball Grid / Break Beads (B)',
       activeClass: ballGridVisible ? 'arcade-btn-green' : undefined,
-      icon: <CircleDot className="w-6 h-6" strokeWidth={2.4} />,
+      icon: <CircleDot className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
         clickSfx(620);
         onToggleBallGrid();
       },
     },
     {
+      id: 'flow',
+      label: swingStyle === 'flow' ? 'FLOW ON' : 'FLOW HIT',
+      title:
+        swingStyle === 'flow'
+          ? 'Flow Hit Active — Click for Classic Swing'
+          : 'Classic Live Swing — Click for Flow Hit',
+      activeClass: swingStyle === 'flow' ? 'arcade-btn-gold' : undefined,
+      icon: <Zap className={accIconCls} strokeWidth={2.35} />,
+      onPress: () => onToggleSwingStyle(),
+    },
+    {
+      id: 'pin',
+      label: 'NEW PIN',
+      title: 'Move Pin to Random Position on Green',
+      icon: <Flag className={`${accIconCls} text-rose-300`} strokeWidth={2.35} />,
+      onPress: () => {
+        clickSfx(720);
+        onRandomizePin();
+      },
+    },
+    {
       id: 'mulligan',
       label: 'MULLIGAN',
-      title: 'Mulligan / Re-hit',
-      icon: <RotateCcw className="w-6 h-6" strokeWidth={2.4} />,
+      title: 'Mulligan / Re-hit (R)',
+      icon: <RotateCcw className={accIconCls} strokeWidth={2.35} />,
       onPress: () => {
         clickSfx(520);
         onMulligan();
@@ -396,48 +438,40 @@ export const GameHud: React.FC<GameHudProps> = ({
       id: 'restart',
       label: 'RESTART',
       title: 'Restart Hole 1',
-      icon: <RefreshCw className="w-6 h-6 text-yellow-300" strokeWidth={2.4} />,
+      icon: <RefreshCw className={`${accIconCls} text-yellow-300`} strokeWidth={2.35} />,
       onPress: () => {
         clickSfx(480);
         onResetHole();
       },
     },
-    {
-      id: 'dev',
-      label: 'DEV CAM',
-      title: 'Open Dev Zone (Mobile Camera & Studio Controls)',
-      activeClass: devZoneOpen ? 'arcade-btn-gold' : undefined,
-      icon: <Sliders className="w-6 h-6" strokeWidth={2.4} />,
-      onPress: () => {
-        clickSfx(650);
-        setDevZoneOpen((v) => !v);
-        setMobileToolsOpen(false);
-      },
-    },
+  ];
+
+  const optionsAccordionItems: AccordionItem[] = [
     {
       id: 'audio',
       label: muted ? 'MUTED' : 'SOUND',
       title: muted ? 'Unmute Audio' : 'Mute Audio',
       icon: muted ? (
-        <VolumeX className="w-6 h-6 text-rose-300" strokeWidth={2.4} />
+        <VolumeX className={`${accIconCls} text-rose-300`} strokeWidth={2.35} />
       ) : (
-        <Volume2 className="w-6 h-6 text-lime-300" strokeWidth={2.4} />
+        <Volume2 className={`${accIconCls} text-lime-300`} strokeWidth={2.35} />
       ),
       onPress: () => {
         clickSfx(muted ? 660 : 440);
         onToggleMute();
       },
     },
-    ...(fullscreenSupported
+    ...(fullscreenSupported || !vp.isCompact
       ? [
           {
             id: 'fullscreen',
             label: isFullscreen ? 'EXIT FS' : 'FULLSCRN',
-            title: isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen',
+            title: isFullscreen ? 'Exit Fullscreen (F)' : 'Enter Fullscreen (F)',
+            useNativeClick: true,
             icon: isFullscreen ? (
-              <Minimize2 className="w-6 h-6 text-cyan-200" strokeWidth={2.4} />
+              <Minimize2 className={`${accIconCls} text-yellow-300`} strokeWidth={2.35} />
             ) : (
-              <Maximize2 className="w-6 h-6 text-cyan-200" strokeWidth={2.4} />
+              <Maximize2 className={`${accIconCls} text-cyan-200`} strokeWidth={2.35} />
             ),
             onPress: () => {
               clickSfx(700);
@@ -446,8 +480,160 @@ export const GameHud: React.FC<GameHudProps> = ({
           },
         ]
       : []),
-  ]
-    : [];
+    {
+      id: 'settings',
+      label: 'SETTINGS',
+      title: 'Controls, Lighting & Course Settings',
+      icon: <Settings className={accIconCls} strokeWidth={2.35} />,
+      onPress: () => {
+        clickSfx(620);
+        setOpenAccordion(null);
+        setSettingsOpen(true);
+      },
+    },
+    {
+      id: 'dev',
+      label: 'DEV ZONE',
+      title: 'Open Dev Zone Studio Controls',
+      activeClass: devZoneOpen ? 'arcade-btn-gold' : undefined,
+      icon: <Sliders className={accIconCls} strokeWidth={2.35} />,
+      onPress: () => {
+        clickSfx(650);
+        setDevZoneOpen((v) => !v);
+        setOpenAccordion(null);
+      },
+    },
+  ];
+
+  const anyCameraSpecialActive =
+    cameraMode === 'scout' || cameraMode === 'green_orbit' || pullbackActive || phase === 'flyover';
+  const anyCourseToolActive = greenGridVisible || ballGridVisible || swingStyle === 'flow';
+
+  const activeAccordionItems =
+    openAccordion === 'cameras'
+      ? cameraAccordionItems
+      : openAccordion === 'course'
+        ? courseAccordionItems
+        : openAccordion === 'options'
+          ? optionsAccordionItems
+          : [];
+
+  const renderTopAccordionBar = (compactMode: boolean) => (
+    <div className="flex flex-col items-start">
+      <div className="flex items-center gap-2 flex-wrap">
+        <button
+          type="button"
+          onPointerDown={onFastTap(() => {
+            clickSfx(openAccordion === 'cameras' ? 480 : 650);
+            toggleAccordion('cameras');
+          })}
+          className={`${
+            compactMode ? 'px-2.5 h-10 text-[11px] gap-1.5' : 'px-3.5 h-11 sm:h-12 text-xs sm:text-sm gap-2'
+          } rounded-2xl flex items-center font-black tracking-wider uppercase leading-none text-white arcade-text-shadow cursor-pointer active:scale-95 transition shrink-0 touch-none ${
+            openAccordion === 'cameras'
+              ? 'arcade-btn-gold'
+              : anyCameraSpecialActive
+                ? 'arcade-btn-green ring-2 ring-yellow-300'
+                : 'arcade-pill hover:brightness-110'
+          }`}
+          title="Camera Views (Scout, Pullback, Flyover, 360° Orbit)"
+        >
+          <Camera className={compactMode ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 sm:w-6 sm:h-6'} strokeWidth={2.4} />
+          <span>CAM</span>
+          <ChevronDown
+            className={`w-4 h-4 sm:w-4.5 sm:h-4.5 transition-transform duration-200 ${
+              openAccordion === 'cameras' ? 'rotate-180' : ''
+            }`}
+            strokeWidth={2.8}
+          />
+        </button>
+
+        <button
+          type="button"
+          onPointerDown={onFastTap(() => {
+            clickSfx(openAccordion === 'course' ? 480 : 680);
+            toggleAccordion('course');
+          })}
+          className={`${
+            compactMode ? 'px-2.5 h-10 text-[11px] gap-1.5' : 'px-3.5 h-11 sm:h-12 text-xs sm:text-sm gap-2'
+          } rounded-2xl flex items-center font-black tracking-wider uppercase leading-none text-white arcade-text-shadow cursor-pointer active:scale-95 transition shrink-0 touch-none ${
+            openAccordion === 'course' ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
+          }`}
+          title="Course & Shot Tools (Grid, Beads, Flow Hit, New Pin, Mulligan, Restart)"
+        >
+          <LayoutGrid className={compactMode ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 sm:w-6 sm:h-6'} strokeWidth={2.4} />
+          <span>TOOLS</span>
+          {anyCourseToolActive && openAccordion !== 'course' && (
+            <span className="w-2 h-2 rounded-full bg-emerald-300 shadow-[0_0_6px_#6ee7b7]" />
+          )}
+          <ChevronDown
+            className={`w-4 h-4 sm:w-4.5 sm:h-4.5 transition-transform duration-200 ${
+              openAccordion === 'course' ? 'rotate-180' : ''
+            }`}
+            strokeWidth={2.8}
+          />
+        </button>
+
+        <button
+          type="button"
+          onPointerDown={onFastTap(() => {
+            clickSfx(openAccordion === 'options' ? 480 : 620);
+            toggleAccordion('options');
+          })}
+          className={`${
+            compactMode ? 'px-2.5 h-10 text-[11px] gap-1.5' : 'px-3.5 h-11 sm:h-12 text-xs sm:text-sm gap-2'
+          } rounded-2xl flex items-center font-black tracking-wider uppercase leading-none text-white arcade-text-shadow cursor-pointer active:scale-95 transition shrink-0 touch-none ${
+            openAccordion === 'options' ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
+          }`}
+          title="System Options (Sound, Fullscreen, Settings, Dev Zone)"
+        >
+          <Settings className={compactMode ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 sm:w-6 sm:h-6'} strokeWidth={2.4} />
+          <span>MENU</span>
+          {muted && openAccordion !== 'options' && (
+            <span className="w-2 h-2 rounded-full bg-rose-400 shadow-[0_0_6px_#fb7185]" />
+          )}
+          <ChevronDown
+            className={`w-4 h-4 sm:w-4.5 sm:h-4.5 transition-transform duration-200 ${
+              openAccordion === 'options' ? 'rotate-180' : ''
+            }`}
+            strokeWidth={2.8}
+          />
+        </button>
+      </div>
+
+      {/* Smooth Accordion Panel — Generous, Crisp Large Icon Tiles (ALL items always visible!) */}
+      {openAccordion && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="mt-2 grid grid-cols-3 gap-2 p-2 rounded-2xl bg-slate-950/88 backdrop-blur-md border-2 border-sky-300/50 shadow-2xl"
+        >
+          {activeAccordionItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={item.useNativeClick ? item.onPress : undefined}
+              onPointerDown={item.useNativeClick ? undefined : onFastTap(item.onPress)}
+              className={`${
+                compactMode ? 'w-[70px] h-[62px]' : 'w-[90px] h-[76px] sm:w-[98px] sm:h-[82px]'
+              } px-1.5 rounded-2xl flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:brightness-110 active:scale-95 text-white transition ${
+                item.useNativeClick ? '' : 'touch-none'
+              } ${item.activeClass ?? 'arcade-pill'}`}
+              title={item.title}
+            >
+              {item.icon}
+              <span
+                className={`${
+                  compactMode ? 'text-[9px]' : 'text-[10px] sm:text-[11px]'
+                } font-black tracking-tight uppercase leading-none whitespace-nowrap arcade-text-shadow`}
+              >
+                {item.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
   const showBackspinBar = phase === 'flight' && backspinEligible && backspinWindowActive;
   const setBackspinFromPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -768,8 +954,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         >
           {/* ==================== TOP ROW ==================== */}
           <div className="flex items-start justify-between w-full gap-1.5 sm:gap-2">
-            {/* TOP-LEFT: Glossy Pause Button + Clean Hole Pill + Essential Utility Icons */}
-            <div className="flex items-start gap-1.5 sm:gap-3 pointer-events-auto min-w-0">
+            {/* TOP-LEFT: Compact Pause/Quit + Logo + Hole Telemetry + Collapsible TOOLS Accordion */}
+            <div className="flex items-start gap-1.5 sm:gap-2.5 pointer-events-auto min-w-0">
               {/* Top-Left Always-On-Screen Stack: Pause/Menu + Glossy Red Quit Game Button (ALL versions!) */}
               <div className="flex flex-col items-center gap-1.5 shrink-0">
                 <button
@@ -778,22 +964,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                     clickSfx(500);
                     onReturnToMenu();
                   })}
-                  className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
-                    vp.isMobilePortrait
+                  className={`arcade-pill flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
+                    vp.isCompact
                       ? 'w-11 h-11 rounded-xl'
-                      : vp.isShortLandscape
-                        ? 'w-11 h-11 rounded-xl'
-                        : 'w-14 h-14 sm:w-15 sm:h-15 lg:w-16 lg:h-16'
+                      : 'w-13 h-13 xl:w-14 xl:h-14 rounded-2xl'
                   }`}
                   title="Pause / Main Menu"
                 >
                   <Pause
                     className={`${
-                      vp.isMobilePortrait
-                        ? 'w-5 h-5'
-                        : vp.isShortLandscape
-                          ? 'w-5 h-5'
-                          : 'w-7 h-7 lg:w-8 lg:h-8'
+                      vp.isCompact ? 'w-5 h-5' : 'w-6 h-6 xl:w-7 xl:h-7'
                     } fill-white stroke-white`}
                   />
                 </button>
@@ -802,37 +982,25 @@ export const GameHud: React.FC<GameHudProps> = ({
                   onClick={() => {
                     onQuitGame();
                   }}
-                  className={`arcade-btn-red rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
-                    vp.isMobilePortrait
+                  className={`arcade-btn-red flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 ${
+                    vp.isCompact
                       ? 'w-11 h-11 rounded-xl gap-0.5'
-                      : vp.isShortLandscape
-                        ? 'w-11 h-11 rounded-xl gap-0.5'
-                        : 'w-14 h-12 sm:w-15 sm:h-13 lg:w-16 lg:h-14 gap-0.5'
+                      : 'w-13 h-12 xl:w-14 xl:h-13 rounded-2xl gap-0.5'
                   }`}
                   title="Quit Game"
                 >
                   <Power
-                    className={
-                      vp.isMobilePortrait
-                        ? 'w-4.5 h-4.5'
-                        : vp.isShortLandscape
-                          ? 'w-4.5 h-4.5'
-                          : 'w-5 h-5 lg:w-6 lg:h-6'
-                    }
+                    className={vp.isCompact ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 xl:w-6 xl:h-6'}
                     strokeWidth={2.7}
                   />
-                  <span
-                    className={`font-black tracking-wider uppercase leading-none arcade-text-shadow ${
-                      vp.isCompact ? 'text-[8.5px]' : 'text-[9px] lg:text-[10px]'
-                    }`}
-                  >
+                  <span className="font-black tracking-wider uppercase leading-none arcade-text-shadow text-[8.5px] xl:text-[9.5px]">
                     QUIT
                   </span>
                 </button>
               </div>
 
               {vp.isShortLandscape ? (
-                /* ---------- ULTRA-CLEAN FOLDABLE COMPRESSED MOBILE LANDSCAPE TOP-LEFT BAR ---------- */
+                /* ---------- COMPACT MOBILE LANDSCAPE TOP-LEFT + ACCORDION ---------- */
                 <div className="flex flex-col items-start gap-1.5 min-w-0">
                   <div className="arcade-pill px-2.5 py-1 rounded-xl flex items-center gap-1.5 text-white font-black text-[11px] tracking-wide arcade-text-shadow whitespace-nowrap tabular-nums">
                     <span className="text-yellow-300">H{hole.number}</span>
@@ -846,56 +1014,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span className="text-yellow-200">PLAYS {playsLikeM}M</span>
                   </div>
 
-                  {/* Foldable Compressed Mobile Menu: ONLY 1 clean button visible when folded, unfolds into 6-in-a-row larger labeled icons! */}
-                  <div className="flex items-start gap-2">
-                    <button
-                      type="button"
-                      onPointerDown={onFastTap(() => {
-                        clickSfx(mobileToolsOpen ? 480 : 680);
-                        setMobileToolsOpen((v) => !v);
-                      })}
-                      className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shrink-0 touch-none ${
-                        mobileToolsOpen ? 'arcade-btn-gold' : 'arcade-pill'
-                      }`}
-                      title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Tools Menu'}
-                    >
-                      {mobileToolsOpen ? (
-                        <X className="w-6 h-6" strokeWidth={2.6} />
-                      ) : (
-                        <LayoutGrid className="w-6 h-6" strokeWidth={2.4} />
-                      )}
-                      <span className="text-[9px] font-black tracking-wider uppercase leading-none arcade-text-shadow">
-                        {mobileToolsOpen ? 'CLOSE' : 'TOOLS'}
-                      </span>
-                    </button>
-
-                    {mobileToolsOpen && (
-                      <div
-                        onPointerDown={(e) => e.stopPropagation()}
-                        className="no-scrollbar grid grid-cols-6 gap-1.5 p-1.5 min-[740px]:p-2 rounded-2xl bg-slate-950/82 border border-sky-300/45 shadow-2xl max-w-[calc(100vw-268px)] overflow-x-auto"
-                      >
-                        {mobileToolItems.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={item.id === 'fullscreen' ? item.onPress : undefined}
-                            onPointerDown={item.id === 'fullscreen' ? undefined : onFastTap(item.onPress)}
-                            className={`w-[58px] min-[740px]:w-[64px] h-[58px] min-[740px]:h-[62px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white ${
-                              item.id === 'fullscreen' ? '' : 'touch-none'
-                            } ${item.activeClass ?? 'arcade-pill'}`}
-                            title={item.title}
-                          >
-                            {item.icon}
-                            <span className="text-[9px] font-black tracking-tight uppercase leading-none whitespace-nowrap arcade-text-shadow">
-                              {item.label}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  {/* Compact 3-Section Accordion Bar (CAM | TOOLS | MENU — ALL tools always accessible!) */}
+                  {renderTopAccordionBar(true)}
                 </div>
               ) : (
+                /* ---------- DESKTOP (1920x1080+) & TABLET TOP-LEFT + COMPACT 3-SECTION ACCORDION ---------- */
                 <div className="flex flex-col items-start gap-1.5 min-w-0">
                   <img
                     src="/assets/ui/wallace-logo.png"
@@ -903,14 +1026,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                     className={`${
                       vp.isMobilePortrait
                         ? 'w-24 -mt-0.5'
-                        : 'w-52 sm:w-64 lg:w-72 -mt-2'
+                        : 'w-36 sm:w-44 xl:w-48 -mt-1.5'
                     } select-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.48)]`}
                   />
 
-                  {/* Clean Glossy Blue Hole Pill — Real Calculated Hole 1 Metric Data! */}
+                  {/* Clean Compact Glossy Blue Hole Pill */}
                   <div
                     className={`arcade-pill rounded-xl flex items-center text-white font-black tracking-wide arcade-text-shadow whitespace-nowrap ${
-                      vp.isCompact ? 'px-2.5 py-0.5 gap-1 text-[10.5px]' : 'px-5 py-1.5 gap-2.5 text-sm sm:text-lg'
+                      vp.isCompact ? 'px-2.5 py-0.5 gap-1 text-[10.5px]' : 'px-3.5 py-1 gap-2 text-xs sm:text-sm'
                     }`}
                   >
                     <span className="text-yellow-300">{vp.isCompact ? `H${hole.number}` : `HOLE ${hole.number}`}</span>
@@ -920,14 +1043,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span className="text-emerald-300">{holeDistanceM} M</span>
                   </div>
 
-                  {/* Live Pin Distance Telemetry Row (isolated so tool buttons below NEVER jump!) */}
-                  <div className="flex flex-col items-start gap-2 mt-1">
+                  {/* Live Pin Distance Telemetry Pill + 3-Section Accordion Bar (Zero horizontal clutter!) */}
+                  <div className="flex flex-col items-start gap-1.5">
                     <div
                       className={`${
                         vp.isCompact
-                          ? 'px-2.5 py-0.5 text-[11px] gap-1.5'
-                          : 'px-4 py-1.5 text-xs sm:text-sm lg:text-[15px] gap-2.5 min-w-[262px]'
-                      } rounded-full font-extrabold text-white arcade-text-shadow flex items-center tabular-nums`}
+                          ? 'px-2.5 py-0.5 text-[10.5px] gap-1.5'
+                          : 'px-3.5 py-1 text-xs sm:text-[13px] gap-2'
+                      } rounded-full font-extrabold text-white arcade-text-shadow flex items-center tabular-nums whitespace-nowrap`}
                       style={{
                         background: 'rgba(15, 33, 74, 0.86)',
                         border: '2px solid rgba(135, 192, 255, 0.6)',
@@ -946,166 +1069,31 @@ export const GameHud: React.FC<GameHudProps> = ({
                       )}
                     </div>
 
-                    {!vp.isMobilePortrait && (() => {
-                      const topBtnCls = 'w-12 h-12 sm:w-13 sm:h-13 lg:w-14 lg:h-14 rounded-2xl';
-                      const topIconCls = 'w-6 h-6 sm:w-6.5 sm:h-6.5 lg:w-7 lg:h-7';
-                      return (
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => {
-                              clickSfx(640);
-                              onTogglePullback();
-                            }}
-                            className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
-                              pullbackActive ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
-                            }`}
-                            title={
-                              pullbackActive
-                                ? 'Return Camera to Shot View'
-                                : 'Pull Camera Back (stays pulled back until clicked again)'
-                            }
-                          >
-                            <ZoomOut className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(720);
-                              onRandomizePin();
-                            }}
-                            className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-rose-300 hover:brightness-110`}
-                            title="Move Pin to Random Position on Green"
-                          >
-                            <Flag className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(680);
-                              onToggleFlyover();
-                            }}
-                            className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
-                              phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
-                            }`}
-                            title={
-                              phase === 'flyover'
-                                ? 'Cancel Flythrough (V)'
-                                : 'Hole Flythrough: Tee → Green → 360° Orbit (V)'
-                            }
-                          >
-                            <Plane className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(690);
-                              onToggleGreenOrbit();
-                            }}
-                            className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
-                              cameraMode === 'green_orbit' ? 'arcade-btn-gold animate-pulse' : 'arcade-pill hover:brightness-110'
-                            }`}
-                            title="360° Continuous Green Fly-Around"
-                          >
-                            <Orbit className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              onToggleSwingStyle();
-                            }}
-                            className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
-                              swingStyle === 'flow' ? 'arcade-btn-gold' : 'arcade-pill hover:brightness-110'
-                            }`}
-                            title={
-                              swingStyle === 'flow'
-                                ? 'Flow Hit: ACTIVE (All 3 Clicks First, Then Proportional Swing) — Click for Classic'
-                                : 'Swing Style: Classic Live Swing (Default) — Click for Flow Hit'
-                            }
-                          >
-                            <Zap className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(600);
-                              onToggleGreenGrid();
-                            }}
-                            className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
-                              greenGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
-                            }`}
-                            title="Toggle 3D Green Grid (G)"
-                          >
-                            <Grid3X3 className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(620);
-                              onToggleBallGrid();
-                            }}
-                            className={`${topBtnCls} flex items-center justify-center cursor-pointer transition active:scale-95 text-white ${
-                              ballGridVisible ? 'arcade-btn-green' : 'arcade-pill hover:brightness-110'
-                            }`}
-                            title="Toggle Ball Grid / Break Beads (B)"
-                          >
-                            <CircleDot className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(520);
-                              onMulligan();
-                            }}
-                            className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer active:scale-95 text-white hover:brightness-110`}
-                            title="Mulligan / Re-hit (R)"
-                          >
-                            <RotateCcw className={topIconCls} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(480);
-                              onResetHole();
-                            }}
-                            className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer active:scale-95 text-white hover:brightness-110`}
-                            title="Restart Hole 1"
-                          >
-                            <RefreshCw className={`${topIconCls} text-yellow-300`} strokeWidth={2.35} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(700);
-                              onToggleFullscreen();
-                            }}
-                            className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer active:scale-95 text-white hover:brightness-110`}
-                            title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen Mode (F)'}
-                          >
-                            {isFullscreen ? (
-                              <Minimize2 className={`${topIconCls} text-yellow-300`} strokeWidth={2.35} />
-                            ) : (
-                              <Maximize2 className={topIconCls} strokeWidth={2.35} />
-                            )}
-                          </button>
-                          <button
-                            onClick={() => {
-                              clickSfx(muted ? 660 : 440);
-                              onToggleMute();
-                            }}
-                            className={`arcade-pill ${topBtnCls} flex items-center justify-center cursor-pointer active:scale-95 text-white hover:brightness-110`}
-                            title={muted ? 'Unmute Audio' : 'Mute Audio'}
-                          >
-                            {muted ? (
-                              <VolumeX className={`${topIconCls} text-rose-300`} strokeWidth={2.35} />
-                            ) : (
-                              <Volume2 className={`${topIconCls} text-lime-300`} strokeWidth={2.35} />
-                            )}
-                          </button>
-                        </div>
-                      );
-                    })()}
+                    {renderTopAccordionBar(vp.isMobilePortrait)}
                   </div>
                 </div>
               )}
             </div>
 
-            {/* TOP-RIGHT: Crisp Circular Hole 1 Minimap + Clean Camera Toggle Button */}
-            <div className="flex items-start gap-1.5 sm:gap-2.5 pointer-events-auto shrink-0">
+            {/* TOP-RIGHT: Crisp Adaptive Circular Minimap + Quick 1-Tap Scout Camera Button */}
+            <div className="flex items-start gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
               <HoleMinimap
                 snap={snap}
-                size={vp.isShortLandscape ? (vp.height < 420 ? 88 : 102) : vp.isMobilePortrait ? 110 : vp.width >= 1200 ? 236 : 204}
+                size={
+                  vp.isShortLandscape
+                    ? vp.height < 420
+                      ? 84
+                      : 96
+                    : vp.isMobilePortrait
+                      ? 104
+                      : vp.width >= 2200
+                        ? 200
+                        : vp.width >= 1440
+                          ? 172
+                          : 152
+                }
                 onRandomizeWind={onRandomizeWind}
+                onInspectMapArea={onInspectMapArea}
               />
               <button
                 type="button"
@@ -1114,7 +1102,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   onToggleScout();
                 })}
                 className={`rounded-2xl flex items-center justify-center cursor-pointer transition active:scale-95 shrink-0 touch-none ${
-                  vp.isMobilePortrait || vp.isShortLandscape ? 'w-11 h-11 rounded-xl' : 'w-11 h-11 sm:w-13 sm:h-13'
+                  vp.isCompact ? 'w-11 h-11 rounded-xl' : 'w-13 h-13 xl:w-14 xl:h-14'
                 } ${
                   cameraMode === 'scout'
                     ? 'arcade-btn-green text-white ring-2 ring-yellow-300'
@@ -1122,59 +1110,65 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }`}
                 title="Toggle Scout / Green Camera (C)"
               >
-                <Camera className={vp.isMobilePortrait || vp.isShortLandscape ? 'w-5 h-5' : 'w-6 h-6'} />
+                <Camera className={vp.isCompact ? 'w-5.5 h-5.5' : 'w-6.5 h-6.5 xl:w-7 xl:h-7'} />
               </button>
             </div>
           </div>
 
-          {/* ==================== MOBILE PORTRAIT FOLDABLE COMPRESSED SCROLLABLE TOOLS MENU ==================== */}
-          {vp.isMobilePortrait && (
-            <div className="fixed right-2 top-[204px] z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
-              <button
-                type="button"
-                onPointerDown={onFastTap(() => {
-                  clickSfx(mobileToolsOpen ? 480 : 680);
-                  setMobileToolsOpen((v) => !v);
-                })}
-                className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shadow-xl touch-none ${
-                  mobileToolsOpen ? 'arcade-btn-gold' : 'arcade-pill'
-                }`}
-                title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Tools Menu'}
+          {/* ==================== OVERHEAD MAP AREA CADDIE TIP ==================== */}
+          {mapInspectTip && cameraMode === 'map_overhead' && phase !== 'holed' && (
+            <div className="fixed top-14 sm:top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex flex-col items-center max-w-[min(92vw,420px)]">
+              <div
+                className="rounded-2xl px-4 py-2.5 shadow-2xl border-2 text-white backdrop-blur-md flex flex-col gap-1"
+                style={{
+                  background: 'rgba(10, 22, 52, 0.88)',
+                  borderColor:
+                    mapInspectTip.accent === 'green'
+                      ? 'rgba(110, 231, 183, 0.85)'
+                      : mapInspectTip.accent === 'gold'
+                        ? 'rgba(253, 224, 71, 0.85)'
+                        : mapInspectTip.accent === 'amber'
+                          ? 'rgba(251, 191, 36, 0.85)'
+                          : 'rgba(103, 232, 249, 0.85)',
+                }}
               >
-                {mobileToolsOpen ? (
-                  <X className="w-6 h-6" strokeWidth={2.6} />
-                ) : (
-                  <LayoutGrid className="w-6 h-6" strokeWidth={2.4} />
-                )}
-                <span className="text-[9px] font-black tracking-wider uppercase leading-none arcade-text-shadow">
-                  {mobileToolsOpen ? 'CLOSE' : 'TOOLS'}
-                </span>
-              </button>
-
-              {mobileToolsOpen && (
-                <div
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="no-scrollbar grid grid-cols-6 gap-1.5 p-2 rounded-2xl bg-slate-950/82 border border-sky-300/45 shadow-2xl max-w-[calc(100vw-16px)] overflow-x-auto"
-                >
-                  {mobileToolItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={item.id === 'fullscreen' ? item.onPress : undefined}
-                      onPointerDown={item.id === 'fullscreen' ? undefined : onFastTap(item.onPress)}
-                      className={`w-[56px] h-[58px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white ${
-                        item.id === 'fullscreen' ? '' : 'touch-none'
-                      } ${item.activeClass ?? 'arcade-pill'}`}
-                      title={item.title}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[9.5px] font-black tracking-wider uppercase text-slate-950 shrink-0"
+                      style={{
+                        backgroundColor:
+                          mapInspectTip.accent === 'green'
+                            ? '#6ee7b7'
+                            : mapInspectTip.accent === 'gold'
+                              ? '#fde047'
+                              : mapInspectTip.accent === 'amber'
+                                ? '#fbbf24'
+                                : '#67e8f9',
+                      }}
                     >
-                      {item.icon}
-                      <span className="text-[8.5px] font-black tracking-tight uppercase leading-none whitespace-nowrap arcade-text-shadow">
-                        {item.label}
-                      </span>
-                    </button>
-                  ))}
+                      {mapInspectTip.badge}
+                    </span>
+                    <span className="text-xs sm:text-sm font-black tracking-wide text-white arcade-text-shadow truncate">
+                      {mapInspectTip.title}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onPointerDown={onFastTap(() => {
+                      clickSfx(520);
+                      onCancelMapInspect();
+                    })}
+                    className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 text-[9.5px] font-black uppercase tracking-wider text-sky-100 cursor-pointer shrink-0 touch-none"
+                    title="Return to Shot View immediately"
+                  >
+                    BACK
+                  </button>
                 </div>
-              )}
+                <p className="text-[11px] sm:text-xs font-bold text-sky-100/95 leading-snug">
+                  {mapInspectTip.tip}
+                </p>
+              </div>
             </div>
           )}
 
@@ -1286,7 +1280,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 {renderBottomBackspinBar(true)}
               </div>
 
-              <div className="flex items-center gap-1 pointer-events-auto shrink-0">
+              <div className="relative flex items-center gap-1 pointer-events-auto shrink-0">
                 <button
                   type="button"
                   onPointerDown={onFastTap(handleCycleShotShape)}
@@ -1396,17 +1390,18 @@ export const GameHud: React.FC<GameHudProps> = ({
                 {renderBottomBackspinBar(false)}
               </div>
 
-              {/* BOTTOM-RIGHT: Large Direct SWING! + Club Picker + Red/Blue Loft Arrows */}
+              {/* BOTTOM-RIGHT: Quick Settings Gear + Large Direct SWING! + Club Picker + Red/Blue Loft Arrows */}
               <div className="flex flex-col items-end gap-2 pointer-events-auto shrink-0">
                 <button
+                  type="button"
                   onClick={() => {
                     clickSfx(620);
                     setSettingsOpen(true);
                   }}
-                  className="arcade-pill w-13 h-13 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 transition"
+                  className="arcade-pill w-13 h-13 xl:w-14 xl:h-14 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 transition"
                   title="Controls, Lighting & Course Settings"
                 >
-                  <Settings className="w-6 h-6" />
+                  <Settings className="w-6.5 h-6.5 xl:w-7 xl:h-7" />
                 </button>
 
                 <div className="flex items-stretch gap-2.5">

@@ -237,12 +237,9 @@ export class ContactShadowSystem {
       const isStump = matLower.includes('material.005');
       const isFlag = lower.includes('gc flag') || lower.includes('flag');
 
-      if (isLog && lower.includes('log_low')) {
-        // Two separate tee marker logs sit inside one merged mesh: add crisp contact shadows for BOTH!
-        const leftX = bb.minimumWorld.x + sizeX * 0.12;
-        const rightX = bb.maximumWorld.x - sizeX * 0.12;
-        addIfUnique({ x: leftX, z: cz, refY: minY + 4, radiusX: 0.62, radiusZ: 0.48 });
-        addIfUnique({ x: rightX, z: cz, refY: minY + 4, radiusX: 0.62, radiusZ: 0.48 });
+      if (isLog) {
+        // Tee marker logs already cast crisp real directional shadows; skip synthetic contact AO blobs
+        // so merged/rotated log meshes never leave offset shadow discs on the tee box!
         continue;
       }
 

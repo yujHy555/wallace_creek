@@ -76,6 +76,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
   lastTotalM: 0,
   lastApexM: 0,
   cameraMode: 'address',
+  mapInspectTip: null,
   pullbackActive: false,
   greenGridVisible: false,
   ballGridVisible: false,
@@ -513,6 +514,8 @@ export function App() {
         onToggleGreenInspect={() => engineRef.current?.toggleGreenInspect()}
         onUpdateWind={(spd, dir) => engineRef.current?.setWind(spd, dir)}
         onRandomizeWind={() => engineRef.current?.randomizeWind(true)}
+        onInspectMapArea={(wx, wz) => engineRef.current?.inspectMapArea(wx, wz)}
+        onCancelMapInspect={() => engineRef.current?.cancelMapInspect(true)}
       />
     </div>
   );

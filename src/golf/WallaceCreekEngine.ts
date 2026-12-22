@@ -134,7 +134,15 @@ export type GamePhase =
   | 'settling'
   | 'holed';
 
-export type CameraMode = 'address' | 'scout' | 'putting' | 'green_inspect' | 'green_orbit';
+export type CameraMode = 'address' | 'scout' | 'putting' | 'green_inspect' | 'green_orbit' | 'map_overhead';
+
+export interface MapInspectTip {
+  badge: string;
+  title: string;
+  tip: string;
+  accent: 'green' | 'gold' | 'cyan' | 'amber';
+  worldXZ: { x: number; z: number };
+}
 
 export type ShotCurveMode = 'straight' | 'draw' | 'fade';
 
@@ -467,6 +475,7 @@ export interface GameHudSnapshot {
   lastTotalM: number;
   lastApexM: number;
   cameraMode: CameraMode;
+  mapInspectTip: MapInspectTip | null;
   pullbackActive: boolean;
   greenGridVisible: boolean;
   ballGridVisible: boolean;
@@ -766,6 +775,9 @@ export class WallaceCreekEngine {
   private lastSafePos = Vector3.Zero();
   private lastSafeLie: SurfaceType = 'tee';
   private greenPitchMarkSpawned = false;
+  private baseAdaptiveFovRad = 0.78;
+  private greenOccasionZoomActive = false;
+  private greenOccasionZoomBlend = 0;
   private windSpeedMs = 3.2;
   private windDirDeg = 135;
 
@@ -796,6 +808,10 @@ export class WallaceCreekEngine {
 
   // Camera state
   private cameraMode: CameraMode = 'address';
+  private mapInspectTarget: Vector3 | null = null;
+  private mapInspectAltM = 62;
+  private mapInspectTimer = 0;
+  private mapInspectTip: MapInspectTip | null = null;
   private pullbackActive = false;
   private camPosCurrent = new Vector3(0, 6, 8);
   private camTargetCurrent = new Vector3(0, 0, -40);
@@ -1097,16 +1113,19 @@ export class WallaceCreekEngine {
       ? this.cameraSettings.mobileFovDeg
       : this.cameraSettings.fovDeg;
     const baseRad = (Math.max(32, Math.min(74, activeFovDeg)) * Math.PI) / 180;
+    let computedFov = baseRad;
     if (aspect < 0.72) {
-      this.camera.fov = Math.min(1.25, baseRad + 0.24);
+      computedFov = Math.min(1.25, baseRad + 0.24);
     } else if (aspect < 1.0) {
       const t = (aspect - 0.72) / 0.28;
-      this.camera.fov = baseRad + (1 - t) * 0.2;
+      computedFov = baseRad + (1 - t) * 0.2;
     } else if (aspect < 1.35) {
-      this.camera.fov = baseRad + 0.06;
-    } else {
-      this.camera.fov = baseRad;
+      computedFov = baseRad + 0.06;
     }
+    this.baseAdaptiveFovRad = computedFov;
+    const occ = this.greenOccasionZoomBlend;
+    const occEase = occ * occ * (3 - 2 * occ);
+    this.camera.fov = computedFov * (1 - 0.15 * occEase);
   }
 
   private setupLightingAndPostFX(): void {
@@ -3036,13 +3055,13 @@ export class WallaceCreekEngine {
 
       // Attach live organic CourseSeamBlendPlugin across all 7 course terrain PBR materials!
       const seamCtrl = createCourseSeamBlendController(this.getSeamPaletteHex());
-      seamCtrl.attachMaterial(this.greenTurfRig?.material);
-      seamCtrl.attachMaterial(this.teeOuterTurfRig?.material);
-      seamCtrl.attachMaterial(this.fringeTurfRig?.material);
-      seamCtrl.attachMaterial(this.roughGrassRig?.material);
-      seamCtrl.attachMaterial(this.bankMatRig?.material);
-      seamCtrl.attachMaterial(this.bunkerSandRig?.material);
-      seamCtrl.attachMaterial(this.bunkerFringeRig?.material);
+      seamCtrl.attachMaterial(this.greenTurfRig?.material, 'green');
+      seamCtrl.attachMaterial(this.teeOuterTurfRig?.material, 'tee_outer');
+      seamCtrl.attachMaterial(this.fringeTurfRig?.material, 'fringe');
+      seamCtrl.attachMaterial(this.roughGrassRig?.material, 'rough');
+      seamCtrl.attachMaterial(this.bankMatRig?.material, 'bank');
+      seamCtrl.attachMaterial(this.bunkerSandRig?.material, 'bunker');
+      seamCtrl.attachMaterial(this.bunkerFringeRig?.material, 'bunker_fringe');
       this.seamBlender = seamCtrl;
 
       // Spawn faceted grey coastal sea rocks & dreamy soft horizon mist veil around the back sea mountains!
@@ -4137,6 +4156,12 @@ export class WallaceCreekEngine {
     // Always restore ball visibility (in case previous shot sank into water hazard!) & clear previous tracer!
     this.golfBallMesh.isVisible = true;
     this.clearShotTracer();
+    this.greenOccasionZoomActive = false;
+    this.greenOccasionZoomBlend = 0;
+    this.mapInspectTarget = null;
+    this.mapInspectTimer = 0;
+    this.mapInspectTip = null;
+    this.camera.fov = this.baseAdaptiveFovRad;
     this.meterPower01 = 0;
     this.meterLockedPower01 = null;
     this.meterPointerU = ARC_SWEET_U;
@@ -5011,6 +5036,9 @@ export class WallaceCreekEngine {
       }
       // CLICK 1: Start backswing & seamless power gauge sweep rightward from SWEET_U!
       // Aim/Height & Draw/Fade arrows animate smoothly OUT while Modern Compass stays active pulsing in sync with the swing!
+      if (this.cameraMode === 'map_overhead') {
+        this.cancelMapInspect(false);
+      }
       this.phase = 'backswing';
       this.meterPower01 = 0.02;
       this.meterPowerDir = 1;
@@ -5351,7 +5379,15 @@ export class WallaceCreekEngine {
     } else {
       // Ensure we are on address or putting camera so pullback zooms smoothly straight out from shot view
       // and stays pulled back until the user clicks the pullback button again!
-      if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect' || this.cameraMode === 'green_orbit') {
+      if (
+        this.cameraMode === 'scout' ||
+        this.cameraMode === 'green_inspect' ||
+        this.cameraMode === 'green_orbit' ||
+        this.cameraMode === 'map_overhead'
+      ) {
+        this.mapInspectTarget = null;
+        this.mapInspectTimer = 0;
+        this.mapInspectTip = null;
         const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
         this.cameraMode = isPutt ? 'putting' : 'address';
       }
@@ -5363,6 +5399,11 @@ export class WallaceCreekEngine {
 
   public toggleGreenOrbit(): void {
     if (!this.isInSetupPhase()) return;
+    if (this.cameraMode === 'map_overhead') {
+      this.mapInspectTarget = null;
+      this.mapInspectTimer = 0;
+      this.mapInspectTip = null;
+    }
     if (this.cameraMode === 'green_orbit') {
       const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
       this.cameraMode = isPutt ? 'putting' : 'address';
@@ -5376,7 +5417,15 @@ export class WallaceCreekEngine {
 
   public toggleCameraScout(): void {
     if (!this.isInSetupPhase()) return;
-    if (this.cameraMode === 'scout' || this.cameraMode === 'green_inspect' || this.cameraMode === 'green_orbit') {
+    if (
+      this.cameraMode === 'scout' ||
+      this.cameraMode === 'green_inspect' ||
+      this.cameraMode === 'green_orbit' ||
+      this.cameraMode === 'map_overhead'
+    ) {
+      this.mapInspectTarget = null;
+      this.mapInspectTimer = 0;
+      this.mapInspectTip = null;
       const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
       this.cameraMode = isPutt ? 'putting' : 'address';
       golfAudio.playCameraZoom('in');
@@ -5384,6 +5433,125 @@ export class WallaceCreekEngine {
       this.cameraMode = 'scout';
       golfAudio.playCameraZoom('out');
     }
+    this.pushHudSnapshot(true);
+  }
+
+  public cancelMapInspect(playAudio = true): void {
+    if (this.cameraMode !== 'map_overhead' && !this.mapInspectTip) return;
+    this.mapInspectTarget = null;
+    this.mapInspectTimer = 0;
+    this.mapInspectTip = null;
+    if (this.cameraMode === 'map_overhead') {
+      const isPutt = PGA_TOUR_CLUBS[this.clubIndex].category === 'putter';
+      this.cameraMode = isPutt ? 'putting' : 'address';
+      if (playAudio) golfAudio.playCameraZoom('in');
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  /**
+   * Clicking any area on the circular Hole Minimap swoops the camera directly overhead
+   * looking straight down at that exact spot, shows a concise caddie tip for key areas,
+   * and automatically glides back to shot view after a few seconds!
+   */
+  public inspectMapArea(worldX: number, worldZ: number): void {
+    if (!this.isInSetupPhase() || !Number.isFinite(worldX) || !Number.isFinite(worldZ)) return;
+
+    const sample = this.sampleTerrain(worldX, worldZ, 48);
+    const groundY = sample.hit ? sample.y : this.waterLevelY;
+    let surface = sample.hit ? sample.surface : 'water';
+
+    // Generous 3.5m neighborhood check for small key features like the bunker or bridge!
+    if (surface === 'rough' || surface === 'banks') {
+      const offsets = [
+        [2.6, 0],
+        [-2.6, 0],
+        [0, 2.6],
+        [0, -2.6],
+      ];
+      for (const [ox, oz] of offsets) {
+        const ns = this.sampleTerrain(worldX + ox, worldZ + oz, 48);
+        if (ns.hit && (ns.surface === 'bunker' || ns.surface === 'green' || ns.surface === 'bridge')) {
+          surface = ns.surface;
+          break;
+        }
+      }
+    }
+
+    const distToPin = Math.hypot(worldX - this.pinPos.x, worldZ - this.pinPos.z);
+    const distFromBall = Math.hypot(worldX - this.ballState.pos.x, worldZ - this.ballState.pos.z);
+    const distToTee = Math.hypot(worldX - this.teePos.x, worldZ - this.teePos.z);
+    const dzPos = this.hazardStakesAndDropZone?.dropZonePos;
+    const distToDropZone = dzPos ? Math.hypot(worldX - dzPos.x, worldZ - dzPos.z) : Infinity;
+
+    let badge = 'COURSE VIEW';
+    let title = `${Math.round(distToPin)}M TO PIN · ${Math.round(distFromBall)}M AWAY`;
+    let tip = 'Direct overhead view — returning to shot view automatically.';
+    let accent: MapInspectTip['accent'] = 'cyan';
+    let altM = 64;
+    let focusX = worldX;
+    let focusZ = worldZ;
+    let focusY = groundY;
+
+    if (surface === 'green' || surface === 'fringe' || distToPin <= 13.5) {
+      badge = 'ISLAND GREEN';
+      title = `Island Green · ${Math.round(distFromBall)}M from Ball`;
+      tip = 'Aim for the heart of the island — approaches stick softly, and scroll wheel adds extra backspin.';
+      accent = 'green';
+      altM = 58;
+    } else if (distToDropZone <= 9.5 && dzPos) {
+      badge = 'DROP ZONE';
+      title = `Rule 17 Drop Zone · ${Math.round(Math.hypot(dzPos.x - this.pinPos.x, dzPos.z - this.pinPos.z))}M to Pin`;
+      tip = 'Water shots near the island drop here (+1 penalty) for a clean wedge pitch onto the green.';
+      accent = 'amber';
+      altM = 56;
+      focusX = dzPos.x;
+      focusY = dzPos.y;
+      focusZ = dzPos.z;
+    } else if (surface === 'bunker') {
+      badge = 'SAND BUNKER';
+      title = `Greenside Bunker · ${Math.round(distToPin)}M to Pin`;
+      tip = 'Deep raked sand guarding the left approach — use Sand Wedge with extra loft to clear the lip cleanly.';
+      accent = 'gold';
+      altM = 58;
+    } else if (surface === 'bridge') {
+      badge = 'FOOTBRIDGE';
+      title = 'Wallace Creek Bridge';
+      tip = 'Timber crossing to the island — keep approaches well clear and carry safely onto the green.';
+      accent = 'amber';
+      altM = 58;
+    } else if (surface === 'tee' || distToTee <= 11.5) {
+      badge = 'TEE BOX';
+      title = `Hole ${this.currentHole.number} Tee · ${this.holeDistanceM}M Par ${this.currentHole.par}`;
+      tip = 'Elevated tee plays downhill — read the wind arrow and shape a Draw or Fade if needed.';
+      accent = 'green';
+      altM = 60;
+    } else if (surface === 'water' || surface === 'banks') {
+      badge = 'WATER HAZARD';
+      title = `Wallace Creek · ${Math.round(distToPin)}M to Pin`;
+      tip = 'Penalty water surrounds the island green — factor wind speed and elevation before swinging.';
+      accent = 'cyan';
+      altM = 68;
+    } else {
+      badge = surface === 'fairway' ? 'FAIRWAY' : 'ROUGH & HILLS';
+      title = `${Math.round(distToPin)}M to Pin · ${Math.round(distFromBall)}M from Ball`;
+      tip = 'Keep drives away from thick rough & tree lines for a clean wedge approach into the island.';
+      accent = 'green';
+      altM = 64;
+    }
+
+    this.mapInspectTarget = new Vector3(focusX, Math.max(this.waterLevelY + 0.1, focusY), focusZ);
+    this.mapInspectAltM = altM;
+    this.mapInspectTimer = 4.2;
+    this.mapInspectTip = {
+      badge,
+      title,
+      tip,
+      accent,
+      worldXZ: { x: focusX, z: focusZ },
+    };
+    this.cameraMode = 'map_overhead';
+    golfAudio.playCameraZoom('out');
     this.pushHudSnapshot(true);
   }
 
@@ -5911,6 +6079,12 @@ export class WallaceCreekEngine {
 
     this.clearShotTracer();
     this.greenPitchMarkSpawned = false;
+    this.greenOccasionZoomActive = false;
+    this.greenOccasionZoomBlend = 0;
+    this.mapInspectTarget = null;
+    this.mapInspectTimer = 0;
+    this.mapInspectTip = null;
+    this.camera.fov = this.baseAdaptiveFovRad;
     this.greenGridAutoShownThisShot = false;
     this.tracerPoints = [this.ballState.pos.clone()];
     this.flightElapsed = 0;
@@ -6000,13 +6174,16 @@ export class WallaceCreekEngine {
           this.greenGridAutoShownThisShot = true;
           this.pushHudSnapshot(true);
         }
-        if (!this.greenPitchMarkSpawned) {
-          // Spawn Next-Gen Parallax Pitch Mark on the green when ball lands from >= 50m out (disappears after 5s)!
+        if (!this.greenPitchMarkSpawned || !this.greenOccasionZoomActive) {
           const shotDistM = Math.hypot(
             this.ballState.pos.x - this.lastSafePos.x,
             this.ballState.pos.z - this.lastSafePos.z,
           );
-          if (shotDistM >= 50) {
+          if (shotDistM >= 100 && PGA_TOUR_CLUBS[this.clubIndex].category !== 'putter') {
+            this.greenOccasionZoomActive = true;
+          }
+          // Spawn Next-Gen Parallax Pitch Mark on the green when ball lands from >= 50m out (disappears after 5s)!
+          if (!this.greenPitchMarkSpawned && shotDistM >= 50) {
             this.greenPitchMarkSpawned = true;
             const gHit = this.sampleTerrain(this.ballState.pos.x, this.ballState.pos.z, this.ballState.pos.y + 2);
             const impactPt = new Vector3(
@@ -6028,18 +6205,28 @@ export class WallaceCreekEngine {
       }
     }
 
-    // Also smoothly fade in the Green Break Grid if the ball bounces short and rolls onto the green!
+    // Also smoothly fade in the Green Break Grid (and occasion zoom for 100m+ approaches) if ball rolls onto the green!
     if (
       !this.ballState.inWater &&
       !this.ballState.outOfBounds &&
-      this.ballState.surface === 'green' &&
-      !this.greenGrid.isVisible()
+      this.ballState.surface === 'green'
     ) {
-      this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
-      this.greenGrid.setVisible(true);
-      this.greenGrid.setBeadsVisible(this.ballGridVisible);
-      this.greenGridAutoShownThisShot = true;
-      this.pushHudSnapshot(true);
+      if (!this.greenOccasionZoomActive && PGA_TOUR_CLUBS[this.clubIndex].category !== 'putter') {
+        const shotDistM = Math.hypot(
+          this.ballState.pos.x - this.lastSafePos.x,
+          this.ballState.pos.z - this.lastSafePos.z,
+        );
+        if (shotDistM >= 100) {
+          this.greenOccasionZoomActive = true;
+        }
+      }
+      if (!this.greenGrid.isVisible()) {
+        this.greenGrid.rebuild(this.ballState.pos, this.pinPos, this.sampleTerrain);
+        this.greenGrid.setVisible(true);
+        this.greenGrid.setBeadsVisible(this.ballGridVisible);
+        this.greenGridAutoShownThisShot = true;
+        this.pushHudSnapshot(true);
+      }
     }
 
     if (events.holed) {
@@ -6087,6 +6274,7 @@ export class WallaceCreekEngine {
         }
       }
       this.pendingWaterDropZone = useDropZone;
+      this.greenOccasionZoomActive = false;
       if (this.greenGridAutoShownThisShot) {
         this.greenGrid.setVisible(false);
         this.greenGrid.setBeadsVisible(false);
@@ -6114,7 +6302,7 @@ export class WallaceCreekEngine {
       this.tracerPoints.push(stopPt);
       this.rebuildShotTracerMesh(stopPt);
       this.phase = 'settling';
-      this.settleTimer = 1.25;
+      this.settleTimer = this.greenOccasionZoomActive && this.ballState.surface === 'green' ? 1.7 : 1.25;
       const distPin = Math.hypot(this.pinPos.x - this.ballState.pos.x, this.pinPos.z - this.ballState.pos.z);
       if (this.ballState.surface === 'green') {
         if (!this.greenGrid.isVisible()) {
@@ -6202,6 +6390,18 @@ export class WallaceCreekEngine {
     const dir = this.aimDirXZ;
     const right = Vector3.Cross(Vector3.Up(), dir).normalize();
 
+    if (this.cameraMode === 'map_overhead' && this.mapInspectTarget) {
+      // Direct bird's-eye top-down overhead view centered directly on the clicked map area!
+      // Tiny offset back along hole axis keeps top-down orientation cleanly aligned Tee -> Pin (zero gimbal flip).
+      const toPin = new Vector3(this.pinPos.x - this.teePos.x, 0, this.pinPos.z - this.teePos.z);
+      const holeFwd = toPin.lengthSquared() > 1 ? toPin.normalize() : dir;
+      const focus = this.mapInspectTarget.clone();
+      const pos = focus
+        .subtract(holeFwd.scale(4.5))
+        .add(new Vector3(0, this.mapInspectAltM, 0));
+      return { pos, target: focus };
+    }
+
     if (this.cameraMode === 'green_orbit') {
       // Stylish continuous 360° cinematic drone loop orbiting the island putting green, flag & creek!
       const orbitAng = this.elapsedTotal * 0.34;
@@ -6271,17 +6471,38 @@ export class WallaceCreekEngine {
   }
 
   private updateCameraSmooth(dt: number): void {
+    if (this.cameraMode === 'map_overhead') {
+      this.mapInspectTimer -= dt;
+      if (this.mapInspectTimer <= 0) {
+        this.cancelMapInspect(true);
+      }
+    }
+
     const ideal = this.computeIdealCamera();
-    const isOrbit = this.cameraMode === 'green_orbit';
-    const focusPt = isOrbit ? this.pinPos : this.ballState.pos;
-    const safePos = isOrbit ? ideal.pos.clone() : this.applyTerrainSpringArm(focusPt, ideal.pos);
-    this.applyIdealCameraSafety(safePos, focusPt, isOrbit);
+    const isAerial = this.cameraMode === 'green_orbit' || this.cameraMode === 'map_overhead';
+    const focusPt =
+      this.cameraMode === 'map_overhead' && this.mapInspectTarget
+        ? this.mapInspectTarget
+        : this.cameraMode === 'green_orbit'
+          ? this.pinPos
+          : this.ballState.pos;
+    const safePos = isAerial ? ideal.pos.clone() : this.applyTerrainSpringArm(focusPt, ideal.pos);
+    this.applyIdealCameraSafety(safePos, focusPt, isAerial);
     // Super-responsive 1:1 camera glide during touch aiming on mobile (zero sluggish rubber-band lag!)
-    const trackRate = isOrbit ? 3.6 : this.isTouchDrag && this.isDragging ? 24.0 : this.isDragging ? 14.0 : 7.5;
+    const trackRate =
+      this.cameraMode === 'map_overhead'
+        ? 6.0
+        : this.cameraMode === 'green_orbit'
+          ? 3.6
+          : this.isTouchDrag && this.isDragging
+            ? 24.0
+            : this.isDragging
+              ? 14.0
+              : 7.5;
     const k = 1 - Math.exp(-trackRate * dt);
     Vector3.LerpToRef(this.camPosCurrent, safePos, k, this.camPosCurrent);
     // Purely monotonic vertical floor clamp AFTER lerp (ZERO horizontal jitter/wobble, ZERO terrain/water clipping!)
-    this.clampCameraAboveFloor(this.camPosCurrent, isOrbit);
+    this.clampCameraAboveFloor(this.camPosCurrent, isAerial);
     Vector3.LerpToRef(this.camTargetCurrent, ideal.target, k, this.camTargetCurrent);
     this.camera.position.copyFrom(this.camPosCurrent);
     this.camera.setTarget(this.camTargetCurrent);
@@ -6658,6 +6879,16 @@ export class WallaceCreekEngine {
     const travelDir = this.flightCamDirXZ.lengthSquared() > 0.01 ? this.flightCamDirXZ : this.aimDirXZ;
     const right = Vector3.Cross(Vector3.Up(), travelDir).normalize();
 
+    // Smoothly ramp broadcast "occasion zoom" when a 100m+ approach lands on the green!
+    const wantOccasionZoom =
+      this.greenOccasionZoomActive && !this.ballState.inWater && !this.ballState.outOfBounds;
+    this.greenOccasionZoomBlend = wantOccasionZoom
+      ? Math.min(1, this.greenOccasionZoomBlend + dt * 1.35)
+      : Math.max(0, this.greenOccasionZoomBlend - dt * 2.5);
+    const occ = this.greenOccasionZoomBlend;
+    const occEase = occ * occ * (3 - 2 * occ);
+    this.camera.fov = this.baseAdaptiveFovRad * (1 - 0.15 * occEase);
+
     let idealPos: Vector3;
     let idealTarget: Vector3;
     const sightFocus = this.ballState.inWater && this.waterSplashPos ? this.waterSplashPos : ball;
@@ -6674,13 +6905,21 @@ export class WallaceCreekEngine {
       idealPos = ball.subtract(travelDir.scale(11.0)).add(right.scale(3.0)).add(new Vector3(0, 4.6, 0));
       idealTarget = ball.add(travelDir.scale(8)).add(new Vector3(0, -1.2, 0));
     } else {
-      // Wide, rock-steady elevated green/landing broadcast cam — silky smooth while watching bounce, spin & roll!
-      idealPos = ball.subtract(travelDir.scale(13.8)).add(right.scale(3.8)).add(new Vector3(0, 6.8, 0));
-      idealTarget = Vector3.Lerp(ball, this.pinPos, 0.18);
+      // Elevated landing cam — smoothly zooms closer & lower for 100m+ green landings to make it an occasion!
+      const backDist = 13.8 - occEase * 6.6; // 13.8m -> 7.2m dramatic close-up!
+      const sideOff = 3.8 - occEase * 1.4;   // 3.8m -> 2.4m
+      const liftH = 6.8 - occEase * 3.3;     // 6.8m -> 3.5m
+      const pinBias = 0.18 + occEase * 0.08;
+      idealPos = ball.subtract(travelDir.scale(backDist)).add(right.scale(sideOff)).add(new Vector3(0, liftH, 0));
+      idealTarget = Vector3.Lerp(ball, this.pinPos, pinBias).add(new Vector3(0, occEase * 0.16, 0));
     }
 
-    // Enforce minimum safe broadcast distance from the ball on landing/settling so camera NEVER crowds the ball!
-    const minDist = this.ballState.hasBounced || this.ballState.inWater ? 12.5 : 9.5;
+    // Enforce safe broadcast distance from ball (tightens smoothly during 100m+ green occasion zoom!)
+    const minDist = this.ballState.inWater
+      ? 12.5
+      : this.ballState.hasBounced
+        ? 12.5 - occEase * 6.0
+        : 9.5;
     const camToBall = idealPos.subtract(sightFocus);
     if (this.flightElapsed >= 0.38 && camToBall.length() < minDist) {
       const pushDir = camToBall.lengthSquared() > 0.01 ? camToBall.normalize() : travelDir.scale(-1).add(new Vector3(0, 0.48, 0)).normalize();
@@ -7064,6 +7303,7 @@ export class WallaceCreekEngine {
       lastTotalM: this.ballState.totalDistM,
       lastApexM: this.ballState.apexM,
       cameraMode: this.cameraMode,
+      mapInspectTip: this.mapInspectTip,
       pullbackActive: this.pullbackActive,
       greenGridVisible: this.greenGrid.isVisible(),
       ballGridVisible: this.ballGridVisible && this.greenGrid.areBeadsVisible(),

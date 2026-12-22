@@ -7,6 +7,7 @@ interface HoleMinimapProps {
   snap: GameHudSnapshot;
   size?: number;
   onRandomizeWind?: () => void;
+  onInspectMapArea?: (worldX: number, worldZ: number) => void;
 }
 
 const SURFACE_MINIMAP_COLORS: Record<SurfaceType, string> = {
@@ -59,9 +60,47 @@ function worldToMap(
   };
 }
 
-const HoleMinimapInner: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRandomizeWind }) => {
+function mapToWorld(
+  mx: number,
+  my: number,
+  data: MinimapData,
+  size: number,
+): { wx: number; wz: number } {
+  const tx = data.teePos.x;
+  const tz = data.teePos.z;
+  const px = data.pinPos.x;
+  const pz = data.pinPos.z;
+
+  const dx = px - tx;
+  const dz = pz - tz;
+  const holeLen = Math.max(10, Math.hypot(dx, dz));
+  const ux = dx / holeLen;
+  const uz = dz / holeLen;
+  const rx = uz;
+  const rz = -ux;
+
+  const midX = (tx + px) * 0.5;
+  const midZ = (tz + pz) * 0.5;
+  const scale = (size * 0.68) / holeLen;
+
+  const acrossHole = (mx - size * 0.5) / scale;
+  const alongHole = (size * 0.5 - my) / scale;
+  const wx = midX + ux * alongHole + rx * acrossHole;
+  const wz = midZ + uz * alongHole + rz * acrossHole;
+  return {
+    wx: Number.isFinite(wx) ? wx : midX,
+    wz: Number.isFinite(wz) ? wz : midZ,
+  };
+}
+
+const HoleMinimapInner: React.FC<HoleMinimapProps> = ({
+  snap,
+  size = 212,
+  onRandomizeWind,
+  onInspectMapArea,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const { minimap, ballXZ, predictedLandingXZ, windSpeedMs, windRelativeDeg } = snap;
+  const { minimap, ballXZ, predictedLandingXZ, windSpeedMs, windRelativeDeg, mapInspectTip } = snap;
   const compact = size < 135;
 
   useEffect(() => {
@@ -204,11 +243,35 @@ const HoleMinimapInner: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRand
   const pinPt = minimap ? worldToMap(minimap.pinPos.x, minimap.pinPos.z, minimap, size) : { mx: size / 2, my: size * 0.2 };
   const ballPt = minimap ? worldToMap(ballXZ.x, ballXZ.z, minimap, size) : teePt;
   const landPt = minimap ? worldToMap(predictedLandingXZ.x, predictedLandingXZ.z, minimap, size) : pinPt;
+  const inspectPt =
+    minimap && mapInspectTip
+      ? worldToMap(mapInspectTip.worldXZ.x, mapInspectTip.worldXZ.z, minimap, size)
+      : null;
+
+  const handleMapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!minimap || !onInspectMapArea) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const mx = ((e.clientX - rect.left) / rect.width) * size;
+    const my = ((e.clientY - rect.top) / rect.height) * size;
+    // Stay strictly inside circular map rim
+    const r = Math.hypot(mx - size * 0.5, my - size * 0.5);
+    if (r > size * 0.5) return;
+    const { wx, wz } = mapToWorld(mx, my, minimap, size);
+    golfAudio.unlockAndPreload();
+    golfAudio.playUiClick(700);
+    onInspectMapArea(wx, wz);
+  };
 
   return (
     <div className={`flex flex-col items-center ${compact ? 'gap-1' : 'gap-2'} select-none pointer-events-auto`}>
       <div
-        className="relative rounded-full overflow-hidden"
+        onPointerDown={handleMapPointerDown}
+        className="relative rounded-full overflow-hidden cursor-crosshair hover:brightness-105 active:scale-[0.985] transition-transform touch-none"
+        title="Click any area on the map for direct overhead view & caddie tip"
         style={{
           width: size,
           height: size,
@@ -256,6 +319,19 @@ const HoleMinimapInner: React.FC<HoleMinimapProps> = ({ snap, size = 212, onRand
             stroke="#0f2554"
             strokeWidth="1.8"
           />
+          {inspectPt && (
+            <g transform={`translate(${inspectPt.mx}, ${inspectPt.my})`}>
+              <circle
+                cx="0"
+                cy="0"
+                r={compact ? '7' : '9.5'}
+                fill="rgba(255, 224, 71, 0.24)"
+                stroke="#fde047"
+                strokeWidth="2"
+              />
+              <circle cx="0" cy="0" r={compact ? '2.4' : '3'} fill="#fde047" stroke="#0f2554" strokeWidth="1" />
+            </g>
+          )}
         </svg>
 
         <div
@@ -328,6 +404,9 @@ export const HoleMinimap = React.memo(HoleMinimapInner, (prev, next) => {
     q(prev.snap.predictedLandingXZ.x) === q(next.snap.predictedLandingXZ.x) &&
     q(prev.snap.predictedLandingXZ.z) === q(next.snap.predictedLandingXZ.z) &&
     Math.round((prev.snap.windSpeedMs || 0) * 10) === Math.round((next.snap.windSpeedMs || 0) * 10) &&
-    Math.round(prev.snap.windRelativeDeg || 0) === Math.round(next.snap.windRelativeDeg || 0)
+    Math.round(prev.snap.windRelativeDeg || 0) === Math.round(next.snap.windRelativeDeg || 0) &&
+    prev.snap.mapInspectTip?.badge === next.snap.mapInspectTip?.badge &&
+    q(prev.snap.mapInspectTip?.worldXZ.x ?? -9999) === q(next.snap.mapInspectTip?.worldXZ.x ?? -9999) &&
+    q(prev.snap.mapInspectTip?.worldXZ.z ?? -9999) === q(next.snap.mapInspectTip?.worldXZ.z ?? -9999)
   );
 });
