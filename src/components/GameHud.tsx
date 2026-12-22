@@ -296,7 +296,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: swingStyle === 'flow' ? 'FLOW ON' : 'FLOW HIT',
       title: swingStyle === 'flow' ? 'Flow Hit Active — Tap for Classic' : 'Classic Swing — Tap for Flow Hit',
       activeClass: swingStyle === 'flow' ? 'arcade-btn-gold' : undefined,
-      icon: <Zap className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <Zap className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => onToggleSwingStyle(),
     },
     {
@@ -304,7 +304,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: pullbackActive ? 'RETURN' : 'PULLBACK',
       title: pullbackActive ? 'Return Camera to Shot View' : 'Pull Camera Back (stays pulled back until clicked again)',
       activeClass: pullbackActive ? 'arcade-btn-gold animate-pulse' : undefined,
-      icon: <ZoomOut className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <ZoomOut className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(640);
         onTogglePullback();
@@ -314,7 +314,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       id: 'pin',
       label: 'NEW PIN',
       title: 'Move Pin to Random Position on Green',
-      icon: <Flag className="w-5 h-5 text-rose-300" strokeWidth={2.4} />,
+      icon: <Flag className="w-6 h-6 text-rose-300" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(720);
         onRandomizePin();
@@ -325,7 +325,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: '360° CAM',
       title: '360° Continuous Green Fly-Around',
       activeClass: cameraMode === 'green_orbit' ? 'arcade-btn-gold animate-pulse' : undefined,
-      icon: <Orbit className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <Orbit className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(690);
         onToggleGreenOrbit();
@@ -336,7 +336,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: 'FLYOVER',
       title: phase === 'flyover' ? 'Stop Flythrough' : 'Hole Flythrough',
       activeClass: phase === 'flyover' ? 'arcade-btn-gold animate-pulse' : undefined,
-      icon: <Plane className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <Plane className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(680);
         onToggleFlyover();
@@ -347,7 +347,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: 'GRID',
       title: 'Toggle 3D Green Grid',
       activeClass: greenGridVisible ? 'arcade-btn-green' : undefined,
-      icon: <Grid3X3 className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <Grid3X3 className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(600);
         onToggleGreenGrid();
@@ -358,7 +358,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: 'BEADS',
       title: 'Toggle Ball Grid / Break Beads',
       activeClass: ballGridVisible ? 'arcade-btn-green' : undefined,
-      icon: <CircleDot className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <CircleDot className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(620);
         onToggleBallGrid();
@@ -368,7 +368,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       id: 'mulligan',
       label: 'MULLIGAN',
       title: 'Mulligan / Re-hit',
-      icon: <RotateCcw className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <RotateCcw className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(520);
         onMulligan();
@@ -378,7 +378,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       id: 'restart',
       label: 'RESTART',
       title: 'Restart Hole 1',
-      icon: <RefreshCw className="w-5 h-5 text-yellow-300" strokeWidth={2.4} />,
+      icon: <RefreshCw className="w-6 h-6 text-yellow-300" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(480);
         onResetHole();
@@ -389,7 +389,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: 'DEV CAM',
       title: 'Open Dev Zone (Mobile Camera & Studio Controls)',
       activeClass: devZoneOpen ? 'arcade-btn-gold' : undefined,
-      icon: <Sliders className="w-5 h-5" strokeWidth={2.4} />,
+      icon: <Sliders className="w-6 h-6" strokeWidth={2.4} />,
       onPress: () => {
         clickSfx(650);
         setDevZoneOpen((v) => !v);
@@ -401,9 +401,9 @@ export const GameHud: React.FC<GameHudProps> = ({
       label: muted ? 'MUTED' : 'SOUND',
       title: muted ? 'Unmute Audio' : 'Mute Audio',
       icon: muted ? (
-        <VolumeX className="w-5 h-5 text-rose-300" strokeWidth={2.4} />
+        <VolumeX className="w-6 h-6 text-rose-300" strokeWidth={2.4} />
       ) : (
-        <Volume2 className="w-5 h-5 text-lime-300" strokeWidth={2.4} />
+        <Volume2 className="w-6 h-6 text-lime-300" strokeWidth={2.4} />
       ),
       onPress: () => {
         clickSfx(muted ? 660 : 440);
@@ -417,9 +417,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             label: isFullscreen ? 'EXIT FS' : 'FULLSCRN',
             title: isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen',
             icon: isFullscreen ? (
-              <Minimize2 className="w-5 h-5 text-cyan-200" strokeWidth={2.4} />
+              <Minimize2 className="w-6 h-6 text-cyan-200" strokeWidth={2.4} />
             ) : (
-              <Maximize2 className="w-5 h-5 text-cyan-200" strokeWidth={2.4} />
+              <Maximize2 className="w-6 h-6 text-cyan-200" strokeWidth={2.4} />
             ),
             onPress: () => {
               clickSfx(700);
@@ -615,9 +615,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   })}
                   className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
                     vp.isMobilePortrait
-                      ? 'w-10 h-10 rounded-xl'
+                      ? 'w-11 h-11 rounded-xl'
                       : vp.isShortLandscape
-                        ? 'w-9 h-9 rounded-xl'
+                        ? 'w-11 h-11 rounded-xl'
                         : 'w-14 h-14 sm:w-15 sm:h-15 lg:w-16 lg:h-16'
                   }`}
                   title="Pause / Main Menu"
@@ -627,7 +627,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       vp.isMobilePortrait
                         ? 'w-5 h-5'
                         : vp.isShortLandscape
-                          ? 'w-4.5 h-4.5'
+                          ? 'w-5 h-5'
                           : 'w-7 h-7 lg:w-8 lg:h-8'
                     } fill-white stroke-white`}
                   />
@@ -640,9 +640,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   })}
                   className={`arcade-btn-red rounded-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
                     vp.isMobilePortrait
-                      ? 'w-10 h-10 rounded-xl gap-0.5'
+                      ? 'w-11 h-11 rounded-xl gap-0.5'
                       : vp.isShortLandscape
-                        ? 'w-9 h-9 rounded-xl gap-0.5'
+                        ? 'w-11 h-11 rounded-xl gap-0.5'
                         : 'w-14 h-12 sm:w-15 sm:h-13 lg:w-16 lg:h-14 gap-0.5'
                   }`}
                   title="Quit Game"
@@ -650,16 +650,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <Power
                     className={
                       vp.isMobilePortrait
-                        ? 'w-4 h-4'
+                        ? 'w-4.5 h-4.5'
                         : vp.isShortLandscape
-                          ? 'w-3.5 h-3.5'
+                          ? 'w-4.5 h-4.5'
                           : 'w-5 h-5 lg:w-6 lg:h-6'
                     }
                     strokeWidth={2.7}
                   />
                   <span
                     className={`font-black tracking-wider uppercase leading-none arcade-text-shadow ${
-                      vp.isCompact ? 'text-[7.5px]' : 'text-[9px] lg:text-[10px]'
+                      vp.isCompact ? 'text-[8.5px]' : 'text-[9px] lg:text-[10px]'
                     }`}
                   >
                     QUIT
@@ -682,25 +682,25 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span className="text-yellow-200">PLAYS {playsLikeM}M</span>
                   </div>
 
-                  {/* Foldable Compressed Mobile Menu: ONLY 1 clean button visible when folded, unfolds into larger scrollable labeled icons! */}
-                  <div className="flex items-center gap-1.5 max-w-[calc(100vw-185px)]">
+                  {/* Foldable Compressed Mobile Menu: ONLY 1 clean button visible when folded, unfolds into 6-in-a-row larger labeled icons! */}
+                  <div className="flex items-start gap-2">
                     <button
                       type="button"
                       onPointerDown={onFastTap(() => {
                         clickSfx(mobileToolsOpen ? 480 : 680);
                         setMobileToolsOpen((v) => !v);
                       })}
-                      className={`w-12 h-12 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shrink-0 touch-none ${
+                      className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shrink-0 touch-none ${
                         mobileToolsOpen ? 'arcade-btn-gold' : 'arcade-pill'
                       }`}
-                      title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Scrollable Tools Menu'}
+                      title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Tools Menu'}
                     >
                       {mobileToolsOpen ? (
-                        <X className="w-5 h-5" strokeWidth={2.6} />
+                        <X className="w-6 h-6" strokeWidth={2.6} />
                       ) : (
-                        <LayoutGrid className="w-5 h-5" strokeWidth={2.4} />
+                        <LayoutGrid className="w-6 h-6" strokeWidth={2.4} />
                       )}
-                      <span className="text-[8px] font-black tracking-wider uppercase leading-none arcade-text-shadow">
+                      <span className="text-[9px] font-black tracking-wider uppercase leading-none arcade-text-shadow">
                         {mobileToolsOpen ? 'CLOSE' : 'TOOLS'}
                       </span>
                     </button>
@@ -708,20 +708,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                     {mobileToolsOpen && (
                       <div
                         onPointerDown={(e) => e.stopPropagation()}
-                        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto touch-pan-x px-1.5 py-1 rounded-2xl bg-slate-950/75 border border-sky-300/45 shadow-xl max-w-[calc(100vw-245px)]"
+                        className="no-scrollbar grid grid-cols-6 gap-1.5 p-1.5 min-[740px]:p-2 rounded-2xl bg-slate-950/82 border border-sky-300/45 shadow-2xl max-w-[calc(100vw-268px)] overflow-x-auto"
                       >
                         {mobileToolItems.map((item) => (
                           <button
                             key={item.id}
                             type="button"
-                            onClick={item.onPress}
-                            className={`min-w-[54px] h-[52px] px-1.5 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white shrink-0 ${
+                            onPointerDown={onFastTap(item.onPress)}
+                            className={`w-[58px] min-[740px]:w-[64px] h-[58px] min-[740px]:h-[62px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white touch-none ${
                               item.activeClass ?? 'arcade-pill'
                             }`}
                             title={item.title}
                           >
                             {item.icon}
-                            <span className="text-[8px] font-black tracking-tight uppercase leading-none whitespace-nowrap arcade-text-shadow">
+                            <span className="text-[9px] font-black tracking-tight uppercase leading-none whitespace-nowrap arcade-text-shadow">
                               {item.label}
                             </span>
                           </button>
@@ -945,7 +945,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   onToggleScout();
                 })}
                 className={`rounded-2xl flex items-center justify-center cursor-pointer transition active:scale-95 shrink-0 touch-none ${
-                  vp.isMobilePortrait || vp.isShortLandscape ? 'w-9 h-9 rounded-xl' : 'w-11 h-11 sm:w-13 sm:h-13'
+                  vp.isMobilePortrait || vp.isShortLandscape ? 'w-11 h-11 rounded-xl' : 'w-11 h-11 sm:w-13 sm:h-13'
                 } ${
                   cameraMode === 'scout'
                     ? 'arcade-btn-green text-white ring-2 ring-yellow-300'
@@ -953,7 +953,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }`}
                 title="Toggle Scout / Green Camera (C)"
               >
-                <Camera className={vp.isMobilePortrait || vp.isShortLandscape ? 'w-4.5 h-4.5' : 'w-6 h-6'} />
+                <Camera className={vp.isMobilePortrait || vp.isShortLandscape ? 'w-5 h-5' : 'w-6 h-6'} />
               </button>
             </div>
           </div>
@@ -967,17 +967,17 @@ export const GameHud: React.FC<GameHudProps> = ({
                   clickSfx(mobileToolsOpen ? 480 : 680);
                   setMobileToolsOpen((v) => !v);
                 })}
-                className={`w-13 h-13 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shadow-xl touch-none ${
+                className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 text-white shadow-xl touch-none ${
                   mobileToolsOpen ? 'arcade-btn-gold' : 'arcade-pill'
                 }`}
-                title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Scrollable Tools Menu'}
+                title={mobileToolsOpen ? 'Fold Tools Menu' : 'Open Tools Menu'}
               >
                 {mobileToolsOpen ? (
-                  <X className="w-5 h-5" strokeWidth={2.6} />
+                  <X className="w-6 h-6" strokeWidth={2.6} />
                 ) : (
-                  <LayoutGrid className="w-5 h-5" strokeWidth={2.4} />
+                  <LayoutGrid className="w-6 h-6" strokeWidth={2.4} />
                 )}
-                <span className="text-[8.5px] font-black tracking-wider uppercase leading-none arcade-text-shadow">
+                <span className="text-[9px] font-black tracking-wider uppercase leading-none arcade-text-shadow">
                   {mobileToolsOpen ? 'CLOSE' : 'TOOLS'}
                 </span>
               </button>
@@ -985,20 +985,20 @@ export const GameHud: React.FC<GameHudProps> = ({
               {mobileToolsOpen && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="no-scrollbar flex flex-col items-center gap-1.5 overflow-y-auto touch-pan-y p-1.5 rounded-2xl bg-slate-950/78 border border-sky-300/45 shadow-2xl max-h-[42dvh]"
+                  className="no-scrollbar grid grid-cols-6 gap-1.5 p-2 rounded-2xl bg-slate-950/82 border border-sky-300/45 shadow-2xl max-w-[calc(100vw-16px)] overflow-x-auto"
                 >
                   {mobileToolItems.map((item) => (
                     <button
                       key={item.id}
                       type="button"
-                      onClick={item.onPress}
-                      className={`w-14 min-h-[54px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white shrink-0 ${
+                      onPointerDown={onFastTap(item.onPress)}
+                      className={`w-[56px] h-[58px] px-1 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-white touch-none ${
                         item.activeClass ?? 'arcade-pill'
                       }`}
                       title={item.title}
                     >
                       {item.icon}
-                      <span className="text-[8px] font-black tracking-tight uppercase leading-none whitespace-nowrap arcade-text-shadow">
+                      <span className="text-[8.5px] font-black tracking-tight uppercase leading-none whitespace-nowrap arcade-text-shadow">
                         {item.label}
                       </span>
                     </button>
