@@ -362,18 +362,24 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* === IN-GAME HUD (CLEAN REFERENCE DESIGN + ADAPTIVE DESKTOP/MOBILE) === */}
       {phase !== 'loading' && phase !== 'menu' && !quitScreenOpen && (
-        <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between safe-hud">
+        <div
+          className={`fixed inset-0 pointer-events-none z-20 flex flex-col justify-between safe-hud ${
+            vp.isMobilePortrait ? '!pt-10' : ''
+          }`}
+        >
           {/* ==================== TOP ROW ==================== */}
-          <div className="flex items-start justify-between w-full gap-2">
+          <div className="flex items-start justify-between w-full gap-1.5 sm:gap-2">
             {/* TOP-LEFT: Glossy Pause Button + Clean Wallace Creek Logo + Hole 1 Metric Pill */}
             <div className="flex items-start gap-1.5 sm:gap-2.5 pointer-events-auto min-w-0">
               {/* Square Glossy Pause / Menu Button matching clean UI reference */}
               <button
                 onClick={onReturnToMenu}
-                className="arcade-pill w-12 h-12 sm:w-13 sm:h-13 rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 shrink-0"
+                className={`arcade-pill rounded-2xl flex items-center justify-center text-white cursor-pointer hover:brightness-110 shrink-0 ${
+                  vp.isMobilePortrait ? 'w-9 h-9 rounded-xl' : 'w-12 h-12 sm:w-13 sm:h-13'
+                }`}
                 title="Pause / Main Menu"
               >
-                <Pause className="w-6 h-6 fill-white stroke-white" />
+                <Pause className={`${vp.isMobilePortrait ? 'w-4 h-4' : 'w-6 h-6'} fill-white stroke-white`} />
               </button>
 
               <div className="flex flex-col items-start gap-1 min-w-0">
@@ -381,14 +387,18 @@ export const GameHud: React.FC<GameHudProps> = ({
                   src="/assets/ui/wallace-logo.png"
                   alt="Wallace Creek Golf"
                   className={`${
-                    vp.isCompact ? 'w-32 sm:w-36 -mt-1' : 'w-52 sm:w-64 lg:w-72 -mt-2'
+                    vp.isMobilePortrait
+                      ? 'w-24 -mt-0.5'
+                      : vp.isShortLandscape
+                        ? 'w-28 -mt-1'
+                        : 'w-52 sm:w-64 lg:w-72 -mt-2'
                   } select-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.48)]`}
                 />
 
                 {/* Clean Glossy Blue Hole Pill — Real Calculated Hole 1 Metric Data! */}
                 <div
-                  className={`arcade-pill rounded-xl flex items-center text-white font-black tracking-wide arcade-text-shadow ${
-                    vp.isCompact ? 'px-3 py-1 gap-1.5 text-xs' : 'px-5 py-1.5 gap-2.5 text-sm sm:text-lg'
+                  className={`arcade-pill rounded-xl flex items-center text-white font-black tracking-wide arcade-text-shadow whitespace-nowrap ${
+                    vp.isCompact ? 'px-2.5 py-0.5 gap-1 text-[10.5px]' : 'px-5 py-1.5 gap-2.5 text-sm sm:text-lg'
                   }`}
                 >
                   <span className="text-yellow-300">{vp.isCompact ? `H${hole.number}` : `HOLE ${hole.number}`}</span>
@@ -491,32 +501,34 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
 
             {/* TOP-RIGHT: Large Crisp Circular Hole 1 Minimap + Clean Camera Toggle Button */}
-            <div className="flex items-start gap-2 sm:gap-2.5 pointer-events-auto">
+            <div className="flex items-start gap-1.5 sm:gap-2.5 pointer-events-auto shrink-0">
               <HoleMinimap
                 snap={snap}
-                size={vp.isShortLandscape ? 116 : vp.isMobilePortrait ? 136 : vp.width >= 1200 ? 236 : 204}
+                size={vp.isShortLandscape ? 112 : vp.isMobilePortrait ? 110 : vp.width >= 1200 ? 236 : 204}
                 onRandomizeWind={onRandomizeWind}
               />
               <button
                 onClick={onToggleScout}
-                className={`w-11 h-11 sm:w-13 sm:h-13 rounded-2xl flex items-center justify-center cursor-pointer transition shrink-0 ${
+                className={`rounded-2xl flex items-center justify-center cursor-pointer transition shrink-0 ${
+                  vp.isMobilePortrait ? 'w-9 h-9 rounded-xl' : 'w-11 h-11 sm:w-13 sm:h-13'
+                } ${
                   cameraMode === 'scout'
                     ? 'arcade-btn-green text-white ring-2 ring-yellow-300'
                     : 'arcade-pill text-white hover:brightness-110'
                 }`}
                 title="Toggle Scout / Green Camera (C)"
               >
-                <Camera className="w-6 h-6" />
+                <Camera className={vp.isMobilePortrait ? 'w-4 h-4' : 'w-6 h-6'} />
               </button>
             </div>
           </div>
 
-          {/* ==================== MOBILE PORTRAIT FLOATING RIGHT QUICK RAIL ==================== */}
+          {/* ==================== MOBILE PORTRAIT FLOATING RIGHT QUICK RAIL (CLEANLY BELOW MINIMAP & WIND!) ==================== */}
           {vp.isMobilePortrait && (
-            <div className="fixed right-2.5 top-[38%] -translate-y-1/2 z-20 flex flex-col gap-2 pointer-events-auto">
+            <div className="fixed right-2 top-[210px] z-20 flex flex-col gap-1.5 pointer-events-auto">
               <button
                 onClick={onToggleFlyover}
-                className={`w-10 h-10 rounded-xl flex items-center justify-center border-2 shadow-lg cursor-pointer ${
+                className={`w-9 h-9 rounded-xl flex items-center justify-center border-2 shadow-lg cursor-pointer ${
                   phase === 'flyover'
                     ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
                     : 'arcade-pill text-white'
@@ -527,7 +539,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
               <button
                 onClick={onToggleGreenGrid}
-                className={`w-10 h-10 rounded-xl flex items-center justify-center border-2 shadow-lg cursor-pointer ${
+                className={`w-9 h-9 rounded-xl flex items-center justify-center border-2 shadow-lg cursor-pointer ${
                   greenGridVisible
                     ? 'bg-emerald-400 text-slate-950 border-white'
                     : 'arcade-pill text-white'
@@ -538,7 +550,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
               <button
                 onClick={onToggleBallGrid}
-                className={`w-10 h-10 rounded-xl flex items-center justify-center border-2 shadow-lg cursor-pointer ${
+                className={`w-9 h-9 rounded-xl flex items-center justify-center border-2 shadow-lg cursor-pointer ${
                   ballGridVisible
                     ? 'bg-emerald-400 text-slate-950 border-white'
                     : 'arcade-pill text-white'
@@ -549,46 +561,28 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
               <button
                 onClick={onMulligan}
-                className="arcade-pill w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-lg cursor-pointer"
+                className="arcade-pill w-9 h-9 rounded-xl flex items-center justify-center text-white shadow-lg cursor-pointer"
                 title="Mulligan"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
               <button
                 onClick={onResetHole}
-                className="arcade-pill w-10 h-10 rounded-xl flex items-center justify-center text-yellow-300 shadow-lg cursor-pointer"
+                className="arcade-pill w-9 h-9 rounded-xl flex items-center justify-center text-yellow-300 shadow-lg cursor-pointer"
                 title="Restart Hole"
               >
                 <RefreshCw className="w-4 h-4" />
               </button>
               <button
                 onClick={onToggleFullscreen}
-                className="arcade-pill w-10 h-10 rounded-xl flex items-center justify-center text-cyan-200 shadow-lg cursor-pointer"
+                className="arcade-pill w-9 h-9 rounded-xl flex items-center justify-center text-cyan-200 shadow-lg cursor-pointer"
                 title="Fullscreen"
               >
                 {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
               </button>
               <button
-                onClick={onToggleGreenGrid}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
-                  greenGridVisible ? 'arcade-btn-green' : 'arcade-pill'
-                }`}
-              >
-                <Grid3X3 className="w-4 h-4" />
-                {greenGridVisible ? 'GREEN GRID: ON' : 'GREEN GRID: OFF'}
-              </button>
-              <button
-                onClick={onToggleBallGrid}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer ${
-                  ballGridVisible ? 'arcade-btn-green' : 'arcade-pill'
-                }`}
-              >
-                <CircleDot className="w-4 h-4" />
-                {ballGridVisible ? 'BALL GRID: ON' : 'BALL GRID: OFF'}
-              </button>
-              <button
                 onClick={onToggleMute}
-                className="arcade-pill w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-lg cursor-pointer"
+                className="arcade-pill w-9 h-9 rounded-xl flex items-center justify-center text-white shadow-lg cursor-pointer"
                 title="Audio Mute"
               >
                 {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-300" />}

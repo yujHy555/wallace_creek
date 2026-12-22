@@ -31,8 +31,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         }}
       />
 
-      {/* TOP ROW: P1: WALLACE badge top-right (matching reference artwork!) */}
-      <div className="relative z-10 flex items-start justify-end w-full">
+      {/* TOP ROW: P1: WALLACE badge top-right (clears compact FPS/DEV pill cleanly on mobile portrait!) */}
+      <div className="relative z-10 flex items-start justify-end w-full mt-7 sm:mt-0">
         <div className="arcade-pill rounded-2xl px-3 py-1.5 flex items-center gap-2.5 text-white pointer-events-auto">
           <div className="text-right leading-tight">
             <div className="text-xs sm:text-sm font-black tracking-wide arcade-text-shadow">
