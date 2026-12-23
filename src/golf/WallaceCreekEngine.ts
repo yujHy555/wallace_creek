@@ -1945,18 +1945,18 @@ export class WallaceCreekEngine {
       ctx.stroke();
     }
 
-    // Hero modern forward (+Z) sleek glowing chevron dart
+    // Hero modern forward (+Z) sleek glowing chevron dart (kept well inside canvas margin so glow never clips edge!)
     ctx.save();
     ctx.translate(256, 256);
     ctx.beginPath();
-    ctx.moveTo(0, -242);
-    ctx.lineTo(26, -184);
-    ctx.lineTo(0, -198);
-    ctx.lineTo(-26, -184);
+    ctx.moveTo(0, -234);
+    ctx.lineTo(25, -180);
+    ctx.lineTo(0, -194);
+    ctx.lineTo(-25, -180);
     ctx.closePath();
     ctx.fillStyle = '#fff9d6';
     ctx.shadowColor = '#ffc83d';
-    ctx.shadowBlur = 16;
+    ctx.shadowBlur = 12;
     ctx.fill();
     ctx.restore();
 
@@ -1980,6 +1980,8 @@ export class WallaceCreekEngine {
     ctx.restore();
 
     haloTex.hasAlpha = true;
+    haloTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    haloTex.wrapV = Texture.CLAMP_ADDRESSMODE;
     haloTex.update();
     this.compassGlowTex = haloTex;
 
@@ -2036,8 +2038,7 @@ export class WallaceCreekEngine {
     this.heightArrowMat.albedoColor = Color3.FromHexString('#ffe682');
     this.heightArrowMat.emissiveColor = Color3.FromHexString('#ffca42');
 
-    if (!Effect.ShadersStore['wallaceSdfArrowVertexShader']) {
-      Effect.ShadersStore['wallaceSdfArrowVertexShader'] = `
+    Effect.ShadersStore['wallaceSdfArrowVertexShader'] = `
         precision highp float;
         attribute vec3 position;
         attribute vec2 uv;
@@ -2048,7 +2049,7 @@ export class WallaceCreekEngine {
           gl_Position = worldViewProjection * vec4(position, 1.0);
         }
       `;
-      Effect.ShadersStore['wallaceSdfArrowFragmentShader'] = `
+    Effect.ShadersStore['wallaceSdfArrowFragmentShader'] = `
         precision highp float;
         uniform vec3 uBaseColor;
         uniform vec3 uRimColor;
@@ -2072,42 +2073,46 @@ export class WallaceCreekEngine {
         }
 
         void main() {
-          // Map UV into centered arrow space: x in [-0.5..0.5], y in [0..1] (0 = ball base, 1 = arrow tip!)
+          // Map UV into centered arrow space with generous margin around tip & wings so outer glow NEVER clips quad edges!
           vec2 p = vec2(vUv.x - 0.5, vUv.y);
 
-          // Shaft rectangle: y from 0.06 to 0.72, half-width 0.135 (tapers slightly sleekly toward base!)
-          float shaftHalfW = mix(0.115, 0.145, smoothstep(0.05, 0.70, p.y));
-          float dShaft = sdBox2(p - vec2(0.0, 0.39), vec2(shaftHalfW, 0.33));
+          // Shaft rectangle: y from 0.06 to 0.64, half-width 0.105..0.132 (tapers slightly sleekly toward base!)
+          float shaftHalfW = mix(0.105, 0.132, smoothstep(0.05, 0.62, p.y));
+          float dShaft = sdBox2(p - vec2(0.0, 0.35), vec2(shaftHalfW, 0.29));
 
-          // Bold crisp arrowhead triangle: tip at y = 0.96, base at y = 0.66, half-width = 0.34
-          float dHead = sdIsosceles(vec2(p.x, 0.96 - p.y), vec2(0.34, 0.30));
+          // Bold crisp arrowhead triangle: tip at y = 0.85 (15% clear top margin!), base at y = 0.58, half-width = 0.31
+          float dHead = sdIsosceles(vec2(p.x, 0.85 - p.y), vec2(0.31, 0.27));
 
           float d = min(dShaft, dHead);
 
-          // Smooth base fade right above the golf ball (matches the ethereal glowing rise in reference!)
-          float baseFade = smoothstep(0.04, 0.38, p.y);
+          // Smooth base fade right above the golf ball
+          float baseFade = smoothstep(0.04, 0.34, p.y);
 
-          // Soft outer golden bloom glow hugging outside the arrow silhouette
-          float outerGlow = exp(-max(d, 0.0) * 18.0) * 0.42 * baseFade;
+          // Guaranteed zero-alpha feather well before EVERY quad boundary (eliminates any horizontal/side alpha line!)
+          float edgeFadeX = smoothstep(0.0, 0.11, vUv.x) * smoothstep(1.0, 0.89, vUv.x);
+          float edgeFadeY = smoothstep(0.0, 0.05, vUv.y) * smoothstep(1.0, 0.87, vUv.y);
+          float uvEdgeFade = edgeFadeX * edgeFadeY;
+
+          // Soft outer golden bloom glow hugging outside the arrow silhouette (decays cleanly to 0 before quad edge!)
+          float outerGlow = exp(-max(d, 0.0) * 24.0) * 0.40 * baseFade * uvEdgeFade;
 
           // Razor-crisp bright cream-gold outline border tracing the ENTIRE arrow silhouette!
           float inside = 1.0 - smoothstep(-0.008, 0.008, d);
-          float rimBand = (1.0 - smoothstep(0.0, 0.032, abs(d))) * smoothstep(0.06, 0.24, p.y);
+          float rimBand = (1.0 - smoothstep(0.0, 0.029, abs(d))) * smoothstep(0.06, 0.22, p.y);
 
           // Soft translucent warm amber-gold interior fill with subtle rising energy shimmer
-          float energyPulse = 0.92 + 0.08 * sin(p.y * 12.0 - uTime * 3.6);
-          float fillAlpha = inside * mix(0.14, 0.62, smoothstep(0.06, 0.88, p.y)) * baseFade;
+          float energyPulse = 0.92 + 0.08 * sin(p.y * 13.0 - uTime * 3.6);
+          float fillAlpha = inside * mix(0.14, 0.62, smoothstep(0.06, 0.80, p.y)) * baseFade;
 
           // Bright incandescent rim & glowing translucent fill matching reference verbatim!
-          vec3 col = mix(uBaseColor, uRimColor, clamp(rimBand * 0.92 + smoothstep(0.58, 0.95, p.y) * 0.38, 0.0, 1.0));
+          vec3 col = mix(uBaseColor, uRimColor, clamp(rimBand * 0.92 + smoothstep(0.52, 0.84, p.y) * 0.38, 0.0, 1.0));
           col *= energyPulse;
-          float alpha = clamp((fillAlpha + rimBand * 0.88 + outerGlow) * uAlphaScale, 0.0, 0.96);
+          float alpha = clamp((fillAlpha + rimBand * 0.88 + outerGlow) * uvEdgeFade * uAlphaScale, 0.0, 0.96);
 
-          if (alpha < 0.015) discard;
+          if (alpha < 0.012) discard;
           gl_FragColor = vec4(col, alpha);
         }
       `;
-    }
 
     const glowMat = new ShaderMaterial(
       'wallaceGlowArrowMat',
@@ -2128,21 +2133,20 @@ export class WallaceCreekEngine {
     glowMat.zOffset = -1.5;
     this.glowArrowShaderMat = glowMat;
 
-    // Single razor-sharp 2-triangle glowing arrow plane extending forward along +Z (pitched 1:1 by computeActualLaunchDeg!)
+    // Single razor-sharp 2-triangle glowing arrow plane extending forward along +Z (extra UV margin so tip glow never clips!)
     const arrowPlane = MeshBuilder.CreateGround(
       'aaaGlowArrowSdfPlane',
-      { width: 1.32, height: 2.55, subdivisions: 1 },
+      { width: 1.45, height: 2.88, subdivisions: 1 },
       this.scene,
     );
-    arrowPlane.position.set(0, 0, 1.28);
+    arrowPlane.position.set(0, 0, 1.44);
     arrowPlane.material = glowMat;
     arrowPlane.parent = this.heightArrowPivot;
     registerArrowMesh(arrowPlane);
     this.mainArrowMesh = arrowPlane;
 
     // === 3. OPTIONAL CURVED DRAW (LEFT) & FADE (RIGHT) SDF GLOWING ARROWS (EXACT SAME LUMINOUS TRANSLUCENT STYLE!) ===
-    if (!Effect.ShadersStore['wallaceSdfCurvedArrowVertexShader']) {
-      Effect.ShadersStore['wallaceSdfCurvedArrowVertexShader'] = `
+    Effect.ShadersStore['wallaceSdfCurvedArrowVertexShader'] = `
         precision highp float;
         attribute vec3 position;
         attribute vec2 uv;
@@ -2153,7 +2157,7 @@ export class WallaceCreekEngine {
           gl_Position = worldViewProjection * vec4(position, 1.0);
         }
       `;
-      Effect.ShadersStore['wallaceSdfCurvedArrowFragmentShader'] = `
+    Effect.ShadersStore['wallaceSdfCurvedArrowFragmentShader'] = `
         precision highp float;
         uniform vec3 uBaseColor;
         uniform vec3 uRimColor;
@@ -2181,20 +2185,20 @@ export class WallaceCreekEngine {
           vec2 p = vec2(vUv.x - 0.5, vUv.y);
 
           // Smooth curved centerline sweeping outward in uSide (-1 = Draw left, +1 = Fade right)
-          // Extend shaft cleanly INTO the arrowhead base so min(dShaft, dHead) forms ONE seamless unified shape!
-          float yClamped = clamp(p.y, 0.08, 0.78);
-          float cx = uSide * uBend * (yClamped * yClamped - 0.44);
+          // Kept comfortably inside UV margins so outer glow NEVER clips at the tip or sides!
+          float yClamped = clamp(p.y, 0.08, 0.70);
+          float cx = uSide * uBend * (yClamped * yClamped - 0.36);
           float slope = 2.0 * uSide * uBend * yClamped;
           float perpScale = 1.0 / sqrt(1.0 + slope * slope);
 
-          // Curved shaft SDF overlapping cleanly inside arrowhead base (0.08 .. 0.78 -> zero dividing seam!)
-          float shaftHalfW = mix(0.068, 0.092, smoothstep(0.08, 0.68, p.y));
+          // Curved shaft SDF overlapping cleanly inside arrowhead base (0.08 .. 0.70 -> zero dividing seam!)
+          float shaftHalfW = mix(0.060, 0.082, smoothstep(0.08, 0.62, p.y));
           float dxPerp = (p.x - cx) * perpScale;
-          float dShaft = sdBox2(vec2(dxPerp, p.y - 0.43), vec2(shaftHalfW, 0.35));
+          float dShaft = sdBox2(vec2(dxPerp, p.y - 0.39), vec2(shaftHalfW, 0.31));
 
-          // Tangent-aligned crisp arrowhead seamlessly fused to the shaft tip!
-          float headY = 0.68;
-          float headCx = uSide * uBend * (headY * headY - 0.44);
+          // Tangent-aligned crisp arrowhead seamlessly fused to the shaft tip (~17% clear top margin!)
+          float headY = 0.61;
+          float headCx = uSide * uBend * (headY * headY - 0.36);
           float headSlope = 2.0 * uSide * uBend * headY;
           float ang = atan(headSlope);
           float ca = cos(ang);
@@ -2202,27 +2206,32 @@ export class WallaceCreekEngine {
           vec2 hp = p - vec2(headCx, headY);
           // Rotate into tangent frame where +Y points forward along the curved tip!
           vec2 rp = vec2(hp.x * ca - hp.y * sa, hp.x * sa + hp.y * ca);
-          float dHead = sdIsosceles(vec2(rp.x, 0.27 - rp.y), vec2(0.22, 0.26));
+          float dHead = sdIsosceles(vec2(rp.x, 0.23 - rp.y), vec2(0.19, 0.22));
 
           float d = min(dShaft, dHead);
 
-          float baseFade = smoothstep(0.06, 0.36, p.y);
-          float outerGlow = exp(-max(d, 0.0) * 18.0) * 0.40 * baseFade;
+          float baseFade = smoothstep(0.06, 0.34, p.y);
+
+          // Guaranteed zero-alpha feather well before EVERY quad boundary (eliminates any alpha line at tip/sides!)
+          float edgeFadeX = smoothstep(0.0, 0.10, vUv.x) * smoothstep(1.0, 0.90, vUv.x);
+          float edgeFadeY = smoothstep(0.0, 0.05, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+          float uvEdgeFade = edgeFadeX * edgeFadeY;
+
+          float outerGlow = exp(-max(d, 0.0) * 24.0) * 0.38 * baseFade * uvEdgeFade;
           float inside = 1.0 - smoothstep(-0.008, 0.008, d);
-          float rimBand = (1.0 - smoothstep(0.0, 0.030, abs(d))) * smoothstep(0.08, 0.24, p.y);
+          float rimBand = (1.0 - smoothstep(0.0, 0.027, abs(d))) * smoothstep(0.08, 0.22, p.y);
 
-          float energyPulse = 0.90 + 0.10 * sin(p.y * 11.0 - uTime * 3.8);
-          float fillAlpha = inside * mix(0.14, 0.58, smoothstep(0.08, 0.88, p.y)) * baseFade;
+          float energyPulse = 0.90 + 0.10 * sin(p.y * 12.0 - uTime * 3.8);
+          float fillAlpha = inside * mix(0.14, 0.58, smoothstep(0.08, 0.78, p.y)) * baseFade;
 
-          vec3 col = mix(uBaseColor, uRimColor, clamp(rimBand * 0.92 + smoothstep(0.55, 0.94, p.y) * 0.36, 0.0, 1.0));
+          vec3 col = mix(uBaseColor, uRimColor, clamp(rimBand * 0.92 + smoothstep(0.50, 0.82, p.y) * 0.36, 0.0, 1.0));
           col *= energyPulse;
-          float alpha = clamp((fillAlpha + rimBand * 0.88 + outerGlow) * uAlphaScale, 0.0, 0.96);
+          float alpha = clamp((fillAlpha + rimBand * 0.88 + outerGlow) * uvEdgeFade * uAlphaScale, 0.0, 0.96);
 
-          if (alpha < 0.015) discard;
+          if (alpha < 0.012) discard;
           gl_FragColor = vec4(col, alpha);
         }
       `;
-    }
 
     const createCurvedArrow = (name: string, side: -1 | 1, posX: number) => {
       const mat = new ShaderMaterial(
@@ -2247,10 +2256,10 @@ export class WallaceCreekEngine {
 
       const plane = MeshBuilder.CreateGround(
         name,
-        { width: 0.96, height: 1.66, subdivisions: 1 },
+        { width: 1.10, height: 1.88, subdivisions: 1 },
         this.scene,
       );
-      plane.position.set(posX, 0.92, 1.68);
+      plane.position.set(posX, 0.92, 1.74);
       plane.material = mat;
       plane.parent = this.heightArrowPivot;
       plane.isPickable = true;

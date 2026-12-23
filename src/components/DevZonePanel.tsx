@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CAP_SKINS,
   DEFAULT_PLAYER_APPEARANCE,
   type PlayerAppearanceSettings,
 } from '../golf/playerCustomizer';
@@ -2405,6 +2406,45 @@ export const DevZonePanel: React.FC<DevZonePanelProps> = ({
 
                 {playerAppearance.hatEnabled && (
                   <>
+                    {/* Quick Parametric Cap Skin Presets (Wallace Blue, Forest & Khaki, etc.) */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {CAP_SKINS.map((skin) => {
+                        const active = playerAppearance.hatSkinId === skin.id;
+                        return (
+                          <button
+                            key={skin.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdatePlayerAppearance({
+                                hatEnabled: true,
+                                hatSkinId: skin.id,
+                                hatColorHex: skin.crownHex,
+                                hatBrimHex: skin.brimHex,
+                                hatRoughness: skin.roughness,
+                              })
+                            }
+                            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl border text-left cursor-pointer transition ${
+                              active
+                                ? 'bg-sky-600/45 border-yellow-300 text-yellow-200'
+                                : 'bg-slate-800/90 border-white/20 text-white hover:bg-slate-700/90'
+                            }`}
+                          >
+                            <span className="flex shrink-0">
+                              <span
+                                className="w-3.5 h-3.5 rounded-l-full border border-white/70"
+                                style={{ backgroundColor: skin.crownHex }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-r-full border border-white/70 -ml-px"
+                                style={{ backgroundColor: skin.brimHex }}
+                              />
+                            </span>
+                            <span className="text-[9.5px] font-black leading-tight truncate">{skin.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <div className="grid grid-cols-2 gap-2">
                       <label
                         onPointerDown={(e) => e.stopPropagation()}

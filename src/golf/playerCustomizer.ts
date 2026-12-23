@@ -1,24 +1,102 @@
 import {
   AbstractMesh,
   Color3,
+  Material,
   MaterialDefines,
   MaterialPluginBase,
   Mesh,
-  MeshBuilder,
   PBRMaterial,
   Scene,
   ShaderLanguage,
   ShadowGenerator,
   TransformNode,
   UniformBuffer,
+  VertexBuffer,
 } from '@babylonjs/core';
+import { createParametricGolfCap, type CapSkinOverrides } from './parametricGolfCap';
+
+export type CapSkinId = 'classic_blue' | 'forest_khaki' | 'tour_crimson' | 'clubhouse_white';
+
+export interface CapSkinPreset {
+  id: CapSkinId;
+  name: string;
+  subtitle: string;
+  crownHex: string;
+  brimHex: string;
+  underBrimHex: string;
+  seamHex: string;
+  innerHex: string;
+  logoTintHex: string;
+  roughness: number;
+}
+
+/**
+ * Curated 3D Parametric Golf Cap skins (matching the Wallace Creek model sheets).
+ * Add new cap skins here to automatically appear in both the Customize Pie Menu and Dev Zone!
+ */
+export const CAP_SKINS: readonly CapSkinPreset[] = [
+  {
+    id: 'classic_blue',
+    name: 'Wallace Blue',
+    subtitle: 'Vibrant Blue & Orange',
+    crownHex: '#2278d4',
+    brimHex: '#f28224',
+    underBrimHex: '#cf711d',
+    seamHex: '#154b94',
+    innerHex: '#102446',
+    logoTintHex: '#ffffff',
+    roughness: 0.72,
+  },
+  {
+    id: 'forest_khaki',
+    name: 'Forest & Khaki',
+    subtitle: 'Deep Pine & Tan Suede',
+    crownHex: '#2b5b41',
+    brimHex: '#d4b17b',
+    underBrimHex: '#a67a44',
+    seamHex: '#183927',
+    innerHex: '#10261a',
+    logoTintHex: '#fff8e7',
+    roughness: 0.78,
+  },
+  {
+    id: 'tour_crimson',
+    name: 'Tour Crimson',
+    subtitle: 'Heritage Red & Navy',
+    crownHex: '#d63b38',
+    brimHex: '#1f3666',
+    underBrimHex: '#152548',
+    seamHex: '#94211f',
+    innerHex: '#141c2c',
+    logoTintHex: '#ffffff',
+    roughness: 0.72,
+  },
+  {
+    id: 'clubhouse_white',
+    name: 'Clubhouse Ivory',
+    subtitle: 'Crisp White & Pine',
+    crownHex: '#edf1f5',
+    brimHex: '#256945',
+    underBrimHex: '#1a4d32',
+    seamHex: '#b8c3d0',
+    innerHex: '#1b2c23',
+    logoTintHex: '#ffffff',
+    roughness: 0.74,
+  },
+] as const;
+
+export function getCapSkinPreset(id: CapSkinId | string | undefined): CapSkinPreset {
+  return CAP_SKINS.find((s) => s.id === id) ?? CAP_SKINS[0];
+}
 
 export interface PlayerAppearanceSettings {
   /** Toggle sporty golf cap ON/OFF */
   hatEnabled: boolean;
-  /** Cap crown color (matches reference sporty crimson-red!) */
+  /** Active parametric golf cap skin preset */
+  hatSkinId: CapSkinId;
+  /** Cap crown color (matches Wallace Blue or Forest Green model sheets!) */
   hatColorHex: string;
-  /** Cap curved visor/bill color */
+  /** Cap curved visor/bill & accent color */
   hatBrimHex: string;
   /** Cap fabric roughness */
   hatRoughness: number;
@@ -42,23 +120,96 @@ export interface PlayerAppearanceSettings {
 
 export const DEFAULT_PLAYER_APPEARANCE: PlayerAppearanceSettings = {
   hatEnabled: true,
-  hatColorHex: '#e4423f',
-  hatBrimHex: '#ca3230',
-  hatRoughness: 0.78,
+  hatSkinId: 'classic_blue',
+  hatColorHex: '#2278d4',
+  hatBrimHex: '#f28224',
+  hatRoughness: 0.72,
   shirtHex: '#3c68b2',
   pantsHex: '#e6eaec',
   shoesHex: '#4b6594',
   hairHex: '#8f5233',
   brightness: 1.28,
-  hatOffsetY: 0.132,
-  hatOffsetZ: 0.012,
+  hatOffsetY: 0.140,
+  hatOffsetZ: 0.010,
   hatScale: 1.0,
 };
 
+const GARMENT_ZONE_ATTR = 'aGarmentZone';
+
+/**
+ * Classifies a Mixamo bone name into one of the 4 golfer garment channels:
+ *  0 = Shirt/Torso/Arms, 1 = Pants/Hips/Legs, 2 = Shoes/Feet/Toes, 3 = Head/Neck
+ */
+function classifyBoneGarmentChannel(boneName: string): 0 | 1 | 2 | 3 {
+  const n = boneName.toLowerCase();
+  if (n.includes('foot') || n.includes('toe')) return 2;
+  if (n.includes('upleg') || n.includes('leg') || n.includes('hips')) return 1;
+  if (n.includes('head') || n.includes('neck')) return 3;
+  return 0;
+}
+
+/**
+ * Computes a per-vertex vec4 attribute (`aGarmentZone`) from the skinned golfer's Mixamo bone weights:
+ *   x = shirt/torso weight, y = pants/legs weight, z = shoes/feet weight, w = head/neck weight.
+ * This cleanly separates identically-colored navy blue shoes from the navy blue shirt,
+ * and ensures pants, shirt, shoes, and hair each recolor independently with zero bleed!
+ */
+function stampGolferGarmentZoneAttribute(mesh: AbstractMesh): void {
+  if (!(mesh instanceof Mesh)) return;
+  const vCount = mesh.getTotalVertices();
+  if (vCount <= 0) return;
+
+  const zoneData = new Float32Array(vCount * 4);
+  const skeleton = mesh.skeleton;
+  const boneIndices = mesh.getVerticesData(VertexBuffer.MatricesIndicesKind);
+  const boneWeights = mesh.getVerticesData(VertexBuffer.MatricesWeightsKind);
+
+  if (skeleton && boneIndices && boneWeights && boneIndices.length >= vCount * 4 && boneWeights.length >= vCount * 4) {
+    const channelByBoneIdx = new Map<number, 0 | 1 | 2 | 3>();
+    skeleton.bones.forEach((bone, arrIdx) => {
+      const ch = classifyBoneGarmentChannel(bone.name);
+      channelByBoneIdx.set(arrIdx, ch);
+      const explicitIdx = bone.getIndex();
+      if (explicitIdx >= 0) {
+        channelByBoneIdx.set(explicitIdx, ch);
+      }
+    });
+
+    for (let v = 0; v < vCount; v++) {
+      const base = v * 4;
+      let z0 = 0;
+      let z1 = 0;
+      let z2 = 0;
+      let z3 = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = boneWeights[base + k];
+        if (w <= 0) continue;
+        const bIdx = Math.round(boneIndices[base + k]);
+        const ch = channelByBoneIdx.get(bIdx) ?? 0;
+        if (ch === 0) z0 += w;
+        else if (ch === 1) z1 += w;
+        else if (ch === 2) z2 += w;
+        else z3 += w;
+      }
+      const sum = z0 + z1 + z2 + z3;
+      if (sum > 1e-5) {
+        const inv = 1 / sum;
+        zoneData[base] = z0 * inv;
+        zoneData[base + 1] = z1 * inv;
+        zoneData[base + 2] = z2 * inv;
+        zoneData[base + 3] = z3 * inv;
+      }
+    }
+  }
+
+  mesh.setVerticesData(GARMENT_ZONE_ATTR, zoneData, false, 4);
+}
+
 /**
  * GPU MaterialPlugin on the golfer's baked PBR material (`Color_material`):
- * Cleanly recolors the Sweater/Shirt, Pants, Shoes, and Hair regions in real time
- * and applies gentle backlit brightness lift while preserving skin tones and creases!
+ * Uses per-vertex Mixamo skeleton garment zones (`aGarmentZone`) + exact linear albedo detectors
+ * to cleanly recolor Shirt, Pants, Shoes, and Hair independently in real time while preserving
+ * natural peach skin tones, white buttons/laces, and cloth fold shading!
  */
 class PlayerOutfitColorPlugin extends MaterialPluginBase {
   public shirtLinear = new Color3(0.05, 0.14, 0.44);
@@ -68,7 +219,8 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
   public brightness = 1.28;
 
   constructor(material: PBRMaterial) {
-    super(material, 'PlayerOutfitColor', 205, { PLAYER_OUTFIT_CUSTOM: true }, true, true);
+    super(material, 'PlayerOutfitColor', 205, { PLAYER_OUTFIT_CUSTOM: true }, true, false);
+    this.registerForExtraEvents = true;
     this._enable(true);
   }
 
@@ -82,6 +234,10 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
 
   public override prepareDefines(defines: MaterialDefines): void {
     defines['PLAYER_OUTFIT_CUSTOM'] = true;
+  }
+
+  public override getAttributes(attributes: string[]): void {
+    attributes.push(GARMENT_ZONE_ATTR);
   }
 
   public override getUniforms() {
@@ -105,7 +261,7 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
     };
   }
 
-  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+  private pushUniforms(uniformBuffer: UniformBuffer): void {
     uniformBuffer.updateColor3('uPlrShirtCol', this.shirtLinear);
     uniformBuffer.updateColor3('uPlrPantsCol', this.pantsLinear);
     uniformBuffer.updateColor3('uPlrShoesCol', this.shoesLinear);
@@ -113,35 +269,101 @@ class PlayerOutfitColorPlugin extends MaterialPluginBase {
     uniformBuffer.updateFloat('uPlrBrightness', this.brightness);
   }
 
-  public override getCustomCode(shaderType: string) {
+  public override hardBindForSubMesh(uniformBuffer: UniformBuffer): void {
+    this.pushUniforms(uniformBuffer);
+  }
+
+  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+    this.pushUniforms(uniformBuffer);
+  }
+
+  public override getCustomCode(shaderType: string): { [pointName: string]: string } | null {
+    if (shaderType === 'vertex') {
+      return {
+        CUSTOM_VERTEX_DEFINITIONS: `
+          #ifdef PLAYER_OUTFIT_CUSTOM
+            attribute vec4 aGarmentZone;
+            varying vec4 vGarmentZone;
+          #endif
+        `,
+        CUSTOM_VERTEX_MAIN_END: `
+          #ifdef PLAYER_OUTFIT_CUSTOM
+            vGarmentZone = aGarmentZone;
+          #endif
+        `,
+      };
+    }
+
     if (shaderType !== 'fragment') return null;
     return {
+      CUSTOM_FRAGMENT_DEFINITIONS: `
+        #ifdef PLAYER_OUTFIT_CUSTOM
+          varying vec4 vGarmentZone;
+        #endif
+      `,
       CUSTOM_FRAGMENT_BEFORE_LIGHTS: `
         #ifdef PLAYER_OUTFIT_CUSTOM
           {
-            // Evaluate original linear albedo hue/chroma from Color_material to target each garment cleanly
+            // Calibrated against exact Color_material linear albedo:
+            //  - Navy shirt & navy shoe uppers: lin ~(0.034, 0.067, 0.125)
+            //  - Warm stone-beige trousers:     lin ~(0.624, 0.617, 0.468)
+            //  - Brick-red hair:                lin ~(0.451, 0.050, 0.036)
+            //  - Peach face/hand skin:          lin ~(0.730, 0.337, 0.195)
             vec3 src = surfaceAlbedo;
             float maxC = max(src.r, max(src.g, src.b));
             float minC = min(src.r, min(src.g, src.b));
             float chroma = maxC - minC;
             float lum = dot(src, vec3(0.299, 0.587, 0.114));
 
-            // 1. True deep-red/auburn hair ONLY (strictly excludes warm peach face/hands skin where g > r * 0.36!)
-            float isHair =
-              smoothstep(0.03, 0.12, src.r - src.g * 2.85) *
-              smoothstep(0.03, 0.12, src.r - src.b * 3.0) *
-              smoothstep(0.06, 0.18, chroma);
-            // 2. Blue sweater / shirt (dominant blue channel)
-            float isShirt = smoothstep(0.015, 0.06, src.b - max(src.r, src.g) * 1.15) * (1.0 - isHair);
-            // 3. Light stone-grey pants (low chroma, medium-high luminance)
-            float isNeutral = 1.0 - smoothstep(0.035, 0.11, chroma);
-            float isPants = isNeutral * smoothstep(0.18, 0.34, lum) * (1.0 - isShirt) * (1.0 - isHair);
-            // 4. Dark shoes / belt (low chroma, low luminance)
-            float isShoes = isNeutral * (1.0 - smoothstep(0.08, 0.20, lum)) * (1.0 - isShirt) * (1.0 - isHair);
+            // 1. Navy blue fabric (shared by shirt and shoe uppers in baked texture)
+            float isBlueFabric = smoothstep(0.012, 0.045, src.b - max(src.r, src.g) * 1.10);
 
-            // Preserve soft cloth fold shading while lifting shadow values so garments stay crisp and bright!
+            // 2. Brick-red hair ONLY (strictly excludes peach skin where g ~ 0.46 * r)
+            float isRedHair =
+              smoothstep(0.03, 0.12, src.r - src.g * 2.45) *
+              smoothstep(0.03, 0.12, src.r - src.b * 2.60) *
+              smoothstep(0.06, 0.18, chroma);
+
+            // 3. Natural warm peach skin (face, neck, forearms, hands)
+            float isSkin =
+              smoothstep(0.10, 0.22, src.r - src.g) *
+              smoothstep(0.03, 0.10, src.g - src.b) *
+              (1.0 - isRedHair);
+
+            // 4. Warm stone-beige trousers (r ~= g, r > b, lum ~ 0.60, chroma ~ 0.156; excludes white buttons & skin)
+            float isBeigeCloth =
+              (1.0 - smoothstep(0.05, 0.13, abs(src.r - src.g))) *
+              (1.0 - smoothstep(0.16, 0.28, chroma)) *
+              smoothstep(0.18, 0.36, lum) *
+              (1.0 - smoothstep(0.84, 0.95, lum)) *
+              (1.0 - isBlueFabric) *
+              (1.0 - isRedHair) *
+              (1.0 - isSkin);
+
+            // 5. Dark neutral shoe/belt accents
+            float isDarkNeutral =
+              (1.0 - smoothstep(0.04, 0.12, chroma)) *
+              (1.0 - smoothstep(0.12, 0.28, lum)) *
+              (1.0 - isBlueFabric) *
+              (1.0 - isRedHair);
+
+            // Combine with per-vertex Mixamo skeleton garment zones (x=shirt, y=pants, z=shoes, w=head)
+            float zoneSum = vGarmentZone.x + vGarmentZone.y + vGarmentZone.z + vGarmentZone.w;
+            float hasZone = step(0.1, zoneSum);
+
+            float shoeZoneMask  = mix(0.0, smoothstep(0.22, 0.62, vGarmentZone.z), hasZone);
+            float pantsZoneMask = mix(1.0, smoothstep(0.18, 0.56, vGarmentZone.y), hasZone);
+            float headZoneMask  = mix(1.0, smoothstep(0.15, 0.50, vGarmentZone.w), hasZone);
+
+            // Mutually-exclusive garment masks:
+            float isHair  = isRedHair * mix(1.0, max(headZoneMask, 0.35), hasZone);
+            float isShoes = clamp((isBlueFabric + isDarkNeutral) * shoeZoneMask, 0.0, 1.0) * (1.0 - isHair);
+            float isShirt = isBlueFabric * (1.0 - shoeZoneMask) * (1.0 - isHair);
+            float isPants = isBeigeCloth * pantsZoneMask * (1.0 - shoeZoneMask) * (1.0 - isShirt) * (1.0 - isHair);
+
+            // Preserve soft cloth shading while honoring the exact selected swatch colors cleanly!
             float shirtShade = clamp(0.86 + lum * 1.15, 0.80, 1.32);
-            float pantsShade = clamp(0.84 + lum * 0.44, 0.82, 1.18);
+            float pantsShade = clamp(0.76 + lum * 0.40, 0.78, 1.14);
             float shoeShade  = clamp(0.88 + lum * 1.30, 0.82, 1.28);
             float hairShade  = clamp(0.84 + lum * 1.05, 0.78, 1.24);
 
@@ -174,86 +396,35 @@ export function createPlayerCustomizer(
   shadowGen: ShadowGenerator | null,
   initial: PlayerAppearanceSettings,
 ): PlayerCustomizerRig {
-  // 1. Attach live garment recolor plugin to the golfer's PBR material & lift ambient sky fill
+  // 1. Stamp per-vertex skeleton garment zones & attach/reuse live garment recolor plugin on golfer's PBR material
   const outfitPlugins: PlayerOutfitColorPlugin[] = [];
   const golferPbrMats: PBRMaterial[] = [];
   const seenMats = new Set<PBRMaterial>();
   for (const m of golferMeshes) {
+    stampGolferGarmentZoneAttribute(m);
     if (m.material instanceof PBRMaterial && !seenMats.has(m.material)) {
       seenMats.add(m.material);
       golferPbrMats.push(m.material);
-      outfitPlugins.push(new PlayerOutfitColorPlugin(m.material));
+      const existing = m.material.pluginManager?.getPlugin('PlayerOutfitColor') as
+        | PlayerOutfitColorPlugin
+        | null
+        | undefined;
+      if (existing) {
+        outfitPlugins.push(existing);
+      } else {
+        outfitPlugins.push(new PlayerOutfitColorPlugin(m.material));
+      }
+      m.material.markAsDirty(Material.AttributesDirtyFlag | Material.MiscDirtyFlag);
     }
   }
 
-  // 2. Sculpt a crisp sporty 3D baseball/golf cap matching the reference red cap & parent to mixamorig:Head!
+  // 2. Sculpt our structured 6-panel low-poly parametric Wallace Creek golf cap & parent to mixamorig:Head!
   const capRoot = new TransformNode('wallacePlayerGolfCapRoot', scene);
   if (headBoneNode) {
     capRoot.parent = headBoneNode;
   }
 
-  const crownMat = new PBRMaterial('wallacePlayerCapCrownMat', scene);
-  crownMat.metallic = 0.0;
-  crownMat.roughness = initial.hatRoughness;
-  crownMat.specularIntensity = 0.24;
-  crownMat.environmentIntensity = 0.78;
-
-  const brimMat = new PBRMaterial('wallacePlayerCapBrimMat', scene);
-  brimMat.metallic = 0.0;
-  brimMat.roughness = initial.hatRoughness;
-  brimMat.specularIntensity = 0.24;
-  brimMat.environmentIntensity = 0.78;
-
-  const capMeshes: Mesh[] = [];
-  const registerCapMesh = (m: Mesh, mat: PBRMaterial) => {
-    m.material = mat;
-    m.isPickable = false;
-    m.receiveShadows = true;
-    m.parent = capRoot;
-    if (shadowGen) {
-      shadowGen.addShadowCaster(m, false);
-    }
-    capMeshes.push(m);
-  };
-
-  // Fitted 6-panel domed cap crown hugging the top of the golfer's head
-  const crown = MeshBuilder.CreateSphere(
-    'playerCapCrown',
-    { diameterX: 0.215, diameterY: 0.195, diameterZ: 0.235, slice: 0.56, segments: 18 },
-    scene,
-  );
-  crown.position.set(0, 0.0, -0.004);
-  registerCapMesh(crown, crownMat);
-
-  // Clean subtle lower sweatband cuff rim around the crown base
-  const band = MeshBuilder.CreateCylinder(
-    'playerCapBand',
-    { diameterTop: 0.214, diameterBottom: 0.218, height: 0.024, tessellation: 20 },
-    scene,
-  );
-  band.scaling.z = 1.08;
-  band.position.set(0, 0.008, -0.004);
-  registerCapMesh(band, brimMat);
-
-  // Classic small top cap button (squatchee)
-  const topBtn = MeshBuilder.CreateSphere(
-    'playerCapButton',
-    { diameterX: 0.022, diameterY: 0.012, diameterZ: 0.022, segments: 8 },
-    scene,
-  );
-  topBtn.position.set(0, 0.098, -0.004);
-  registerCapMesh(topBtn, brimMat);
-
-  // Sporty curved forward visor / bill extending cleanly over the golfer's eyes (+Z in Mixamo Head local space!)
-  const brim = MeshBuilder.CreateCylinder(
-    'playerCapBrim',
-    { diameter: 0.21, height: 0.014, tessellation: 24 },
-    scene,
-  );
-  brim.scaling.set(1.06, 1.0, 1.42);
-  brim.position.set(0, 0.008, 0.104);
-  brim.rotation.x = 0.12; // Classic sporty downward brow tilt!
-  registerCapMesh(brim, brimMat);
+  const parametricCap = createParametricGolfCap(scene, capRoot, shadowGen, initial.hatRoughness);
 
   const safeHex = (hex: string, fb: string): Color3 => {
     const raw = typeof hex === 'string' ? hex.trim() : '';
@@ -273,20 +444,24 @@ export function createPlayerCustomizer(
     capRoot.position.set(0, cfg.hatOffsetY, cfg.hatOffsetZ);
     capRoot.scaling.setAll(cfg.hatScale);
 
-    const crownCol = safeHex(cfg.hatColorHex, DEFAULT_PLAYER_APPEARANCE.hatColorHex);
-    const brimCol = safeHex(cfg.hatBrimHex, DEFAULT_PLAYER_APPEARANCE.hatBrimHex);
-    crownMat.albedoColor = crownCol;
-    brimMat.albedoColor = brimCol;
-    crownMat.roughness = cfg.hatRoughness;
-    brimMat.roughness = cfg.hatRoughness;
+    const skin = getCapSkinPreset(cfg.hatSkinId);
+    const crownCol = safeHex(cfg.hatColorHex, skin.crownHex);
+    const brimCol = safeHex(cfg.hatBrimHex, skin.brimHex);
+
+    // Apply skin-calibrated under-brim, seam, lining & logo tint when colors match the active skin preset
+    const usingSkinCrown = cfg.hatColorHex.toLowerCase() === skin.crownHex.toLowerCase();
+    const usingSkinBrim = cfg.hatBrimHex.toLowerCase() === skin.brimHex.toLowerCase();
+    const overrides: CapSkinOverrides = {
+      seamColor: usingSkinCrown ? safeHex(skin.seamHex, skin.crownHex) : undefined,
+      innerColor: usingSkinCrown ? safeHex(skin.innerHex, '#122440') : undefined,
+      underBrimColor: usingSkinBrim ? safeHex(skin.underBrimHex, skin.brimHex) : undefined,
+      logoTintColor: safeHex(skin.logoTintHex, '#ffffff'),
+    };
 
     // Gentle soft sky-fill on cap & golfer body so shadow sides always stay crisp, light, and clean!
     const envLift = Math.min(1.35, Math.max(0.38, 0.68 * bright));
     const capFill = Math.max(0, (bright - 0.72) * 0.14);
-    crownMat.environmentIntensity = envLift;
-    brimMat.environmentIntensity = envLift;
-    crownMat.emissiveColor = crownCol.scale(capFill);
-    brimMat.emissiveColor = brimCol.scale(capFill);
+    parametricCap.updateAppearance(crownCol, brimCol, cfg.hatRoughness, envLift, capFill, overrides);
 
     const bodyFill = Math.max(0, (bright - 0.75) * 0.085);
     for (const mat of golferPbrMats) {
@@ -301,6 +476,11 @@ export function createPlayerCustomizer(
       safeHex(cfg.hairHex, DEFAULT_PLAYER_APPEARANCE.hairHex).toLinearSpaceToRef(p.hairLinear);
       p.brightness = bright;
     }
+
+    // Force immediate UBO re-sync on the very next frame so garment color changes never stall
+    for (const mat of golferPbrMats) {
+      mat.markAsDirty(Material.MiscDirtyFlag);
+    }
   };
 
   update(initial);
@@ -308,10 +488,8 @@ export function createPlayerCustomizer(
   return {
     update,
     dispose: () => {
-      for (const m of capMeshes) m.dispose();
+      parametricCap.dispose();
       capRoot.dispose();
-      crownMat.dispose();
-      brimMat.dispose();
     },
   };
 }

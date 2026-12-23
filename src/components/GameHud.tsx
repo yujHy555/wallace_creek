@@ -14,6 +14,7 @@ import {
   Maximize2,
   Minimize2,
   Orbit,
+  Palette,
   Plane,
   Power,
   RefreshCw,
@@ -53,6 +54,7 @@ import {
   type SwingStyleMode,
 } from '../golf/WallaceCreekEngine';
 import { ControlsDiagram } from './ControlsDiagram';
+import { CustomizePieMenu } from './CustomizePieMenu';
 import { DevZonePanel } from './DevZonePanel';
 import { HoleMinimap } from './HoleMinimap';
 import { MainMenu } from './MainMenu';
@@ -64,6 +66,9 @@ interface GameHudProps {
   isFullscreen: boolean;
   fullscreenSupported: boolean;
   quitScreenOpen: boolean;
+  customizePieOpen: boolean;
+  onToggleCustomizePie: () => void;
+  onCloseCustomizePie: () => void;
   onSelectHole: (holeNumber: number, startPlaying?: boolean) => void;
   onPlayNextHole: () => void;
   onReturnToMenu: () => void;
@@ -174,6 +179,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   isFullscreen,
   fullscreenSupported,
   quitScreenOpen,
+  customizePieOpen,
+  onToggleCustomizePie,
+  onCloseCustomizePie,
   onSelectHole,
   onPlayNextHole,
   onReturnToMenu,
@@ -879,6 +887,17 @@ export const GameHud: React.FC<GameHudProps> = ({
         onUpdateWind={onUpdateWind}
       />
 
+      {/* === RADIAL PLAYER CUSTOMIZE PIE MENU (HOTKEY: P) === */}
+      {phase !== 'loading' && !quitScreenOpen && (
+        <CustomizePieMenu
+          open={customizePieOpen}
+          playerAppearance={playerAppearance}
+          compact={vp.isShortLandscape || vp.isMobilePortrait}
+          onUpdatePlayerAppearance={onUpdatePlayerAppearance}
+          onClose={onCloseCustomizePie}
+        />
+      )}
+
       {/* === PER-HOLE PRELOADER OVERLAY (ZERO POP-IN, INSTANT WARM REVEAL!) === */}
       {holeLoading && phase !== 'loading' && (
         <div className="fixed inset-0 z-[65] pointer-events-auto flex flex-col items-center justify-center bg-gradient-to-b from-sky-950/94 via-blue-950/94 to-slate-950/96 backdrop-blur-md text-white px-6">
@@ -1093,6 +1112,29 @@ export const GameHud: React.FC<GameHudProps> = ({
                   )}
                   <span className="font-black tracking-wider uppercase leading-none arcade-text-shadow text-[8px] xl:text-[9px]">
                     {muted ? 'MUTED' : 'AUDIO'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={onFastTap(() => {
+                    clickSfx(customizePieOpen ? 480 : 700);
+                    onToggleCustomizePie();
+                  })}
+                  className={`${
+                    customizePieOpen ? 'arcade-btn-gold ring-2 ring-yellow-200' : 'arcade-btn-blue'
+                  } flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
+                    vp.isCompact
+                      ? 'w-12 h-11 rounded-xl gap-0.5'
+                      : 'w-15 h-12 xl:w-16 xl:h-13 rounded-2xl gap-0.5'
+                  }`}
+                  title="Customize Player Hat & Clothes (Hotkey: P)"
+                >
+                  <Palette
+                    className={vp.isCompact ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 xl:w-6 xl:h-6'}
+                    strokeWidth={2.6}
+                  />
+                  <span className="font-black tracking-wider uppercase leading-none arcade-text-shadow text-[8px] xl:text-[9px]">
+                    STYLE (P)
                   </span>
                 </button>
               </div>
@@ -1436,8 +1478,16 @@ export const GameHud: React.FC<GameHudProps> = ({
           ) : (
             /* ---------- DESKTOP / TABLET CLEAN DIRECT-SWING HUD (LARGE CENTER SWING MECHANIC!) ---------- */
             <div className="flex items-end justify-between gap-2 w-full">
-              {/* BOTTOM-LEFT: Clean P1: WALLACE Card */}
-              <div className="arcade-card rounded-2xl p-2.5 flex items-center gap-3 pointer-events-auto min-w-[238px] lg:min-w-[266px] shrink-0">
+              {/* BOTTOM-LEFT: Clean P1: WALLACE Card (tap to open Customize Pie Menu [P]!) */}
+              <button
+                type="button"
+                onClick={() => {
+                  clickSfx(700);
+                  onToggleCustomizePie();
+                }}
+                className="arcade-card rounded-2xl p-2.5 flex items-center gap-3 pointer-events-auto min-w-[238px] lg:min-w-[266px] shrink-0 text-left cursor-pointer hover:brightness-110 active:scale-[0.98] transition"
+                title="Click or press P to customize hat & clothes"
+              >
                 <div
                   className="w-14 h-14 lg:w-16 lg:h-16 rounded-xl overflow-hidden bg-gradient-to-b from-sky-200 to-sky-400 shrink-0"
                   style={{ border: '3px solid #142754' }}
@@ -1450,8 +1500,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
 
                 <div className="flex flex-col flex-1 leading-tight text-white">
-                  <div className="text-base lg:text-lg font-black tracking-wide arcade-text-shadow">
-                    P1: WALLACE
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-base lg:text-lg font-black tracking-wide arcade-text-shadow">
+                      P1: WALLACE
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-yellow-300/20 border border-yellow-300/55 text-[9.5px] font-black text-yellow-200 tracking-wider">
+                      STYLE [P]
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5 mt-1">
                     <span className="text-xs lg:text-sm font-black text-yellow-300 arcade-text-shadow">
@@ -1470,7 +1525,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     </div>
                   </div>
                 </div>
-              </div>
+              </button>
 
               {/* BOTTOM-CENTER: Extra-Large 3-Click Swing Arc (swaps cleanly to slim bottom Backspin Bar during flight so view is NEVER blocked!) */}
               <div className="relative flex-1 flex items-end justify-center gap-3 max-w-[780px] mb-[3.2dvh] pointer-events-auto">

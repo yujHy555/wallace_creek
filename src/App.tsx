@@ -115,6 +115,8 @@ export function App() {
   const [snap, setSnap] = useState<GameHudSnapshot>(INITIAL_SNAPSHOT);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [quitScreenOpen, setQuitScreenOpen] = useState(false);
+  const [customizePieOpen, setCustomizePieOpen] = useState(false);
+  const customizePieOpenRef = useRef(false);
   const [engineSessionKey, setEngineSessionKey] = useState(0);
   const [graphicsAlert, setGraphicsAlert] = useState<GraphicsHealthEvent | null>(null);
   const [gamepadStatus, setGamepadStatus] = useState<GamepadStatusInfo>({
@@ -345,6 +347,26 @@ export function App() {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       heldKeys.add(e.code);
 
+      if (e.code === 'KeyP' && !e.repeat) {
+        if (phaseRef.current !== 'loading') {
+          e.preventDefault();
+          golfAudio.unlockAndPreload();
+          const next = !customizePieOpenRef.current;
+          customizePieOpenRef.current = next;
+          setCustomizePieOpen(next);
+          golfAudio.playUiClick(next ? 700 : 480);
+        }
+        return;
+      }
+
+      if (customizePieOpenRef.current) {
+        // While Customize Pie Menu is open, prevent accidental swing/camera shortcuts
+        if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault();
+        }
+        return;
+      }
+
       const eng = engineRef.current;
       if (!eng) return;
 
@@ -473,6 +495,16 @@ export function App() {
         isFullscreen={isFullscreen}
         fullscreenSupported={fullscreenSupported}
         quitScreenOpen={quitScreenOpen}
+        customizePieOpen={customizePieOpen}
+        onToggleCustomizePie={() => {
+          const next = !customizePieOpenRef.current;
+          customizePieOpenRef.current = next;
+          setCustomizePieOpen(next);
+        }}
+        onCloseCustomizePie={() => {
+          customizePieOpenRef.current = false;
+          setCustomizePieOpen(false);
+        }}
         onSelectHole={(holeNumber: number, startPlaying?: boolean) => {
           setQuitScreenOpen(false);
           engineRef.current?.selectHole(holeNumber, startPlaying ?? true);
