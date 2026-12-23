@@ -3637,7 +3637,7 @@ export class WallaceCreekEngine {
           if (nLow.startsWith('object_104')) {
             hm.computeWorldMatrix(true);
             const rbb = hm.getBoundingInfo().boundingBox;
-            const rRad = Math.hypot(rbb.maximumWorld.x - rbb.minimumWorld.x, rbb.maximumWorld.z - rbb.minimumWorld.z) * 0.52 + 2.5;
+            const rRad = Math.hypot(rbb.maximumWorld.x - rbb.minimumWorld.x, rbb.maximumWorld.z - rbb.minimumWorld.z) * 0.45 + 1.2;
             pineExclusions.push({ x: rbb.centerWorld.x, z: rbb.centerWorld.z, radius: rRad });
           }
           if (nLow.includes('hole_geo_main_01.001')) {
@@ -3719,47 +3719,47 @@ export class WallaceCreekEngine {
           pineExclusions.push({ x: bbb.centerWorld.x, z: bbb.centerWorld.z, radius: Math.min(20, bRad) });
         }
 
-        // 3rd Island (Bunker / Approach Island): balanced pines split across BOTH far-left AND far-right coastal edges,
-        // keeping the entire middle fairway lane (18m each side of island center) & front of green 100% open!
+        // 3rd Island (Bunker / Approach Island): push pines off the middle fairway out onto BOTH the far-left rim
+        // AND the right coastal edge (near/past the pink blossom tree) while keeping the middle fairway 100% open!
         if (Number.isFinite(bMinX) && bMaxX > bMinX && bMaxZ > bMinZ) {
           const isl3Center = new Vector3((bMinX + bMaxX) * 0.5, hole2Rt.pinPos.y, (bMinZ + bMaxZ) * 0.5);
-          // Far-left outer rim (around hero oak / outer edge, clear of middle)
+          // Far-left outer rim ONLY (past -22m around the hero oak — clears all middle-left pines!)
           extraPineIslands.push({
             minX: bMinX + 2,
             maxX: bMaxX - 2,
             minZ: bMinZ + 2,
             maxZ: bMaxZ - 2,
-            targetCount: 11,
+            targetCount: 8,
             corridorStart: hole2Rt.teePos,
             corridorEnd: hole2Rt.pinPos,
             axisOrigin: isl3Center,
             sideFilter: 'left',
-            minSideFromAxisM: 17.5,
+            minSideFromAxisM: 22.0,
             corridorHalfWidthM: 0,
             maxPastEndM: -36,
-            probeRadiusM: 0.75,
+            probeRadiusM: 0.72,
             slopeAlignBlend: 0.22,
             trunkSinkM: 0.9,
             minGroundY: this.waterLevelY + 0.65,
           });
-          // Far-right outer rim & headland (other side of island near blossom tree, clear of middle & green front!)
+          // Right outer rim & headland (other side of Island 3 near & along the right edge past the pink blossom tree!)
           extraPineIslands.push({
             minX: bMinX + 2,
             maxX: bMaxX - 2,
             minZ: bMinZ + 2,
             maxZ: bMaxZ - 2,
-            targetCount: 12,
+            targetCount: 16,
             corridorStart: hole2Rt.teePos,
             corridorEnd: hole2Rt.pinPos,
             axisOrigin: isl3Center,
             sideFilter: 'right',
-            minSideFromAxisM: 14.5,
+            minSideFromAxisM: 4.5,
             corridorHalfWidthM: 0,
-            maxPastEndM: -26,
-            probeRadiusM: 0.75,
+            maxPastEndM: -18,
+            probeRadiusM: 0.65,
             slopeAlignBlend: 0.22,
             trunkSinkM: 0.9,
-            minGroundY: this.waterLevelY + 0.65,
+            minGroundY: this.waterLevelY + 0.55,
           });
         }
         // Green Island Back Rim: a scenic cluster of ~6 pines strictly BEHIND the back edge of the putting green!

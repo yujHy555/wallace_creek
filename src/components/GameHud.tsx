@@ -1065,12 +1065,42 @@ export const GameHud: React.FC<GameHudProps> = ({
                     QUIT
                   </span>
                 </button>
+                <button
+                  type="button"
+                  onPointerDown={onFastTap(() => {
+                    clickSfx(muted ? 660 : 440);
+                    onToggleMute();
+                  })}
+                  className={`${
+                    muted ? 'arcade-btn-slate' : 'arcade-btn-green'
+                  } flex flex-col items-center justify-center text-white cursor-pointer hover:brightness-110 active:scale-95 shrink-0 touch-none ${
+                    vp.isCompact
+                      ? 'w-12 h-11 rounded-xl gap-0.5'
+                      : 'w-15 h-12 xl:w-16 xl:h-13 rounded-2xl gap-0.5'
+                  }`}
+                  title={muted ? 'Unmute Audio' : 'Mute Audio'}
+                >
+                  {muted ? (
+                    <VolumeX
+                      className={`${vp.isCompact ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 xl:w-6 xl:h-6'} text-rose-300`}
+                      strokeWidth={2.7}
+                    />
+                  ) : (
+                    <Volume2
+                      className={vp.isCompact ? 'w-4.5 h-4.5' : 'w-5.5 h-5.5 xl:w-6 xl:h-6'}
+                      strokeWidth={2.7}
+                    />
+                  )}
+                  <span className="font-black tracking-wider uppercase leading-none arcade-text-shadow text-[8px] xl:text-[9px]">
+                    {muted ? 'MUTED' : 'AUDIO'}
+                  </span>
+                </button>
               </div>
 
               {vp.isShortLandscape ? (
-                /* ---------- COMPACT MOBILE LANDSCAPE TOP-LEFT + ACCORDION ---------- */
+                /* ---------- COMPACT MOBILE LANDSCAPE TOP-LEFT + ACCORDION (LARGE CRISP TELEMETRY!) ---------- */
                 <div className="flex flex-col items-start gap-1.5 min-w-0">
-                  <div className="arcade-pill px-2.5 py-1 rounded-xl flex items-center gap-1.5 text-white font-black text-[11px] tracking-wide arcade-text-shadow whitespace-nowrap tabular-nums">
+                  <div className="arcade-pill px-3.5 py-1.5 rounded-2xl flex items-center gap-2 text-white font-black text-sm sm:text-base tracking-wide arcade-text-shadow whitespace-nowrap tabular-nums">
                     <span className="text-yellow-300">H{hole.number}</span>
                     <span className="opacity-45">·</span>
                     <span>PAR {hole.par}</span>
@@ -1086,22 +1116,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                   {renderTopAccordionBar(true)}
                 </div>
               ) : (
-                /* ---------- DESKTOP (1920x1080+) & TABLET TOP-LEFT + COMPACT 3-SECTION ACCORDION ---------- */
-                <div className="flex flex-col items-start gap-1.5 min-w-0">
+                /* ---------- DESKTOP (1920x1080+) & TABLET TOP-LEFT + LARGE HOLE/DISTANCE TELEMETRY ---------- */
+                <div className="flex flex-col items-start gap-2 min-w-0">
                   <img
                     src="/assets/ui/wallace-logo.png"
                     alt="Wallace Creek Golf"
                     className={`${
                       vp.isMobilePortrait
-                        ? 'w-24 -mt-0.5'
-                        : 'w-36 sm:w-44 xl:w-48 -mt-1.5'
+                        ? 'w-28 -mt-0.5'
+                        : 'w-40 sm:w-48 xl:w-52 -mt-1.5'
                     } select-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.48)]`}
                   />
 
-                  {/* Clean Compact Glossy Blue Hole Pill */}
+                  {/* Large Bold Glossy Blue Hole Pill */}
                   <div
-                    className={`arcade-pill rounded-xl flex items-center text-white font-black tracking-wide arcade-text-shadow whitespace-nowrap ${
-                      vp.isCompact ? 'px-2.5 py-0.5 gap-1 text-[10.5px]' : 'px-3.5 py-1 gap-2 text-xs sm:text-sm'
+                    className={`arcade-pill rounded-2xl flex items-center text-white font-black tracking-wide arcade-text-shadow whitespace-nowrap tabular-nums ${
+                      vp.isCompact
+                        ? 'px-3.5 py-1 gap-2 text-sm'
+                        : 'px-4 sm:px-5 py-1.5 sm:py-2 gap-2.5 sm:gap-3 text-base sm:text-xl xl:text-2xl'
                     }`}
                   >
                     <span className="text-yellow-300">{vp.isCompact ? `H${hole.number}` : `HOLE ${hole.number}`}</span>
@@ -1111,20 +1143,22 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span className="text-emerald-300">{holeDistanceM} M</span>
                   </div>
 
-                  {/* Live Pin Distance Telemetry Pill + 3-Section Accordion Bar (Zero horizontal clutter!) */}
-                  <div className="flex flex-col items-start gap-1.5">
+                  {/* Large Bold Live Pin Distance Telemetry Pill + 3-Section Accordion Bar */}
+                  <div className="flex flex-col items-start gap-2">
                     <div
                       className={`${
                         vp.isCompact
-                          ? 'px-2.5 py-0.5 text-[10.5px] gap-1.5'
-                          : 'px-3.5 py-1 text-xs sm:text-[13px] gap-2'
-                      } rounded-full font-extrabold text-white arcade-text-shadow flex items-center tabular-nums whitespace-nowrap`}
+                          ? 'px-3.5 py-1 text-sm gap-2'
+                          : 'px-4 sm:px-5 py-1.5 sm:py-2 text-base sm:text-xl xl:text-2xl gap-2.5 sm:gap-3.5'
+                      } rounded-2xl font-black text-white arcade-text-shadow flex items-center tabular-nums whitespace-nowrap shadow-xl`}
                       style={{
-                        background: 'rgba(15, 33, 74, 0.86)',
-                        border: '2px solid rgba(135, 192, 255, 0.6)',
+                        background: 'rgba(15, 33, 74, 0.90)',
+                        border: '2.5px solid rgba(135, 192, 255, 0.72)',
                       }}
                     >
-                      <span>PIN {distanceToPinM < 20 ? distanceToPinM.toFixed(1) : Math.round(distanceToPinM)}M</span>
+                      <span className="text-emerald-300">
+                        PIN {distanceToPinM < 20 ? distanceToPinM.toFixed(1) : Math.round(distanceToPinM)}M
+                      </span>
                       <span className="opacity-45">·</span>
                       <span className={elevationDeltaM < -0.4 ? 'text-cyan-300' : elevationDeltaM > 0.4 ? 'text-amber-300' : 'text-white'}>
                         {elevationDeltaM >= 0 ? `+${elevationDeltaM.toFixed(1)}` : elevationDeltaM.toFixed(1)}M

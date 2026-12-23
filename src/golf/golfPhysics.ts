@@ -425,34 +425,53 @@ export function stepGolfBall(
           if (treeHit.kind === 'trunk') {
             // Solid hardwood trunk/limb: crisp elastic ricochet off exact wood surface normal!
             const n = treeHit.normal.lengthSquared() > 0.01 ? treeHit.normal.clone().normalize() : Vector3.Up();
-            state.pos.copyFrom(treeHit.point.add(n.scale(BALL_RADIUS_M + 0.025)));
+            state.pos.copyFrom(treeHit.point.add(n.scale(BALL_RADIUS_M + 0.03)));
             const vn = Vector3.Dot(state.vel, n);
             const impactSpeed = Math.abs(vn);
             if (vn < 0) {
               const vNormal = n.scale(vn);
               const vTang = state.vel.subtract(vNormal);
-              state.vel = vTang.scale(0.84).subtract(vNormal.scale(0.62));
+              state.vel = vTang.scale(0.84).subtract(vNormal.scale(0.68));
             } else {
-              state.vel.scaleInPlace(-0.55);
+              state.vel.scaleInPlace(-0.58);
             }
             state.spinRadS.scaleInPlace(0.5);
             state.treeHitCooldown = 0.045;
             state.bounceCount++;
             events.bounced = { surface: 'bridge', speedMs: Math.max(2.5, impactSpeed), pos: treeHit.point.clone() };
           } else {
-            // Leafy canopy / blossom petals / pine needles: realistic speed absorption, twig deflection & downward drop!
+            // Leafy canopy / blossom petals / pine boughs: realistic slight outward bounce off foliage normal + twig deflection!
             const spd = state.vel.length();
-            const deflectYaw = ((Math.random() - 0.5) * 26 * Math.PI) / 180;
-            const cY = Math.cos(deflectYaw);
-            const sY = Math.sin(deflectYaw);
-            const damp = spd > 14 ? 0.44 : 0.54;
-            const vx = (state.vel.x * cY - state.vel.z * sY) * damp;
-            const vz = (state.vel.x * sY + state.vel.z * cY) * damp;
-            const vy = Math.min(state.vel.y * 0.34, -1.45);
-            state.vel.set(vx, vy, vz);
-            state.spinRadS.scaleInPlace(0.38);
-            state.treeHitCooldown = 0.22;
-            events.bounced = { surface: 'rough', speedMs: Math.min(7.5, Math.max(1.5, spd * 0.35)), pos: treeHit.point.clone() };
+            const n =
+              treeHit.normal.lengthSquared() > 0.01
+                ? treeHit.normal.clone().normalize()
+                : state.vel.lengthSquared() > 1e-4
+                  ? state.vel.scale(-1).normalize()
+                  : Vector3.Up();
+            state.pos.copyFrom(treeHit.point.add(n.scale(BALL_RADIUS_M + 0.04)));
+            const vn = Vector3.Dot(state.vel, n);
+            if (vn < 0) {
+              const vNormal = n.scale(vn);
+              const vTang = state.vel.subtract(vNormal);
+              // Slight lively outward rebound off dense pine boughs/branches (0.34 normal bounce + 0.50 damped tangential deflection)
+              const bounceVel = vTang.scale(0.5).subtract(vNormal.scale(0.34));
+              const deflectYaw = ((Math.random() - 0.5) * 18 * Math.PI) / 180;
+              const cY = Math.cos(deflectYaw);
+              const sY = Math.sin(deflectYaw);
+              const vx = bounceVel.x * cY - bounceVel.z * sY;
+              const vz = bounceVel.x * sY + bounceVel.z * cY;
+              // Gentle outward/slight-pop vertical response instead of dropping straight through like a ghost
+              const vy = Math.max(-4.5, Math.min(3.8, bounceVel.y * 0.65 + (n.y > 0.1 ? 0.85 : -0.45)));
+              state.vel.set(vx, vy, vz);
+            } else {
+              const damp = spd > 14 ? 0.48 : 0.56;
+              state.vel.scaleInPlace(damp);
+              state.vel.addInPlace(n.scale(Math.min(4.2, spd * 0.24)));
+            }
+            state.spinRadS.scaleInPlace(0.42);
+            state.treeHitCooldown = 0.14;
+            state.bounceCount++;
+            events.bounced = { surface: 'rough', speedMs: Math.min(8.0, Math.max(1.8, spd * 0.42)), pos: treeHit.point.clone() };
           }
         }
       }
