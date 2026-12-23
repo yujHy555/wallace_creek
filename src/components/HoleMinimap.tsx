@@ -101,7 +101,8 @@ const HoleMinimapInner: React.FC<HoleMinimapProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { minimap, ballXZ, predictedLandingXZ, windSpeedMs, windRelativeDeg, mapInspectTip } = snap;
-  const compact = size < 135;
+  const compact = size < 190;
+  const uiScale = Math.max(0.85, Math.min(1.65, size / 220));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -289,47 +290,47 @@ const HoleMinimapInner: React.FC<HoleMinimapProps> = ({
             x2={landPt.mx}
             y2={landPt.my}
             stroke="#ffffff"
-            strokeWidth={compact ? '1.8' : '2.2'}
-            strokeDasharray="3.5 3.5"
-            opacity="0.9"
+            strokeWidth={2.2 * uiScale}
+            strokeDasharray={`${4 * uiScale} ${4 * uiScale}`}
+            opacity="0.92"
           />
           <circle
             cx={landPt.mx}
             cy={landPt.my}
-            r={compact ? '4.2' : '5.5'}
+            r={5.8 * uiScale}
             fill="rgba(56, 232, 255, 0.28)"
             stroke="#5ef2ff"
-            strokeWidth="1.8"
+            strokeWidth={2 * uiScale}
           />
           <g transform={`translate(${pinPt.mx}, ${pinPt.my})`}>
-            <circle cx="0" cy="0" r={compact ? '2.4' : '3'} fill="#ffffff" stroke="#102046" strokeWidth="1.1" />
-            <line x1="0" y1="0" x2="0" y2={compact ? '-10' : '-13'} stroke="#ffffff" strokeWidth="1.6" />
+            <circle cx="0" cy="0" r={3.2 * uiScale} fill="#ffffff" stroke="#102046" strokeWidth={1.2 * uiScale} />
+            <line x1="0" y1="0" x2="0" y2={-14 * uiScale} stroke="#ffffff" strokeWidth={1.8 * uiScale} />
             <polygon
-              points={compact ? '0,-10 8,-7.2 0,-4.5' : '0,-13 10,-9.5 0,-6'}
+              points={`0,${-14 * uiScale} ${11 * uiScale},${-10 * uiScale} 0,${-6.2 * uiScale}`}
               fill="#ff2e44"
               stroke="#700b18"
-              strokeWidth="0.9"
+              strokeWidth={1.0 * uiScale}
             />
           </g>
           <circle
             cx={ballPt.mx}
             cy={ballPt.my}
-            r={compact ? '3.4' : '4.2'}
+            r={4.5 * uiScale}
             fill="#ffffff"
             stroke="#0f2554"
-            strokeWidth="1.8"
+            strokeWidth={2 * uiScale}
           />
           {inspectPt && (
             <g transform={`translate(${inspectPt.mx}, ${inspectPt.my})`}>
               <circle
                 cx="0"
                 cy="0"
-                r={compact ? '7' : '9.5'}
+                r={10.5 * uiScale}
                 fill="rgba(255, 224, 71, 0.24)"
                 stroke="#fde047"
-                strokeWidth="2"
+                strokeWidth={2.2 * uiScale}
               />
-              <circle cx="0" cy="0" r={compact ? '2.4' : '3'} fill="#fde047" stroke="#0f2554" strokeWidth="1" />
+              <circle cx="0" cy="0" r={3.2 * uiScale} fill="#fde047" stroke="#0f2554" strokeWidth={1.1 * uiScale} />
             </g>
           )}
         </svg>

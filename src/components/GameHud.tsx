@@ -1183,16 +1183,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                 snap={snap}
                 size={
                   vp.isShortLandscape
-                    ? vp.height < 420
-                      ? 84
-                      : 96
+                    ? Math.min(Math.round(vp.height * 0.44), vp.height < 420 ? 156 : 184)
                     : vp.isMobilePortrait
-                      ? 104
+                      ? Math.min(Math.round(vp.width * 0.46), 196)
                       : vp.width >= 2200
-                        ? 200
+                        ? Math.min(400, Math.round(vp.height * 0.46))
                         : vp.width >= 1440
-                          ? 172
-                          : 152
+                          ? Math.min(344, Math.round(vp.height * 0.44))
+                          : Math.min(304, Math.round(vp.height * 0.42))
                 }
                 onRandomizeWind={onRandomizeWind}
                 onInspectMapArea={onInspectMapArea}
