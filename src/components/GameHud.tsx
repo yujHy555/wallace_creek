@@ -243,12 +243,47 @@ export const GameHud: React.FC<GameHudProps> = ({
     setOpenAccordion((prev) => (prev === key ? null : key));
   };
 
-  // Auto-fold any open edge accordion when starting a swing or watching flight so the view stays spotless!
+  const prevPhaseRef = React.useRef(snap.phase);
+
+  // Ensure NO HUD menus/dropdowns are left open on start, hole switch, restart, menu transition, or swing!
   useEffect(() => {
-    if (snap.phase === 'backswing' || snap.phase === 'accuracy' || snap.phase === 'flight') {
+    const prevPhase = prevPhaseRef.current;
+    prevPhaseRef.current = snap.phase;
+    const enteringPlayFromMenuOrLoad =
+      (prevPhase === 'menu' || prevPhase === 'loading') &&
+      snap.phase !== 'menu' &&
+      snap.phase !== 'loading';
+
+    if (
+      enteringPlayFromMenuOrLoad ||
+      snap.phase === 'loading' ||
+      snap.phase === 'menu' ||
+      snap.phase === 'flyover' ||
+      snap.phase === 'backswing' ||
+      snap.phase === 'accuracy' ||
+      snap.phase === 'flight' ||
+      snap.phase === 'holed' ||
+      snap.holeLoading
+    ) {
       setOpenAccordion(null);
     }
-  }, [snap.phase]);
+
+    if (enteringPlayFromMenuOrLoad || snap.phase === 'loading' || snap.holeLoading) {
+      setSettingsOpen(false);
+      setDevZoneOpen(false);
+    }
+  }, [snap.phase, snap.hole.number, snap.holeLoading]);
+
+  // Clicking or tapping anywhere outside the open top-left accordion folds it back cleanly
+  useEffect(() => {
+    if (!openAccordion) return;
+    const onOutsidePointerDown = (e: PointerEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('[data-accordion-root="true"]')) return;
+      setOpenAccordion(null);
+    };
+    window.addEventListener('pointerdown', onOutsidePointerDown, true);
+    return () => window.removeEventListener('pointerdown', onOutsidePointerDown, true);
+  }, [openAccordion]);
 
   const {
     phase,
@@ -444,6 +479,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       onPress: () => {
         clickSfx(720);
         onRandomizePin();
+        setOpenAccordion(null);
       },
     },
     {
@@ -454,6 +490,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       onPress: () => {
         clickSfx(520);
         onMulligan();
+        setOpenAccordion(null);
       },
     },
     {
@@ -464,6 +501,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       onPress: () => {
         clickSfx(480);
         onResetHole();
+        setOpenAccordion(null);
       },
     },
     ...(WALLACE_CREEK_COURSE.filter((h) => h.ready).length > 1
@@ -557,7 +595,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           : [];
 
   const renderTopAccordionBar = (compactMode: boolean) => (
-    <div className="flex flex-col items-start">
+    <div data-accordion-root="true" className="flex flex-col items-start">
       <div className="flex items-center gap-2 flex-wrap">
         <button
           type="button"

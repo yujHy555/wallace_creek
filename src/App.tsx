@@ -507,20 +507,28 @@ export function App() {
         }}
         onSelectHole={(holeNumber: number, startPlaying?: boolean) => {
           setQuitScreenOpen(false);
+          customizePieOpenRef.current = false;
+          setCustomizePieOpen(false);
           engineRef.current?.selectHole(holeNumber, startPlaying ?? true);
         }}
         onPlayNextHole={() => {
           setQuitScreenOpen(false);
+          customizePieOpenRef.current = false;
+          setCustomizePieOpen(false);
           engineRef.current?.playNextHole();
         }}
         onReturnToMenu={() => {
           setQuitScreenOpen(false);
+          customizePieOpenRef.current = false;
+          setCustomizePieOpen(false);
           engineRef.current?.enterMenu();
         }}
         onQuitGame={handleQuitGame}
         onReturnFromQuit={() => {
           setSnap(INITIAL_SNAPSHOT);
           setQuitScreenOpen(false);
+          customizePieOpenRef.current = false;
+          setCustomizePieOpen(false);
           setEngineSessionKey((k) => k + 1);
           golfAudio.resume();
         }}
